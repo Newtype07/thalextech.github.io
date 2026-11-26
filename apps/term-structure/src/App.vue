@@ -46,7 +46,7 @@ const expiries = ref([]),
   referenceTime = ref(null);
 const showRealized = ref(true);
 const chartStyle = ref("scatter");
-const snapshotResolution = ref("daily");
+const snapshotResolution = ref("monthly");
 const indexBars = shallowRef([]),
   coverage = ref(null);
 const live = shallowRef([]),
@@ -407,11 +407,11 @@ onBeforeUnmount(() => {
           >{{ style === 'scatter' ? 'Scatter' : 'Lines' }}</button>
         </div>
         <div v-if="chartStyle === 'lines'" class="field">
-          <label for="snapshot-resolution">Resolution</label>
+          <label for="snapshot-resolution">History window</label>
           <StyledSelectMenu
             id="snapshot-resolution"
             v-model="snapshotResolution"
-            label="Snapshot resolution"
+            label="History window"
             :options="SNAPSHOT_RESOLUTIONS"
           />
         </div>
@@ -446,6 +446,7 @@ onBeforeUnmount(() => {
     <div id="panel-curve" v-show="activeTab === 'curve'" role="tabpanel" aria-labelledby="tab-curve">
       <section class="chartPanel" aria-label="Volatility term structure" :aria-busy="fetching">
         <ChartSettings
+          v-if="chartStyle === 'scatter'"
           v-model:show-realized="showRealized"
           :forward="volatilityView === 'forward'"
         />
@@ -464,7 +465,7 @@ onBeforeUnmount(() => {
           :snapshot-time="snapshotTime"
           :rv-data-range="rvDataRange"
           :loading="loading || historyLoading"
-          :realized="showRealized ? realized : []"
+          :realized="chartStyle === 'scatter' && showRealized ? realized : []"
         />
       </section>
 

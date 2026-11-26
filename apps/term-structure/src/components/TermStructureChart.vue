@@ -2,7 +2,6 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
-import { SNAPSHOT_RESOLUTIONS } from "../term-snapshots.js";
 const props = defineProps({
   current: Array,
   expiries: { type: Array, default: () => [] },
@@ -96,7 +95,7 @@ function draw() {
       '"Helvetica Neue", Helvetica, -apple-system, sans-serif',
     );
   svg.append("rect").attr("width", W).attr("height", H).attr("fill", "#000000");
-  svg
+  if (!linesMode) svg
     .append("text")
     .attr("x", W / 2)
     .attr("y", 36)
@@ -111,14 +110,14 @@ function draw() {
     .append("text")
     .attr("class", "chart-subtitle")
     .attr("tabindex", 0)
-    .attr("x", W / 2)
-    .attr("y", 62)
-    .attr("text-anchor", "middle")
+    .attr("x", linesMode ? margin.left : W / 2)
+    .attr("y", linesMode ? 40 : 62)
+    .attr("text-anchor", linesMode ? "start" : "middle")
     .attr("fill", "#70767d")
     .attr("font-size", 12)
     .text(
       linesMode
-        ? `Historical ${props.view === "forward" ? "forward-volatility" : "IV"} curves · Newer snapshots are brighter`
+        ? `${props.asset} · ${props.sliceLabel} ${props.view === "forward" ? "forward vol" : "IV"} · annualized · highlighted historical closes; faint curves show intervening history`
         : `${props.snapshotTime ? stamp(new Date(props.snapshotTime * 1000)) : "Awaiting live quotes"} · Solid white: ${props.view === "forward" ? "forward vol from " : ""}${props.sourceLabel.toLowerCase()} · History: ${props.view === "forward" ? "hourly forwards" : "hourly marks"}`,
     );
   if (props.history.length) {
@@ -126,13 +125,13 @@ function draw() {
       .append("text")
       .attr("class", "chart-subtitle")
       .attr("tabindex", 0)
-      .attr("x", W / 2)
-      .attr("y", 82)
-      .attr("text-anchor", "middle")
+      .attr("x", linesMode ? margin.left : W / 2)
+      .attr("y", linesMode ? 62 : 82)
+      .attr("text-anchor", linesMode ? "start" : "middle")
       .attr("fill", "#70767d")
       .attr("font-size", 11)
       .text(
-        `${linesMode ? "Solid: historical snapshots" : `Dots: hourly ${props.view === "forward" ? "forward vol" : "IV"}`}${props.realized.length ? " · Dashed: realized volatility" : ""}`,
+        `${linesMode ? `Hourly closes · ${props.snapshots.length} curves available · today is the latest hourly close` : `Dots: hourly ${props.view === "forward" ? "forward vol" : "IV"}`}${props.realized.length ? " · Dashed: realized volatility" : ""}`,
       );
   }
   svg.selectAll(".chart-subtitle")
@@ -183,7 +182,7 @@ function draw() {
       : date(new Date(expiry * 1000));
   };
   const x = d3
-    .scalePoint(expiries, [margin.left, W - margin.right])
+    .scalePoint(expiries, [margin.left + (linesMode ? 90 : 0), W - margin.right])
     .padding(0.48);
   const [lo, hi] = d3.extent(
     [
@@ -206,9 +205,9 @@ function draw() {
     .call(
       d3
         .axisLeft(y)
-        .ticks(6)
+        .ticks(linesMode ? 5 : 6)
         .tickFormat(d3.format(".0%"))
-        .tickSize(-(W - margin.left - margin.right))
+        .tickSize(linesMode ? 0 : -(W - margin.left - margin.right))
         .tickPadding(16),
     );
   grid.select(".domain").remove();
@@ -226,7 +225,7 @@ function draw() {
     .attr("text-anchor", "middle")
     .attr("fill", "#70767d")
     .attr("font-size", 11)
-    .text("ANNUALIZED VOLATILITY");
+    .text(linesMode ? "IMPLIED VOLATILITY" : "ANNUALIZED VOLATILITY (IV / RV)");
   svg
     .append("text")
     .attr("x", (W + margin.left - margin.right) / 2)
@@ -281,12 +280,19 @@ function draw() {
     .y((p) => y(p.iv))
     .curve(d3.curveMonotoneX);
   if (linesMode && props.snapshots.length) {
-    const spec = SNAPSHOT_RESOLUTIONS.find(item => item.value === props.snapshotResolution);
+    // Draw context first and selected stages on top, with today's close last.
+    const ordered = [
+      ...props.snapshots.filter(snapshot => !snapshot.highlightLabel),
+      ...props.snapshots.filter(snapshot => snapshot.highlightLabel).sort((a, b) => a.ts - b.ts),
+    ];
+    const oldestAge = Math.max(1, ...props.snapshots.map(snapshot => snapshot.ageIndex));
+    const brightness = snapshot => snapshot.ageIndex === 0 ? 1
+      : snapshot.highlightLabel ? 0.4 + 0.38 * (1 - snapshot.ageIndex / oldestAge) : 0.065;
     const curves = svg.append("g").attr("class", "snapshot-curves")
-      .selectAll("g").data(props.snapshots, snapshot => snapshot.ts).join("g")
-      .attr("class", "snapshot-curve")
+      .selectAll("g").data(ordered, snapshot => snapshot.ts).join("g")
+      .attr("class", snapshot => `snapshot-curve${snapshot.highlightLabel ? " snapshot-highlight" : ""}`)
       .attr("data-timestamp", snapshot => snapshot.ts)
-      .attr("opacity", snapshot => 0.2 + 0.45 * (1 - snapshot.ageIndex / Math.max(1, (spec?.count ?? props.snapshots.length) - 1)))
+      .attr("opacity", brightness)
       .on("mouseenter.snapshot", (event, snapshot) => showTooltip(event, [
         `Historical ${props.view === "forward" ? "forward vol" : "IV"} snapshot: ${stamp(new Date(snapshot.ts * 1000))}`,
         ...snapshot.points.map((point, index) => point
@@ -306,8 +312,66 @@ function draw() {
         return line(points);
       })
       .attr("fill", "none")
-      .attr("stroke", "#b4becd")
-      .attr("stroke-width", 1.2);
+      .attr("stroke", "#ffffff")
+      .attr("stroke-width", snapshot => snapshot.ageIndex === 0 ? 2.5 : snapshot.highlightLabel ? 1.35 : 0.85);
+    curves.filter(snapshot => snapshot.highlightLabel)
+      .selectAll("circle").data(snapshot => snapshot.points.filter(Boolean))
+      .join("circle")
+      .attr("cx", point => x(point.expiry))
+      .attr("cy", point => y(point.iv))
+      .attr("r", 2)
+      .attr("fill", "#ffffff");
+
+    const labels = ordered.filter(snapshot => snapshot.highlightLabel).map(snapshot => {
+      const first = snapshot.points.find(Boolean);
+      return { snapshot, x: x(first.expiry), anchorY: y(first.iv), labelY: y(first.iv) };
+    }).sort((a, b) => a.anchorY - b.anchorY);
+    if (labels.length) {
+      const labelLayer = svg.append("g").attr("class", "snapshot-labels");
+      // One gutter keeps labels out of every curve, including snapshots whose
+      // first available maturity is later than the others.
+      const labelX = d3.min(labels, label => label.x) - 16;
+      const fontSize = 10;
+      const text = labelLayer.selectAll("text").data(labels).join("text")
+        .attr("x", labelX)
+        .attr("y", 0)
+        .attr("dominant-baseline", "middle")
+        .attr("text-anchor", "end")
+        .attr("font-size", fontSize)
+        .attr("fill", "#ffffff")
+        .attr("fill-opacity", label => Math.max(0.55, brightness(label.snapshot)))
+        .text(label => label.snapshot.highlightLabel);
+      text.each(function(label) {
+        const bounds = this.getBBox?.();
+        label.height = bounds?.height || fontSize;
+        label.centerOffset = bounds?.height ? bounds.y + bounds.height / 2 : 0;
+      });
+      // Pack colliding labels symmetrically around their anchors. Subtracting
+      // the required clearance turns this into an ordered cluster average.
+      const clusters = [];
+      labels.forEach((label, index) => {
+        label.offset = index ? labels[index - 1].offset + (labels[index - 1].height + label.height) / 2 + 6 : 0;
+        clusters.push({ sum: label.anchorY - label.offset, items: [label] });
+        while (clusters.length > 1) {
+          const right = clusters.at(-1), left = clusters.at(-2);
+          if (left.sum / left.items.length <= right.sum / right.items.length) break;
+          clusters.splice(-2, 2, { sum: left.sum + right.sum, items: [...left.items, ...right.items] });
+        }
+      });
+      const lower = margin.top + labels[0].height / 2;
+      const upper = H - margin.bottom - labels.at(-1).height / 2 - labels.at(-1).offset;
+      for (const cluster of clusters) {
+        const center = Math.max(lower, Math.min(upper, cluster.sum / cluster.items.length));
+        for (const label of cluster.items) label.labelY = center + label.offset;
+      }
+      text.attr("y", label => label.labelY - label.centerOffset)
+        .append("title").text(label => stamp(new Date(label.snapshot.ts * 1000)));
+      labelLayer.selectAll("path").data(labels.filter(label => Math.abs(label.labelY - label.anchorY) > 3 || label.x - 16 > labelX))
+        .join("path")
+        .attr("d", label => `M${labelX + 4},${label.labelY}H${label.x - 10}L${label.x},${label.anchorY}`)
+        .attr("fill", "none").attr("stroke", "#ffffff").attr("stroke-opacity", 0.3)
+        .attr("stroke-width", 0.75);
+    }
   }
   if (props.realized.length) {
     const rvLine = d3

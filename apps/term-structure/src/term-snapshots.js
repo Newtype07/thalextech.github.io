@@ -1,9 +1,16 @@
 const HOUR = 3600;
 export const SNAPSHOT_RESOLUTIONS = [
-  { value: "daily", label: "Daily · 24 hourly", count: 24, step: HOUR },
-  { value: "weekly", label: "Weekly · 7 daily", count: 7, step: 24 * HOUR },
-  { value: "monthly", label: "Monthly · 4 weekly", count: 4, step: 7 * 24 * HOUR },
+  { value: "daily", label: "Day · hourly curves", count: 24, step: HOUR, highlights: [0, 6, 12, 18] },
+  { value: "weekly", label: "Week · hourly curves", count: 7 * 24, step: HOUR, highlights: [0, 24, 72, 144] },
+  { value: "monthly", label: "Month · daily curves", count: 29, step: 24 * HOUR, highlights: [0, 1, 7, 14, 28] },
 ];
+
+function snapshotLabel(ageHours) {
+  if (ageHours === 0) return "today";
+  if (ageHours < 24) return `${ageHours}h ago`;
+  if (ageHours % (7 * 24) === 0) return `${ageHours / (7 * 24)}w ago`;
+  return `${ageHours / 24}d ago`;
+}
 
 // Select exact hourly closes from the already interpolated history. Missing
 // maturity slots stay explicit for hover details and forward-interval gaps.
@@ -24,6 +31,9 @@ export function buildTermSnapshots(history, expiries, asOf, resolution = "daily"
   }
   return [...scheduled.values()].reverse().flatMap(({ ts, ageIndex, byExpiry }) => {
     const points = expiries.map(expiry => byExpiry.get(expiry) ?? null);
-    return points.some(Boolean) ? [{ ts, ageIndex, points }] : [];
+    const highlightLabel = spec.highlights.includes(ageIndex)
+      ? snapshotLabel(ageIndex * spec.step / HOUR)
+      : null;
+    return points.some(Boolean) ? [{ ts, ageIndex, points, highlightLabel }] : [];
   });
 }

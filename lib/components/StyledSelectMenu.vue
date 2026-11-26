@@ -29,10 +29,13 @@ const selectedLabel = computed(
 const updateMenuPosition = () => {
   const trigger = triggerRef.value;
   if (!trigger) return;
-  const rect = trigger.getBoundingClientRect();
+  const label = trigger.labels?.[0];
+  const anchor = label?.contains(trigger) ? label
+    : label?.parentElement?.contains(trigger) ? label.parentElement : trigger;
+  const rect = anchor.getBoundingClientRect();
   const viewportPadding = 8;
   const width = Math.min(
-    Math.max(rect.width, 140),
+    Math.max(rect.width, menuRef.value?.getBoundingClientRect().width ?? 0),
     window.innerWidth - viewportPadding * 2,
   );
   const left = Math.min(
@@ -42,7 +45,8 @@ const updateMenuPosition = () => {
   menuStyle.value = {
     top: `${rect.bottom + 6}px`,
     left: `${left}px`,
-    width: `${width}px`,
+    minWidth: `${Math.min(rect.width, window.innerWidth - viewportPadding * 2)}px`,
+    maxWidth: `${window.innerWidth - viewportPadding * 2}px`,
     maxHeight: `${Math.min(260, Math.max(100, window.innerHeight - rect.bottom - 16))}px`,
   };
 };
@@ -166,10 +170,9 @@ onBeforeUnmount(removeOverlayListeners);
         >
           <span>{{ option.label }}</span>
           <span
-            v-if="index === selectedIndex"
             class="styledSelectCheck"
             aria-hidden="true"
-          >✓</span>
+          >{{ index === selectedIndex ? '✓' : '' }}</span>
         </button>
       </div>
     </Teleport>
@@ -222,8 +225,12 @@ onBeforeUnmount(removeOverlayListeners);
 }
 
 .styledSelectMenu {
+  box-sizing: border-box;
   position: fixed;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   z-index: 1000;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -235,6 +242,7 @@ onBeforeUnmount(removeOverlayListeners);
 }
 
 .styledSelectMenu button {
+  box-sizing: border-box;
   width: 100%;
   min-height: 30px;
   display: flex;
@@ -249,8 +257,13 @@ onBeforeUnmount(removeOverlayListeners);
   font: inherit;
   font-size: 12px;
   text-align: left;
-  white-space: nowrap;
+  white-space: normal;
   cursor: pointer;
+}
+
+.styledSelectMenu button > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .styledSelectMenu button:hover,
@@ -266,6 +279,7 @@ onBeforeUnmount(removeOverlayListeners);
 }
 
 .styledSelectCheck {
+  flex: 0 0 12px;
   color: #fff;
 }
 </style>
