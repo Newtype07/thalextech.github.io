@@ -11,6 +11,8 @@ import VarianceRatioDashboard from "./components/VarianceRatioDashboard.vue";
 import WeekdayHourHeatmap from "./components/WeekdayHourHeatmap.vue";
 import WeekdayRvBoxplot from "./components/WeekdayRvBoxplot.vue";
 import SweepResultsChart from "./components/SweepResultsChart.vue";
+import RunHeadlineMetrics from "./components/RunHeadlineMetrics.vue";
+import { equityDrawdown } from "./lib/equityDrawdown.js";
 import WeeklyBacktestChart from "./components/WeeklyBacktestChart.vue";
 import {
   hasWorkerDataset,
@@ -938,8 +940,9 @@ const annualizedVolatilityValue = computed(() =>
 
 const maxDdValue = computed(() => {
   if (!result.value) return "—";
-  const dd = maxDrawdown.value;
-  return formatUsd.format(dd);
+  const notional = result.value.summary?.initialInvestmentUsd;
+  if (!Number.isFinite(notional) || notional <= 0) return "—";
+  return `${formatNumber.format(maxDrawdown.value / notional * 100)}%`;
 });
 
 // Chart data and titles
@@ -1272,6 +1275,7 @@ const applySweepResult = (cell) => {
 };
 
 const switchMode = (nextMode) => {
+  openMenu.value = null;
   const previousMode = mode.value;
   mode.value = nextMode;
   selectedCycle.value = null;
@@ -1291,6 +1295,7 @@ const switchMode = (nextMode) => {
 };
 
 const selectSingleView = (nextChartMode) => {
+  openMenu.value = null;
   chartMode.value = nextChartMode;
   mode.value = "single";
   selectedCycle.value = null;
@@ -1867,75 +1872,114 @@ function switchUnderlying(nextUnderlying) {
   else void loadIvRv();
 }
 
+const isMainRun = computed(() => mode.value === "single" && chartMode.value === "weekly" && !selectedCycle.value);
+const highlightDrawdown = ref(false);
+// Commit a complete display snapshot so changes never clear the previous chart
+// or combine new metrics with an attribution timeline from the previous run.
+const runDisplay = ref(null);
+const mainRunUpdating = computed(() => Boolean(state.progress || (showDailyPnl.value && attributionLoading.value)));
+watch([result, pnlChartRows, () => state.progress, attributionLoading], () => {
+  if (!result.value || state.progress || (showDailyPnl.value && attributionLoading.value)) return;
+  const drawdown = equityDrawdown(cycleRows.value);
+  runDisplay.value = {
+    drawdownInterval: drawdown.troughIndex < 0 ? null : {
+      amount: drawdown.amount,
+      notionalUsd: result.value.summary?.initialInvestmentUsd,
+      start: drawdown.peakIndex < 0 ? cycleRows.value[0].entryTime : cycleRows.value[drawdown.peakIndex].exitTime,
+      end: cycleRows.value[drawdown.troughIndex].exitTime,
+    },
+    rows: pnlChartRows.value,
+    granularity: showDailyPnl.value ? "daily" : "cycle",
+    summary: result.value.summary,
+    drawdown: drawdown.amount,
+    source: chartSourceSubtitle.value,
+  };
+});
+const toolbarInstrument = computed(() => strategyLabels.value.instrument
+  .replace(`${underlying.value} · `, `${underlying.value} `)
+  .replace("Short", "short").replace("Long", "long")
+  .replace(STRUCTURE_OPTIONS.find(option => option.value === ui.structure)?.label || "",
+    (STRUCTURE_OPTIONS.find(option => option.value === ui.structure)?.label || "").toLowerCase()));
+function closeMenusOutside(event) {
+  if (!event.target.closest(".pill, .viewMenu")) openMenu.value = null;
+}
 onMounted(loadBacktest);
 </script>
 
 <template>
-  <main class="app">
+  <main class="app" :class="{ liveRun: isMainRun }" @click="closeMenusOutside" @keydown.esc="openMenu = null">
     <!-- Top bar -->
     <div class="topBar">
-      <div class="underlyingToggle" role="group" aria-label="Underlying">
-        <button
-          v-for="option in UNDERLYING_OPTIONS"
-          :key="option.value"
-          type="button"
-          :class="{ active: underlying === option.value }"
-          :aria-pressed="underlying === option.value"
-          @click="switchUnderlying(option.value)"
-        >
-          {{ option.label }}
-        </button>
-      </div>
-      <div class="divider"></div>
-
       <div class="configPills">
         <!-- Instrument -->
         <div
           class="pill instrumentPill"
           style="position: relative"
+          role="button"
+          tabindex="0"
+          aria-haspopup="dialog"
+          :aria-expanded="openMenu === 'instrument'"
+          @keydown.enter.self.prevent="toggleMenu('instrument')"
+          @keydown.space.self.prevent="toggleMenu('instrument')"
+          @keydown.esc="openMenu = null"
           @click="toggleMenu('instrument')"
         >
-          <span class="pillLabel">Instrument</span>
-          <span class="pillValue">{{ strategyLabels.instrument }}</span>
+          <span class="pillValue" :title="`${strategyLabels.chart} · ${chartSubtitle}`">{{ toolbarInstrument }}</span>
           <div
             v-if="openMenu === 'instrument'"
             class="dropdown instrument-dropdown"
+            role="dialog"
+            aria-label="Instrument settings"
             @click.stop
           >
+            <div class="inst-field">
+              <label class="inst-label">Underlying</label>
+      <div class="underlyingPicker">
+        <select
+          :value="underlying"
+          aria-label="Underlying"
+          @change="switchUnderlying($event.target.value)"
+        >
+          <option v-for="option in UNDERLYING_OPTIONS" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </div>
+            </div>
             <div v-if="!holdsUnderlying" class="inst-field">
               <label class="inst-label">Side</label>
               <div class="inst-choices side-choices">
-                <div
+                <button type="button"
                   :class="['inst-choice', { active: !ui.longOption }]"
                   @click="ui.longOption = false"
                 >
                   Short
-                </div>
-                <div
+                </button>
+                <button type="button"
                   :class="['inst-choice', { active: ui.longOption }]"
                   @click="ui.longOption = true"
                 >
                   Long
-                </div>
+                </button>
               </div>
             </div>
             <div class="inst-field">
               <label class="inst-label">Structure</label>
               <div class="inst-choices structure-choices">
-                <div
+                <button type="button"
                   v-for="s in STRUCTURE_OPTIONS"
                   :key="s.value"
                   :class="['inst-choice', { active: ui.structure === s.value }]"
                   @click="ui.structure = s.value"
                 >
                   {{ s.label }}
-                </div>
+                </button>
               </div>
             </div>
             <div class="inst-field">
               <label class="inst-label">Maturity</label>
               <div class="inst-choices maturity-choices">
-                <div
+                <button type="button"
                   v-for="m in maturityOptions"
                   :key="m.value"
                   :class="[
@@ -1945,13 +1989,13 @@ onMounted(loadBacktest);
                   @click="selectMaturity(m.value)"
                 >
                   {{ m.label }}
-                </div>
+                </button>
               </div>
             </div>
             <div v-if="showDelta" class="inst-field">
               <label class="inst-label">{{ hasNearWingDeltas ? "Near strike delta" : "Delta" }}</label>
               <div class="inst-choices delta-choices">
-                <div
+                <button type="button"
                   v-for="d in nearDeltaOptions"
                   :key="d.value"
                   :class="[
@@ -1961,15 +2005,15 @@ onMounted(loadBacktest);
                   @click="ui.targetDelta = d.value"
                 >
                   {{ d.label }}
-                </div>
+                </button>
               </div>
             </div>
             <div v-if="hasWings" class="inst-field">
               <label class="inst-label">Wing strike delta</label>
               <div class="inst-choices delta-choices">
-                <div v-for="d in wingDeltaOptions" :key="d.value"
+                <button type="button" v-for="d in wingDeltaOptions" :key="d.value"
                   :class="['inst-choice', { active: Number(ui.wingDelta) === d.value }]"
-                  @click="ui.wingDelta = d.value">{{ d.label }}</div>
+                  @click="ui.wingDelta = d.value">{{ d.label }}</button>
               </div>
               <p v-if="isVerticalSpread">Same expiry, two distinct out-of-the-money strikes. Short sells the near strike and buys the wing; Long reverses both legs. Closest combined delta match; skips entries without a valid pair.</p>
             </div>
@@ -1979,7 +2023,7 @@ onMounted(loadBacktest);
             <div v-if="!holdsUnderlying" class="inst-field">
               <label class="inst-label">Investment amount</label>
               <div class="inst-choices side-choices">
-                <div
+                <button type="button"
                   :class="[
                     'inst-choice',
                     { active: ui.investmentMode === 'notional' },
@@ -1987,8 +2031,8 @@ onMounted(loadBacktest);
                   @click="ui.investmentMode = 'notional'"
                 >
                   $100k notional
-                </div>
-                <div
+                </button>
+                <button type="button"
                   :class="[
                     'inst-choice',
                     { active: ui.investmentMode === 'btc' },
@@ -1996,7 +2040,7 @@ onMounted(loadBacktest);
                   @click="ui.investmentMode = 'btc'"
                 >
                   1 {{ underlying }}
-                </div>
+                </button>
               </div>
             </div>
           </div>
@@ -2006,6 +2050,13 @@ onMounted(loadBacktest);
         <div
           class="pill entryPill"
           style="position: relative"
+          role="button"
+          tabindex="0"
+          aria-haspopup="dialog"
+          :aria-expanded="openMenu === 'entry'"
+          @keydown.enter.self.prevent="toggleMenu('entry')"
+          @keydown.space.self.prevent="toggleMenu('entry')"
+          @keydown.esc="openMenu = null"
           @click="toggleMenu('entry')"
         >
           <span class="pillLabel">Entry</span>
@@ -2013,13 +2064,15 @@ onMounted(loadBacktest);
           <div
             v-if="openMenu === 'entry'"
             class="dropdown entry-dropdown"
+            role="dialog"
+            aria-label="Entry settings"
             @click.stop
           >
             <label class="inst-label" style="margin-bottom: 3px"
               >Entry days</label
             >
             <div class="inst-choices weekday-choices">
-              <div
+              <button type="button"
                 v-for="w in ENTRY_WEEKDAY_OPTIONS"
                 :key="w.value"
                 :class="[
@@ -2033,7 +2086,7 @@ onMounted(loadBacktest);
                     ? "Daily"
                     : w.label.slice(0, 3)
                 }}
-              </div>
+              </button>
             </div>
             <div class="entry-picker">
               <div class="entry-picker__header">
@@ -2065,6 +2118,13 @@ onMounted(loadBacktest);
         <div
           class="pill hedgePill"
           style="position: relative"
+          role="button"
+          tabindex="0"
+          aria-haspopup="dialog"
+          :aria-expanded="openMenu === 'hedge'"
+          @keydown.enter.self.prevent="toggleMenu('hedge')"
+          @keydown.space.self.prevent="toggleMenu('hedge')"
+          @keydown.esc="openMenu = null"
           @click="toggleMenu('hedge')"
         >
           <span class="pillLabel">Hedge</span>
@@ -2126,13 +2186,22 @@ onMounted(loadBacktest);
         <div
           class="pill exitPill"
           style="position: relative"
+          role="button"
+          tabindex="0"
+          aria-haspopup="dialog"
+          :aria-expanded="openMenu === 'exit'"
+          @keydown.enter.self.prevent="toggleMenu('exit')"
+          @keydown.space.self.prevent="toggleMenu('exit')"
+          @keydown.esc="openMenu = null"
           @click="toggleMenu('exit')"
         >
-          <span class="pillLabel">Exit</span>
-          <span class="pillValue">{{ strategyLabels.exit }}</span>
+          <span class="pillLabel">{{ ui.exitMode === "after_days" ? "Roll" : "Exit" }}</span>
+          <span class="pillValue">{{ ui.exitMode === "after_days" ? `${ui.exitHoldDays}D` : strategyLabels.exit }}</span>
           <div
             v-if="openMenu === 'exit'"
             class="dropdown exit-dropdown"
+            role="dialog"
+            aria-label="Exit settings"
             @click.stop
           >
             <label class="freq-row__label">Close position</label>
@@ -2232,6 +2301,13 @@ onMounted(loadBacktest);
         <div
           class="pill dataPill"
           style="position: relative"
+          role="button"
+          tabindex="0"
+          aria-haspopup="dialog"
+          :aria-expanded="openMenu === 'data'"
+          @keydown.enter.self.prevent="toggleMenu('data')"
+          @keydown.space.self.prevent="toggleMenu('data')"
+          @keydown.esc="openMenu = null"
           @click="toggleMenu('data')"
         >
           <span class="pillLabel">Data</span>
@@ -2239,6 +2315,8 @@ onMounted(loadBacktest);
           <div
             v-if="openMenu === 'data'"
             class="dropdown data-dropdown"
+            role="dialog"
+            aria-label="Data settings"
             @click.stop
           >
             <div class="dataRangeHeader">
@@ -2300,24 +2378,12 @@ onMounted(loadBacktest);
               { active: mode === 'single' },
             ]"
             aria-haspopup="menu"
-            @click="mode !== 'single' && switchMode('single')"
+            :aria-expanded="openMenu === 'single-view'"
+            @click="mode === 'single' ? toggleMenu('single-view') : switchMode('single')"
           >
             <span>Single run</span>
-            <svg
-              width="11"
-              height="11"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M6 9l6 6 6-6" />
-            </svg>
           </button>
-          <div class="viewDropdown" role="menu" aria-label="Single run view">
+          <div v-if="openMenu === 'single-view'" class="viewDropdown" role="menu" aria-label="Single run view">
             <div class="viewDropdownSurface">
               <button
                 type="button"
@@ -2373,24 +2439,12 @@ onMounted(loadBacktest);
               { active: STUDY_MODES.includes(mode) },
             ]"
             aria-haspopup="menu"
-            @click="!STUDY_MODES.includes(mode) && switchMode('rv')"
+            :aria-expanded="openMenu === 'study-view'"
+            @click="STUDY_MODES.includes(mode) ? toggleMenu('study-view') : switchMode('rv')"
           >
             <span>Study</span>
-            <svg
-              width="11"
-              height="11"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M6 9l6 6 6-6" />
-            </svg>
           </button>
-          <div class="viewDropdown" role="menu" aria-label="Study view">
+          <div v-if="openMenu === 'study-view'" class="viewDropdown" role="menu" aria-label="Study view">
             <div class="viewDropdownSurface">
               <button
                 type="button"
@@ -2457,7 +2511,7 @@ onMounted(loadBacktest);
           aria-label="Save PNG"
           :disabled="
             mode === 'single'
-              ? cycleDetailLoading || attributionLoading
+              ? mainRunUpdating || cycleDetailLoading || attributionLoading
               : mode === 'sweep'
                 ? sweepRunning || !sweepResults.length
                 : mode === 'rv'
@@ -2489,6 +2543,8 @@ onMounted(loadBacktest);
     </div>
 
     <div class="main">
+      <RunHeadlineMetrics v-if="isMainRun" :summary="runDisplay?.summary" :drawdown="runDisplay?.drawdown"
+        @highlight-drawdown="highlightDrawdown = $event" />
       <!-- Left metrics column -->
       <div class="metricsColumn">
         <template v-if="mode === 'single'">
@@ -2513,7 +2569,7 @@ onMounted(loadBacktest);
             <div class="metricLabel">SHARPE</div>
           </div>
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-5">
-            <span id="metric-tooltip-5" class="metricTooltip" role="tooltip">Largest peak-to-trough decline in cumulative PnL in USD, measured at cycle ends from an initial PnL of zero. Does not capture intra-cycle drawdowns.</span>
+            <span id="metric-tooltip-5" class="metricTooltip" role="tooltip">Largest peak-to-trough cumulative PnL loss as a percentage of notional, measured at cycle ends from an initial PnL of zero. Fixed-unit strategies use initial investment value as notional. Does not capture intra-cycle drawdowns.</span>
             <div class="metricValue maxdd">{{ maxDdValue }}</div>
             <div class="metricLabel">MAX DRAWDOWN</div>
           </div>
@@ -2626,8 +2682,8 @@ onMounted(loadBacktest);
       </div>
 
       <!-- Chart area -->
-      <div class="chartColumn">
-        <div v-if="mode === 'single'" class="chartHeader">
+      <div class="chartColumn" :aria-busy="isMainRun && mainRunUpdating">
+        <div v-if="mode === 'single' && !isMainRun" class="chartHeader">
           <div class="chartTitleRow">
             <button
               v-if="selectedCycle"
@@ -2778,11 +2834,12 @@ onMounted(loadBacktest);
             </div>
           </div>
         </div>
+        <div v-if="isMainRun && mainRunUpdating && runDisplay" class="updatingState" role="status">Updating results…</div>
         <div v-if="state.error" class="cycleDetailState error">
           {{ state.error }}
         </div>
         <div
-          v-else-if="mode === 'single' && state.progress && !result"
+          v-else-if="mode === 'single' && state.progress && !result && !runDisplay"
           class="cycleDetailState"
         >
           {{ state.progress }}
@@ -2793,7 +2850,7 @@ onMounted(loadBacktest);
             !selectedCycle &&
             chartMode === 'weekly' &&
             showDailyPnl &&
-            attributionLoading
+            attributionLoading && !runDisplay
           "
           class="cycleDetailState"
         >
@@ -2816,9 +2873,11 @@ onMounted(loadBacktest);
             mode === 'single' && !selectedCycle && chartMode === 'weekly'
           "
           ref="chartRef"
-          :rows="pnlChartRows"
-          :granularity="showDailyPnl ? 'daily' : 'cycle'"
-          :design-spec="true"
+          :rows="runDisplay?.rows || []"
+          :granularity="runDisplay?.granularity || 'cycle'"
+          :highlight-drawdown="highlightDrawdown"
+          :drawdown-interval="runDisplay?.drawdownInterval"
+          :updating="mainRunUpdating"
           @select="handleCycleSelect"
         />
         <HedgePerformanceChart
@@ -3357,6 +3416,10 @@ onMounted(loadBacktest);
             </section>
           </div>
         </div>
+        <div v-if="isMainRun" class="chartContext">
+          <span>{{ runDisplay?.source || "Source: Thalex" }}</span>
+          <span>{{ runDisplay?.granularity === "daily" ? "Daily" : "Cycle" }} PnL bars use an independent scale</span>
+        </div>
       </div>
     </div>
   </main>
@@ -3364,7 +3427,7 @@ onMounted(loadBacktest);
 
 <style scoped>
 :global(:root) {
-  --color-bg: #0a0b0e;
+  --color-bg: #090b0e;
   --color-surface: #131316;
   --color-surface-raised: #1a1a1f;
   --color-text: #e8eaed;
@@ -3396,7 +3459,8 @@ onMounted(loadBacktest);
 .app {
   max-width: none;
   width: 100%;
-  min-height: 100vh;
+  height: 100dvh;
+  min-height: 600px;
   padding: 0;
   background: var(--color-bg);
   display: flex;
@@ -3406,53 +3470,34 @@ onMounted(loadBacktest);
 .topBar {
   display: flex;
   align-items: center;
-  height: 58px;
-  padding: 0 28px;
+  height: 64px;
+  padding: 0 12px 8px 5px;
   border-bottom: 1px solid var(--color-border-subtle);
-  gap: 20px;
+  gap: 15px;
   flex-shrink: 0;
 }
 
-.underlyingToggle {
-  display: inline-flex;
-  align-items: center;
-  height: 30px;
-  overflow: hidden;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: transparent;
+.underlyingPicker {
+  flex: none;
 }
 
-.underlyingToggle button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
+.underlyingPicker select {
+  appearance: none;
+  width: 57px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: #111214;
+  color: var(--color-text);
+  font: 600 16px "Helvetica Neue", Helvetica, sans-serif;
+  text-align: center;
   cursor: pointer;
 }
 
-.underlyingToggle button + button {
-  border-left: 1px solid var(--color-border);
-}
-
-.underlyingToggle button:hover:not(.active) {
-  color: var(--color-text);
-  background: var(--color-surface);
-}
-
-.underlyingToggle button.active {
-  color: var(--color-text);
-  background: var(--color-surface);
-  font-weight: 600;
+.underlyingPicker select:focus-visible {
+  outline: 1px solid var(--color-text-muted);
+  outline-offset: 3px;
 }
 
 .divider {
@@ -3464,6 +3509,7 @@ onMounted(loadBacktest);
 .configPills {
   display: flex;
   gap: 8px;
+  min-width: 0;
 }
 
 .instrumentPill {
@@ -3481,7 +3527,7 @@ onMounted(loadBacktest);
 .dataPill {
   order: 4;
   box-sizing: border-box;
-  width: 158px;
+  width: 198px;
 }
 
 .dataPill .pillValue {
@@ -3495,9 +3541,9 @@ onMounted(loadBacktest);
   gap: 7px;
   align-items: center;
   border: 1px solid var(--color-border);
-  border-radius: 8px;
-  padding: 7px 13px;
-  font-size: 12px;
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 14px;
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -3846,6 +3892,7 @@ onMounted(loadBacktest);
   gap: 0;
 }
 .side-choices .inst-choice {
+  font-family: inherit;
   flex: 1;
   border-radius: 0;
 }
@@ -3864,6 +3911,7 @@ onMounted(loadBacktest);
   gap: 0;
 }
 .delta-choices .inst-choice {
+  font-family: inherit;
   flex: 1;
   border-radius: 0;
 }
@@ -3884,6 +3932,7 @@ onMounted(loadBacktest);
 }
 .structure-choices .inst-choice,
 .maturity-choices .inst-choice {
+  font-family: inherit;
   flex: 1;
   border-radius: 0;
 }
@@ -3970,6 +4019,7 @@ onMounted(loadBacktest);
 }
 
 .inst-choice {
+  font-family: inherit;
   flex: 1;
   text-align: center;
   padding: 5px 6px;
@@ -4251,7 +4301,8 @@ onMounted(loadBacktest);
 .segmented {
   display: flex;
   align-items: center;
-  height: 30px;
+  height: 38px;
+  flex: none;
   box-sizing: border-box;
   background: rgba(255, 255, 255, 0.05);
   border-radius: 8px;
@@ -4262,11 +4313,11 @@ onMounted(loadBacktest);
   border: 0;
   background: transparent;
   font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 600;
   color: #70767d;
-  height: 26px;
-  padding: 0 14px;
+  height: 34px;
+  padding: 0 13px;
   line-height: 1;
   border-radius: 6px;
   cursor: pointer;
@@ -4279,7 +4330,7 @@ onMounted(loadBacktest);
 
 .viewMenu {
   position: relative;
-  height: 26px;
+  height: 34px;
 }
 
 .viewMenuTrigger {
@@ -4868,7 +4919,7 @@ onMounted(loadBacktest);
   display: flex;
   align-items: stretch;
   gap: 8px;
-  padding: 10px 36px 16px 28px;
+  padding: 14px 44px 16px 20px;
   min-height: 0;
   height: 0; /* allow flex child to grow */
 }
@@ -4876,10 +4927,10 @@ onMounted(loadBacktest);
 .metricsColumn {
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  width: 160px;
+  gap: 38px;
+  width: 194px;
   flex: none;
-  padding-top: 44px;
+  padding-top: 54px;
 }
 
 .metric {
@@ -4928,8 +4979,9 @@ onMounted(loadBacktest);
 }
 
 .metricValue {
-  font-size: 22px;
+  font-size: 28px;
   font-weight: 300;
+  line-height: 1.2;
   letter-spacing: -0.3px;
   color: #e8eaed;
 }
@@ -4939,7 +4991,7 @@ onMounted(loadBacktest);
 }
 
 .metricLabel {
-  font-size: 12px;
+  font-size: 15px;
   letter-spacing: 1.2px;
   text-transform: uppercase;
   color: #70767d;
@@ -4950,7 +5002,7 @@ onMounted(loadBacktest);
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 20px;
   min-height: 0;
 }
 
@@ -4958,27 +5010,28 @@ onMounted(loadBacktest);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 7px;
   flex: none;
+  text-align: center;
 }
 
 .chartTitle {
   width: 100%;
   text-align: center;
-  font-size: 15px;
+  font-size: 19px;
   font-weight: 600;
-  letter-spacing: -0.1px;
+  letter-spacing: -0.3px;
   color: #e8eaed;
 }
 
 .chartSubtitle {
-  font-size: 14px;
+  font-size: 18px;
   line-height: 1.35;
   color: #70767d;
 }
 
 .chartSourceSubtitle {
-  font-size: 14px;
+  font-size: 18px;
   line-height: 1.35;
   color: #70767d;
 }
@@ -5038,14 +5091,20 @@ onMounted(loadBacktest);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 38px;
+  height: 38px;
   box-sizing: border-box;
   padding: 0;
   border-radius: 6px;
 }
 
+.topSaveButton svg {
+  width: 18px;
+  height: 18px;
+}
+
 .topActions {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -5214,6 +5273,24 @@ onMounted(loadBacktest);
 }
 
 @media (max-width: 960px) {
+  .app { height: auto; min-height: 100dvh; }
+  .topBar { height: auto; min-height: 64px; flex-wrap: wrap; padding: 10px 12px; }
+  .configPills { order: 4; width: 100%; flex-wrap: wrap; gap: 8px; }
+  .pill { font-size: 12px; padding: 10px; }
+  .pillLabel { font-size: 12px; }
+  .dataPill { width: auto; }
+  .main { height: auto; flex-direction: column; padding: 20px 12px; gap: 24px; }
+  .metricsColumn { position: relative; width: 100%; flex-direction: row; flex-wrap: wrap; gap: 20px 28px; padding-top: 0; }
+  .metricValue { font-size: 24px; }
+  .metricLabel { font-size: 10px; }
+  .metric { position: static; }
+  .metricTooltip { left: 0; top: 100%; max-width: calc(100vw - 24px); }
+  .chartColumn { flex: auto; min-height: 480px; }
+  .chartTitle { font-size: 17px; }
+  .chartSubtitle, .chartSourceSubtitle { font-size: 13px; }
+  .dropdown { min-width: min(340px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
+  .hedgePill .dropdown, .exitPill .dropdown, .dataPill .dropdown { left: auto; right: 0; }
+
   .header {
     align-items: flex-start;
     flex-direction: column;
@@ -5248,4 +5325,68 @@ onMounted(loadBacktest);
     padding: 10px;
   }
 }
+/* The shared toolbar is intentionally quiet; interactive states reveal targets. */
+.topBar { padding: 0 34px; gap: 22px; border-bottom: 0; height: 64px; }
+.configPills { gap: 22px; align-items: center; }
+.pill { border-color: transparent; border-radius: 5px; padding: 8px 5px; gap: 8px; transition: background 120ms, color 120ms; }
+.pill:hover, .pill:focus-visible, .pill[aria-expanded="true"] { background: #ffffff08; border-color: transparent; outline: none; }
+.pill:focus-visible { outline: 1px solid #767c86; outline-offset: 3px; }
+.pillLabel { color: #898e97; font-size: 14px; }
+.pillValue { font-size: 14px; font-weight: 400; }
+.instrumentPill { min-width: 0; }
+.instrumentPill > .pillValue { font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
+.dataPill { width: auto; }
+.segmented { background: transparent; padding: 0; gap: 8px; }
+.segment { font-weight: 400; font-size: 14px; padding-inline: 10px; transition: background 120ms, color 120ms; }
+.segment.active { background: transparent; color: #f0f1f3; }
+.segment:hover, .segment:focus-visible { background: #ffffff08; color: #f0f1f3; }
+.viewDropdown { visibility: visible; opacity: 1; pointer-events: auto; transform: none; }
+.topSaveButton { border-color: transparent; width: 30px; height: 32px; color: #898e97; }
+.topSaveButton:hover { border-color: transparent; background: #ffffff08; color: #f0f1f3; }
+.topActions { gap: 14px; }
+.dropdown { top: calc(100% + 8px); }
+.instrument-dropdown { border: 1px solid #282b30; border-radius: 8px; background: #101216; }
+.instrument-dropdown .underlyingPicker select { height: 30px; width: 70px; font-size: 13px; }
+.liveRun .main { flex-direction: column; padding: 0 62px 42px; gap: 16px; }
+.liveRun .metricsColumn { display: none; }
+.liveRun .chartColumn { position: relative; gap: 0; }
+.chartContext { display: flex; justify-content: space-between; gap: 16px; font-size: 10px; line-height: 1.4; color: #626974; padding: 8px 74px 0; }
+.updatingState { position: absolute; top: 0; right: 32px; color: #a0a7b1; font-size: 11px; z-index: 2; }
+@media(max-width: 1280px) {
+  .topBar { padding-inline: 22px; gap: 14px; }
+  .configPills { gap: 12px; }
+  .pill { padding: 8px 3px; }
+  .pillLabel, .pillValue { font-size: 12px; }
+  .segment { font-size: 13px; padding-inline: 7px; }
+  .segmented { gap: 2px; }
+  .topActions { gap: 6px; }
+}
+@media(max-width: 1080px) {
+  .topBar { height: auto; min-height: 64px; flex-wrap: wrap; padding: 14px 22px; gap: 10px; }
+  .configPills { flex-wrap: wrap; }
+  .dataPill { width: auto; }
+}
+@media(max-width: 960px) {
+  .configPills { order: 0; width: 100%; gap: 8px 16px; }
+  .topBar .spacer { display: none; }
+  .segmented { margin-right: auto; }
+  .liveRun .main { padding: 0 22px 28px; gap: 8px; }
+  .liveRun .chartColumn { min-height: 460px; height: 60dvh; flex: none; }
+  .chartContext { padding-inline: 28px; flex-wrap: wrap; gap: 3px; }
+  .updatingState { right: 0; }
+}
+@media(max-width: 600px) {
+  .instrumentPill { flex-basis: 100%; }
+  .instrumentPill > .pillValue { font-size: 14px; }
+  .pillLabel, .pillValue { font-size: 12px; }
+  .liveRun .main { padding-inline: 16px; }
+  .liveRun .chartColumn { min-height: 400px; }
+  .chartContext { font-size: 9px; }
+  .dropdown { max-width: calc(100vw - 44px); min-width: min(340px, calc(100vw - 44px)); }
+  .configPills { position: relative; }
+  .configPills .pill { position: static !important; }
+  .configPills .dropdown { left: 0; right: auto; top: calc(100% + 8px); }
+}
+@media(prefers-reduced-motion: reduce) { .pill, .segment { transition: none; } }
+
 </style>
