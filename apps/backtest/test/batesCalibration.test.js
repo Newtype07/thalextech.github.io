@@ -11,10 +11,10 @@ import {
   createBatesState,
   generateBatesPath,
 } from "../../../lib/batesSimulation.js";
-import {
-  buildFairValueCycleState,
-  createSeededRandom,
-} from "../src/lib/fairValueMonteCarlo.js";
+const createSeededRandom = seed => {
+  let state = seed >>> 0;
+  return () => { state = (1664525 * state + 1013904223) >>> 0; return (state + .5) / 4294967296; };
+};
 
 const startTs = Date.UTC(2025, 0, 1) / 1000;
 
@@ -48,24 +48,7 @@ const buildHistory = (days = 180) => {
 const buildCycle = () => {
   const entryTs = startTs + 120 * 86_400;
   const exitTs = entryTs + 7 * 86_400;
-  return buildFairValueCycleState({
-    cycle: 1,
-    entryTime: new Date(entryTs * 1000),
-    exitTime: new Date(exitTs * 1000),
-    entryIndexPrice: 100_000,
-    exitIndexPrice: 101_000,
-    hedgeEnabled: true,
-    hedgeIntervalHours: 24,
-    cyclePnlUsd: 0,
-    legs: [{
-      optionType: "C",
-      strike: 100_000,
-      expirationTs: exitTs,
-      quantity: -1,
-      entryDelta: 0.5,
-      entryImpliedVol: 0.8,
-    }],
-  });
+  return { entryTs, exitTs, entrySpot: 100_000, sigma: .8 };
 };
 
 test("Bates calibration isolates jumps and fits a finite variance process", () => {

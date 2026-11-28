@@ -3,9 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import CycleHoverPanel from "./components/CycleHoverPanel.vue";
 import { computeZeroMtmContours } from "./lib/zeroMtmContours.js";
 import { blackScholesPrice } from "./lib/optionPricing.js";
-import FairValueDistributionPanel from "./components/FairValueDistributionPanel.vue";
 import GreekPnlChart from "./components/GreekPnlChart.vue";
-import HedgePerformanceChart from "./components/HedgePerformanceChart.vue";
 import IvRvChart from "./components/IvRvChart.vue";
 import StyledSelectMenu from "./components/StyledSelectMenu.vue";
 import VarianceStandardizedVrHeatmap from "./components/VarianceStandardizedVrHeatmap.vue";
@@ -768,39 +766,6 @@ const sweepConfigs = computed(() => {
   }));
 });
 
-const sweepInsights = computed(() => {
-  const rows = sweepResults.value.filter((row) => Number.isFinite(row.pnl));
-  if (!rows.length) return null;
-  let bestPnl = rows[0];
-  let bestSharpe = null;
-  let profitable = 0;
-  const pnlValues = [];
-  for (const row of rows) {
-    if (row.pnl > bestPnl.pnl) bestPnl = row;
-    if (
-      Number.isFinite(row.sharpe) &&
-      (!bestSharpe || row.sharpe > bestSharpe.sharpe)
-    ) {
-      bestSharpe = row;
-    }
-    if (row.pnl > 0) profitable += 1;
-    pnlValues.push(row.pnl);
-  }
-  const sortedPnl = pnlValues.sort((a, b) => a - b);
-  const middle = Math.floor(sortedPnl.length / 2);
-  const medianPnl =
-    sortedPnl.length % 2
-      ? sortedPnl[middle]
-      : (sortedPnl[middle - 1] + sortedPnl[middle]) / 2;
-  return {
-    bestPnl,
-    bestSharpe,
-    medianPnl,
-    profitable,
-    total: rows.length,
-  };
-});
-
 const entryWeekdayOption = computed(
   () =>
     ENTRY_WEEKDAY_OPTIONS.find(
@@ -948,7 +913,6 @@ const maxDdValue = computed(() => {
 const chartRef = ref(null);
 const sweepChartRef = ref(null);
 const chartMode = ref("weekly");
-const distributionViewMode = ref("time");
 const attributionRows = ref([]);
 const attributionCycleRows = ref([]);
 const attributionLoading = ref(false);
@@ -1135,8 +1099,6 @@ const runSweep = async () => {
       const thisConfig = configs[index];
       const weeklyReturns = (run.cycleSummary || []).map((cycle) => ({
         pnl: Number(cycle.cyclePnlUsd) || 0,
-        hour: thisConfig.entryHourUtc,
-        entryDate: cycle.entryTime,
       }));
 
       return {
@@ -1152,7 +1114,6 @@ const runSweep = async () => {
         averageEntryDteDays: run.summary.meanEntryDteDays,
         averageHoldingPeriodDays: run.summary.meanHoldingPeriodDays,
         averageEntryIv: run.summary.meanEntryImpliedVol,
-        averageSampledRealizedVol: run.summary.meanSampledRealizedVol,
         maxDrawdown: computeMaxDrawdown(run.cycleSummary),
         cycles: run.counts.closedCycles,
         returnOnNotional: run.summary.cumulativeReturnOnNotional,
@@ -1645,9 +1606,6 @@ watch(
     if (Number(ui.maturityDays) === 1 && sweepDimension.value === "entry_weekday") {
       sweepDimension.value = "entry_hour";
     }
-    if (!ui.hedgeEnabled && chartMode.value === "hedge") {
-      chartMode.value = "weekly";
-    }
     const uiKey = [
       ui.maturityDays,
       ui.structure,
@@ -1758,12 +1716,8 @@ function handleSavePng() {
   if (!chartRef.value) return;
 
   const filename = chartMode.value === "greeks"
-      ? `pnl-attribution-${date}.png`
-      : chartMode.value === "distribution"
-        ? `fair-value-distribution-${date}.png`
-        : chartMode.value === "hedge"
-          ? `hedge-performance-${date}.png`
-          : `backtest-${date}.png`;
+    ? `pnl-attribution-${date}.png`
+    : `backtest-${date}.png`;
   chartRef.value.exportPng({
     filename,
     scale: 4,
@@ -1897,7 +1851,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun, cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
+  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
@@ -2391,25 +2345,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
               >
                 PnL attribution
               </button>
-              <button
-                v-if="ui.hedgeEnabled"
-                type="button"
-                role="menuitem"
-                :class="{ active: mode === 'single' && chartMode === 'hedge' }"
-                @click="selectSingleView('hedge')"
-              >
-                Hedge performance
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                :class="{
-                  active: mode === 'single' && chartMode === 'distribution',
-                }"
-                @click="selectSingleView('distribution')"
-              >
-                Distribution
-              </button>
             </div>
           </div>
         </div>
@@ -2536,7 +2471,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
       <RunHeadlineMetrics v-if="isMainRun" :summary="runDisplay?.summary" :drawdown="runDisplay?.drawdown"
         @highlight-drawdown="highlightDrawdown = $event" />
       <!-- Left metrics column -->
-      <div class="metricsColumn">
+      <div v-if="mode !== 'sweep'" class="metricsColumn">
         <template v-if="mode === 'single'">
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-1">
             <span id="metric-tooltip-1" class="metricTooltip" role="tooltip">Total cumulative strategy PnL in USD, including option and hedge PnL. This is profit or loss, not the account balance.</span>
@@ -2562,38 +2497,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             <span id="metric-tooltip-5" class="metricTooltip" role="tooltip">Largest peak-to-trough cumulative PnL loss as a percentage of notional, measured at cycle ends from an initial PnL of zero. Fixed-unit strategies use initial investment value as notional. Does not capture intra-cycle drawdowns.</span>
             <div class="metricValue maxdd">{{ maxDdValue }}</div>
             <div class="metricLabel">MAX DRAWDOWN</div>
-          </div>
-        </template>
-        <template v-else-if="mode === 'sweep' && sweepInsights">
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-6">
-            <span id="metric-tooltip-6" class="metricTooltip" role="tooltip">Parameter setting with the highest cumulative strategy PnL among the completed sweep runs. The label below shows its PnL in USD.</span>
-            <div class="metricValue">{{ sweepInsights.bestPnl.label }}</div>
-            <div class="metricLabel">
-              BEST PNL · {{ formatUsd.format(sweepInsights.bestPnl.pnl) }}
-            </div>
-          </div>
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-7">
-            <span id="metric-tooltip-7" class="metricTooltip" role="tooltip">Parameter setting with the highest finite annualized Sharpe ratio among the completed sweep runs. Sharpe uses cycle returns on entry notional and a zero risk-free rate.</span>
-            <div class="metricValue">
-              {{ sweepInsights.bestSharpe?.label || "—" }}
-            </div>
-            <div class="metricLabel">
-              BEST SHARPE ·
-              {{
-                sweepInsights.bestSharpe
-                  ? formatNumber.format(sweepInsights.bestSharpe.sharpe)
-                  : "—"
-              }}
-            </div>
-          </div>
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-8">
-            <span id="metric-tooltip-8" class="metricTooltip" role="tooltip">Number of sweep runs with positive PnL out of all runs with valid PnL. The USD value below is the median PnL across those valid runs.</span>
-            <div class="metricValue">
-              {{ sweepInsights.profitable }}/{{ sweepInsights.total }}
-            </div>
-            <div class="metricLabel">
-              PROFIT · {{ formatUsd.format(sweepInsights.medianPnl) }}
-            </div>
           </div>
         </template>
         <template v-else-if="mode === 'iv-rv' && ivRvStats">
@@ -2850,16 +2753,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           @preview="previewCycle"
           @preview-end="scheduleCyclePreviewClose"
         />
-        <HedgePerformanceChart
-          v-else-if="
-            mode === 'single' && chartMode === 'hedge'
-          "
-          ref="chartRef"
-          :rows="cycleRows"
-          :active-cycle="hoveredCycle"
-          @preview="previewCycle"
-          @preview-end="scheduleCyclePreviewClose"
-        />
         <div
           v-else-if="
             mode === 'single' &&
@@ -2889,16 +2782,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           :cycle-rows="attributionCycleRows"
           :underlying="underlying"
         />
-        <FairValueDistributionPanel
-          v-else-if="
-            mode === 'single' && chartMode === 'distribution'
-          "
-          ref="chartRef"
-          v-model:view-mode="distributionViewMode"
-          :rows="cycleRows"
-          :hedge-enabled="ui.hedgeEnabled"
-          :underlying="underlying"
-        />
         <div v-else-if="mode === 'sweep'" class="sweepPanel">
           <div v-if="sweepRunning && !sweepResults.length" class="sweepEmpty">
             {{ sweepProgress || "Preparing sweep…" }}
@@ -2909,8 +2792,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             ref="sweepChartRef"
             class="sweepHistogram"
             :rows="sweepResults"
-            :dimension="sweepDimension"
-            :dimension-label="sweepDimensionLabel"
             @select="applySweepResult"
           />
           <div v-else class="sweepEmpty">
@@ -5346,4 +5227,12 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 .topBar, .main { transition: filter 160ms ease; }
 .cycleCardOpen > .topBar, .cycleCardOpen > .main { filter: blur(1px) brightness(.6); }
 @media(prefers-reduced-motion: reduce) { .topBar, .main { transition: none; } }
+/* Sweep uses the page's full width and normal document scrolling. */
+.app.sweepView { height: auto; min-height: 100dvh; }
+.sweepView .main { height: auto; flex: auto; padding: 24px 36px 40px; }
+.sweepView .chartColumn { flex: auto; gap: 24px; }
+.sweepView .sweepHeader { flex-wrap: wrap; gap: 16px 24px; }
+.sweepView .sweepControls, .sweepView .sweepDimensionControl { flex-wrap: wrap; height: auto; }
+.sweepView .sweepPanel { flex: auto; overflow: visible; border: 0; border-radius: 0; background: transparent; }
+@media(max-width: 700px) { .sweepView .main { padding: 20px 16px 32px; } }
 </style>

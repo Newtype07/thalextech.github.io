@@ -217,9 +217,6 @@ Daily attribution records those moves on their actual timestamps. Holding-window
 dates and prices are exported separately from the option entry and exit dates.
 The existing hedge P&L and position fields carry the underlying exposure.
 
-The distribution view remains a conditional benchmark of **call-active periods**,
-including their underlying leg; it excludes uncovered gaps and compares observed
-P&L over those same call periods. It is not a full buy-and-hold portfolio forecast.
 This models cash-settled options and index-price exposure without financing,
 custody, or trading costs. For other fixed-unit strategies, aggregate return also
 uses the first cycle's investment, while per-cycle returns use that cycle's spot.
@@ -269,8 +266,6 @@ The collar uses the covered call's continuous underlying holding, initial-value
 return basis, and gap accounting. Side, investment sizing, and delta hedging do
 not apply; option premiums remain cash.
 
-Total P&L includes both option legs and final spot minus initial spot. The
-distribution view includes the underlying during option-active periods only and
-excludes uncovered holding gaps, as it does for covered calls.
+Total P&L includes both option legs and final spot minus initial spot.
 
 CLI example: `--structure collar --target-delta 0.25`.

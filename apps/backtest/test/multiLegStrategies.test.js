@@ -5,7 +5,6 @@ import {
   runWeeklyStraddleBacktest, runWeeklyStraddleBacktestBatch,
 } from "../src/lib/weeklyStraddleBacktest.js";
 import { PRECOMPUTED_DELTA_SCALE } from "../src/lib/optionRisk.js";
-import { buildFairValueCycleState, simulateWeeklyCycleModes } from "../src/lib/fairValueMonteCarlo.js";
 
 const DAY = 86_400;
 const entryTs = Date.UTC(2025, 5, 6, 8) / 1000;
@@ -65,7 +64,7 @@ for (const structure of ['butterfly', 'condor', 'collar']) {
     }
   });
 
-  test(`${structure} early exit agrees across detail, attribution, batch, and simulation`, () => {
+  test(`${structure} early exit agrees across detail, attribution, and batch`, () => {
     const fixture = fixtureFor(structure, 110_000, {
       exitMode: 'after_days', exitHoldDays: 2, sizingMode: 'notional', notionalUsd: 50_000,
       includeGreekAttribution: true,
@@ -81,11 +80,7 @@ for (const structure of ['butterfly', 'condor', 'collar']) {
     const preparedData = prepareBacktestData(fixture);
     const batch = runWeeklyStraddleBacktestBatch({ preparedData, runs: [{ config: fixture.config }] });
     assert.equal(batch[0].summary.finalEquityUsd, result.summary.finalEquityUsd);
-    const state = buildFairValueCycleState(cycle);
-    assert.ok(Number.isFinite(simulateWeeklyCycleModes(state, () => 0.2).unhedged));
-    const activePnl = cycle.shortOptionPnlUsd + (cycle.underlyingQuantity || 0)
-      * (cycle.exitIndexPrice - cycle.entryIndexPrice);
-    assert.equal(state.actualPnlByMode.unhedged, activePnl);
+
   });
 }
 
