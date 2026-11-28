@@ -128,9 +128,6 @@ watch(() => [props.rows, props.contours, props.loading, props.error], draw, { fl
   <Teleport to="body">
     <section class="cyclePreview" :class="{ compactPreview: panelBox.width < 700 }" :style="panelStyle" role="dialog" aria-modal="false" aria-label="Weekly cycle detail"
       @mouseenter="emit('enter')" @mouseleave="emit('leave')" @focusin="emit('enter')" @focusout="leaveFocus" @keydown.esc.stop="emit('close')">
-      <button type="button" class="previewBack" aria-label="Close cycle detail" @click="emit('close')">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
-      </button>
       <header class="previewHeader">
         <h2>{{ title }}</h2>
         <div class="previewAttribution" aria-label="Cycle PnL attribution">
@@ -149,8 +146,6 @@ watch(() => [props.rows, props.contours, props.loading, props.error], draw, { fl
 
 <style scoped>
 .cyclePreview { position: fixed; z-index: 100; display: flex; flex-direction: column; padding: 34px 36px 80px; background: #090b0e; border: 0; border-radius: 12px; color: #eff0f2; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; overflow: auto; }
-.previewBack { position: absolute; top: 32px; left: 30px; display: grid; place-content: center; width: 20px; height: 20px; border: 0; padding: 0; background: transparent; color: #898e97; cursor: pointer; }
-.previewBack:hover, .previewBack:focus-visible { color: white; }
 .previewHeader { text-align: center; flex: none; padding: 0 20px; }
 h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.25px; line-height: 1.25; overflow-wrap: anywhere; }
 .previewAttribution { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 24px; row-gap: 6px; margin-top: 10px; color: #898e97; font-size: 14px; line-height: 1.3; font-variant-numeric: tabular-nums; }
@@ -161,7 +156,6 @@ h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.25px; line-
 .previewStatus { position: absolute; inset: 0; display: grid; place-content: center; color: #898e97; font-size: 12px; text-align: center; }
 .previewError { color: #fa5360; }
 .compactPreview { padding: 22px 14px 30px; }
-.compactPreview .previewBack { top: 21px; left: 12px; }
 .compactPreview .previewHeader { padding: 0 12px; }
 .compactPreview h2 { font-size: 14px; }
 .compactPreview .previewAttribution { font-size: 11px; column-gap: 12px; }

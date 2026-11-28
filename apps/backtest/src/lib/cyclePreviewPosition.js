@@ -19,5 +19,6 @@ export function cyclePreviewPosition(anchor, viewport) {
       top = Math.max(gap, Math.min(viewport.height - height - gap, anchor.y - height / 2));
     }
   }
+  top = Math.min(viewport.height - height - gap, top + 12);
   return { left, top, width, height };
 }

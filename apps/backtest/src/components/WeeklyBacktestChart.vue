@@ -1,6 +1,6 @@
 <script setup>
 import * as d3 from "d3";
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 import { equityDrawdown } from "../lib/equityDrawdown.js";
 
@@ -14,6 +14,7 @@ const props = defineProps({
 });
 const emit = defineEmits(["preview", "preview-end"]);
 const chartRef = ref(null);
+const barClipPrefix = useId();
 const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
 const usd = d3.format("$,.0f");
 const compactUsd = value => `${value < 0 ? "−" : ""}$${d3.format(".3~s")(Math.abs(value)).replace("G", "bn")}`;
@@ -89,7 +90,6 @@ function draw() {
   const barY = d3.scaleLinear().domain([-magnitude, magnitude]).range([barZero + barRadius, barZero - barRadius]);
   const positive = d3.scaleLinear().domain([0, magnitude]).range(["#c6dce9", "#4d88bd"]);
   const negative = d3.scaleLinear().domain([0, magnitude]).range(["#f3c9b8", "#a92832"]);
-  const barWidth = Math.max(.75, Math.min(18, (right - left) / rows.length * .55));
 
   const cursor = svg.append("g").attr("display", "none").attr("pointer-events", "none");
   const dot = cursor.append("circle").attr("r", 3).attr("fill", "#fff");
@@ -113,14 +113,23 @@ function draw() {
       const index = d3.bisector(pointDate).center(rows, time);
       inspect(rows[index]);
     }).on("pointerleave", () => cursor.attr("display", "none"));
+  const barClips = svg.append("defs");
   rows.forEach((row, index) => {
     const value = row.cyclePnlUsd || 0;
     const cx = x(pointDate(row));
-    svg.append("rect").datum(row).attr("class", "pnl-bar").attr("x", cx - barWidth / 2).attr("y", Math.min(barZero, barY(value)))
-      .attr("width", barWidth).attr("height", Math.max(.7, Math.abs(barY(value) - barZero)))
-      .attr("fill", value < 0 ? negative(-value) : positive(value)).attr("pointer-events", "none");
+    // Neighbouring bars share the same midpoint boundary: no gutter or width cap.
     const hitLeft = index === 0 ? left : (x(pointDate(rows[index - 1])) + cx) / 2;
-    const hitRight = index === rows.length - 1 ? right + barWidth / 2 : (cx + x(pointDate(rows[index + 1]))) / 2;
+    const hitRight = index === rows.length - 1 ? right : (cx + x(pointDate(rows[index + 1]))) / 2;
+    const barTop = Math.min(barZero, barY(value));
+    const barHeight = Math.max(.7, Math.abs(barY(value) - barZero));
+    const clipId = `${barClipPrefix}-bar-${index}`;
+    // Clip the fill, border, and blur to this slot, including the hover stroke.
+    barClips.append("clipPath").attr("id", clipId).append("rect")
+      .attr("x", hitLeft).attr("y", barTop).attr("width", hitRight - hitLeft).attr("height", barHeight);
+    svg.append("rect").datum(row).attr("class", "pnl-bar").attr("clip-path", `url(#${clipId})`)
+      .attr("x", hitLeft).attr("y", barTop)
+      .attr("width", hitRight - hitLeft).attr("height", barHeight)
+      .attr("fill", value < 0 ? negative(-value) : positive(value)).attr("pointer-events", "none");
     function preview(event) {
       highlightBar(row);
       if (props.updating) return;
@@ -130,7 +139,7 @@ function draw() {
       emit("preview", { row, anchor: { x: bounds.x + bounds.width / 2, y: bounds.y } });
     }
     svg.append("rect").attr("x", hitLeft).attr("y", barZero - barRadius)
-      .attr("width", Math.max(1, hitRight - hitLeft)).attr("height", barRadius * 2).attr("fill", "transparent")
+      .attr("width", hitRight - hitLeft).attr("height", barRadius * 2).attr("fill", "transparent")
       .attr("tabindex", 0).attr("role", props.granularity === "daily" ? "img" : "button")
       .attr("aria-label", `${date(pointDate(row))}: ${usd(value)} ${props.granularity} PnL; cumulative PnL ${usd(row.endingEquityUsd)}${props.granularity === "cycle" ? "; preview weekly hedge PnL" : ""}`)
       .attr("aria-haspopup", props.granularity === "cycle" ? "dialog" : null)
@@ -198,8 +207,8 @@ defineExpose({ exportPng });
 .chart { flex: 1; min-height: 300px; position: relative; display: flex; }
 .chart :deep(svg) { display: block; width: 100%; height: 100%; overflow: visible; }
 .chart :deep(rect[tabindex]) { outline: none; }
-.chart :deep(.pnl-bar) { transition: opacity 140ms ease, filter 140ms ease; }
+.chart :deep(.pnl-bar) { stroke: #000; stroke-width: .5; paint-order: fill stroke; transition: opacity 140ms ease, filter 140ms ease; }
 .chart :deep(.is-inspecting .pnl-bar:not(.is-active)) { opacity: .5; filter: blur(.65px); }
-.chart :deep(.pnl-bar.is-active) { stroke: #eff0f2; stroke-width: 1.6; paint-order: stroke fill; opacity: 1; filter: none; }
+.chart :deep(.pnl-bar.is-active) { stroke: #eff0f2; stroke-width: 3.2; paint-order: fill stroke; opacity: 1; filter: none; }
 @media(prefers-reduced-motion: reduce) { .chart :deep(.pnl-bar) { transition: none; } }
 </style>
