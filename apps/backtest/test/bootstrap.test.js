@@ -82,3 +82,15 @@ test('constant samples have zero spread; invalid samples are rejected', () => {
   assert.throws(() => simulateBootstrap([1, 2, 3, NaN]));
   assert.throws(() => simulateBootstrap([1, 2, 3, 4], { method: 'bad' }));
 });
+
+test('highlighted shuffle is a real permutation nearest the p90 drawdown', () => {
+  const values = [-10, -6, 5, 9, 12, -3, 8];
+  const result = simulateBootstrap(values, { method: 'shuffle', count: 500 });
+  const example = result.drawdownExample;
+  assert.deepEqual(example.path.slice(1).map((value, index) => value - example.path[index]).sort((a, b) => a - b), values.slice().sort((a, b) => a - b));
+  assert.equal(example.path.at(-1), result.actual.total);
+  assert.equal(example.path[example.peakIndex] - example.path[example.troughIndex], example.maxDrawdown);
+  const distance = Math.min(...result.drawdowns.map(value => Math.abs(value - result.worstDecileDrawdown)));
+  assert.equal(Math.abs(example.maxDrawdown - result.worstDecileDrawdown), distance);
+  assert.equal(simulateBootstrap(values, { method: 'resample', count: 10 }).drawdownExample, null);
+});

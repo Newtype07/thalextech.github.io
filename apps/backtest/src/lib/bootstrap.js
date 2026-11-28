@@ -50,10 +50,10 @@ export function simulateBootstrap(values, { method = 'resample', count = 10000, 
   const split = Math.floor(n / 2);
   const earlyLate = sample => mean(sample.slice(0, split)) - mean(sample.slice(split));
   const observedTiming = earlyLate(values);
-  const permute = () => {
+  const permute = (randomSource = random) => {
     const sample = values.slice();
     for (let i = n - 1; i > 0; i--) {
-      const j = Math.floor(random() * (i + 1));
+      const j = Math.floor(randomSource() * (i + 1));
       [sample[i], sample[j]] = [sample[j], sample[i]];
     }
     return sample;
@@ -80,16 +80,35 @@ export function simulateBootstrap(values, { method = 'resample', count = 10000, 
     return { step: checkpoints[index], p05: quantile(column, .05), p25: quantile(column, .25), median: quantile(column, .5), p75: quantile(column, .75), p95: quantile(column, .95) };
   });
   totals.sort((a, b) => a - b);
-  drawdowns.sort((a, b) => a - b);
+  const sortedDrawdowns = drawdowns.slice().sort((a, b) => a - b);
+  const worstDecileDrawdown = quantile(sortedDrawdowns, .9);
+  let drawdownExample = null;
+  if (method === 'shuffle') {
+    const exampleIndex = drawdowns.reduce((best, value, index) => Math.abs(value - worstDecileDrawdown) < Math.abs(drawdowns[best] - worstDecileDrawdown) ? index : best, 0);
+    // Replay only the selected path, avoiding storage of all 10,000 paths.
+    const replay = seededRandom(seed);
+    let sample;
+    for (let index = 0; index <= exampleIndex; index++) sample = permute(replay);
+    const example = pnlPath(sample);
+    example.path[n] = actual.total;
+    let peakIndex = 0, worst = 0, start = 0, trough = 0;
+    example.path.forEach((value, index) => {
+      if (value > example.path[peakIndex]) peakIndex = index;
+      if (example.path[peakIndex] - value > worst) {
+        worst = example.path[peakIndex] - value; start = peakIndex; trough = index;
+      }
+    });
+    drawdownExample = { path: example.path, peakIndex: start, troughIndex: trough, maxDrawdown: worst };
+  }
   return {
     method, count, seed, observations: n, actual, mean: average, volatility: sigma,
-    paths, bands, totals, drawdowns,
+    paths, bands, totals, drawdowns: sortedDrawdowns, drawdownExample,
     finalPnlStats: {
       average: mean(totals), median: quantile(totals, .5),
       p10: quantile(totals, .1), p25: quantile(totals, .25),
       p75: quantile(totals, .75), p95: quantile(totals, .95),
     },
-    medianDrawdown: quantile(drawdowns, .5), worstDecileDrawdown: quantile(drawdowns, .9),
+    medianDrawdown: quantile(sortedDrawdowns, .5), worstDecileDrawdown,
     lossProbability: totals.filter(total => total < 0).length / count,
     drawdownPercentile: drawdowns.filter(value => value <= actual.maxDrawdown).length / count,
     earlyMean: mean(values.slice(0, split)), lateMean: mean(values.slice(split)), observedTiming,

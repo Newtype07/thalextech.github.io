@@ -4548,14 +4548,28 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   .attributionView .chartColumn { height: max(600px, calc(100dvh - 160px)); }
 }
 /* Study charts share a centered canvas without a metrics sidebar. */
-.app.bootstrapView { height: auto; min-height: 100dvh; }
-.bootstrapView .main { height: auto; padding: 24px 36px 36px; }
-.bootstrapView .chartColumn { width: 100%; max-width: 1480px; margin-inline: auto; gap: 0; }
+.bootstrapView .main { padding: 24px 36px 18px; }
+.bootstrapView .chartColumn { width: 100%; gap: 0; }
 @media(max-width: 960px) { .bootstrapView .main { padding: 20px 16px; } }
 .studyView .main { padding: 24px 36px 18px; gap: 0; }
 .studyView .chartColumn { width: 100%; max-width: 1480px; margin-inline: auto; }
 .studyView .sweepHeader { flex-wrap: wrap; gap: 12px 24px; }
 @media(max-width: 960px) {
   .studyView .main { padding: 20px 16px; }
+}
+
+/* Desktop charts share one viewport. Toolbars and status take their actual
+   height; the SVG uses the remaining space and preserves its aspect ratio. */
+@media (min-width: 961px) {
+  .app.sweepView, .app.bootstrapView { height: 100dvh; min-height: 0; }
+  .sweepView .main, .bootstrapView .main { flex: 1; height: 0; min-height: 0; padding: 24px 36px 18px; }
+  .sweepView .chartColumn, .bootstrapView .chartColumn { flex: 1; min-height: 0; gap: 12px; }
+  .sweepView .sweepPanel { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+  .sweepView .sweepHistogram { display: flex; flex-direction: column; align-items: center; flex: 1; height: 0; min-height: 0; overflow: hidden; }
+  .sweepView .sweepHistogram :deep(> p) { flex: none; }
+  .sweepView .sweepHistogram :deep(> div) { flex: 1; width: 100%; height: 0; min-height: 0; min-width: 0; }
+  .sweepView .sweepHistogram :deep(svg) { display: block; width: 100%; height: 100%; min-width: 0; }
+  .sweepView .sweepPerformance { flex: none; margin: 8px 0 0 auto; }
+  .sweepView .sweepEmpty { min-height: 0; }
 }
 </style>

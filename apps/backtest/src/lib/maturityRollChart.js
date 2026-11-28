@@ -22,17 +22,15 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}) 
     endAngle: -Math.PI / 2 + (cell.sectorIndex + 1) * sector,
     innerRadius: inner + cell.ringIndex * band, outerRadius: inner + (cell.ringIndex + 1) * band });
   const centerSetting = text('', cx, cy - 28, '#f0f1f3', 16);
-  const centerCaption = text('', cx, cy - 10, '#858c97', 9);
-  const details = text('', 600, 580, '#b8bdc6', 12);
+  const centerCaption = text('', cx, cy - 10, '#989faa', 11);
   const selection = plot.append('path').attr('fill', 'none').attr('stroke', '#f0f1f3').attr('stroke-width', 1.7).attr('pointer-events', 'none');
-  function inspect(cell, hovered = false) {
+  function inspect(cell) {
     const selected = cell ?? best;
     centerSetting.text(selected ? `${selected.maturity.label} · ${selected.rollDays}D roll` : 'No results');
-    centerCaption.text(hovered ? 'INSPECTING' : 'BEST SHARPE');
-    details.text(selected ? selected.status === 'ready'
-      ? `${selected.maturity.label} maturity · roll every ${selected.rollDays}D · ${sharpe(selected.sharpe)} Sharpe · ${selected.cycles} cycles`
-      : `${selected.maturity.label} · ${selected.rollDays}D roll · ${({invalid:'Roll exceeds target maturity',pending:'Waiting for results',unavailable:'No usable completed-cycle result'})[selected.status]}`
-      : 'Waiting for completed sweep results');
+    centerCaption.text(selected ? selected.status === 'ready'
+      ? `Sharpe ${sharpe(selected.sharpe)}`
+      : ({ invalid: 'Invalid pair', pending: 'Pending', unavailable: 'Unavailable' })[selected.status]
+      : '');
     selection.attr('d', selected ? arc(geometry(selected)) : null);
     selection.raise();
   }
@@ -41,7 +39,7 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}) 
     const group = plot.append('g').attr('data-cell', `${cell.ringIndex}-${cell.sectorIndex}`)
       .attr('role', 'button').attr('tabindex', cell.status === 'invalid' ? -1 : 0).attr('aria-disabled', !ready)
       .attr('aria-label', `${cell.maturity.label}, roll ${cell.rollDays} days: ${ready ? `Sharpe ${sharpe(cell.sharpe)}. Apply both settings.` : cell.status}`)
-      .style('cursor', ready ? 'pointer' : 'default').on('pointermove focus', () => inspect(cell, true))
+      .style('cursor', ready ? 'pointer' : 'default').on('pointermove focus', () => inspect(cell))
       .on('click', () => { if (ready) onSelect(cell); })
       .on('keydown', event => {
         if (['Enter', ' '].includes(event.key)) { event.preventDefault(); if (ready) onSelect(cell); }

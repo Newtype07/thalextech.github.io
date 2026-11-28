@@ -30,7 +30,7 @@ function draw() {
   const mid = d3.median(sharpes) ?? 0;
   const color = lo === hi ? () => "#a8bdd5" : d3.scaleDiverging(t => d3.interpolateRdBu(.12 + .76 * t)).domain([lo, mid, hi]).clamp(true);
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} ${size}`)
-    .attr("role", "img").attr("aria-label", "Entry hour sweep in UTC. Petal length shows mean weekly P&L; red to blue shows relative Sharpe. Dashed ring shows median mean weekly P&L. Select an hour to apply its strategy.")
+    .attr("role", "img").attr("aria-label", "Entry hour sweep in UTC")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif');
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
   const text = (parent, value, x, y, fill = "#989da7", fontSize = 11) => parent.append("text")
@@ -106,7 +106,6 @@ defineExpose({ exportPng });
 
 <template>
   <section class="dialLayout" aria-label="Entry hour sweep">
-    <p>Petal = mean weekly P&L · colour = Sharpe, red → blue · dashed = sweep median</p>
     <div ref="chartRef" class="dialCanvas"></div>
   </section>
 </template>

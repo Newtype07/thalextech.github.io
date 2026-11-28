@@ -1,3 +1,5 @@
+import { sampleStdDev } from './statistics.js';
+
 export const SWEEP_WEEKDAYS = [
   { value: 1, label: 'Mon' }, { value: 2, label: 'Tue' },
   { value: 3, label: 'Wed' }, { value: 4, label: 'Thu' },
@@ -24,8 +26,12 @@ export function buildWeekdayHourSweep(rows) {
     if (!Number.isInteger(day) || day < 0 || day > 6 || !Number.isInteger(hour) || hour < 0 || hour > 23) continue;
     const values = (row.weeklyReturns || []).map(week => week.pnl).filter(Number.isFinite);
     if (!values.length) continue;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
     results.set(`${day}-${hour}`, { ...row,
       meanPnl: values.reduce((sum, value) => sum + value, 0) / values.length,
+      medianPnl: sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2,
+      volatility: sampleStdDev(values),
       observations: values.length,
     });
   }

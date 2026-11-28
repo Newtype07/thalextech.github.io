@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { cyclePnlSample } from '../lib/bootstrap.js';
 import { drawBootstrapChart } from '../lib/bootstrapChart.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
@@ -16,8 +16,16 @@ const chartRef = ref(null);
 const values = computed(() => cyclePnlSample(props.cycles));
 const effectiveMethod = computed(() => view.value === 'timing' ? 'shuffle' : method.value);
 const views = [{ value: 'paths', label: 'PnL paths' }, { value: 'timing', label: 'Timing of edge' }];
-const methods = [{ value: 'shuffle', label: 'Shuffle order' }, { value: 'resample', label: 'Bootstrap with replacement' }, { value: 'gaussian', label: 'Gaussian' }];
+const methods = [{ value: 'shuffle', label: 'Shuffle order' }, { value: 'resample', label: 'Bootstrap with replacement' }];
 let worker;
+let resizeObserver;
+const draw = () => {
+  if (chartRef.value) drawBootstrapChart(chartRef.value, simulation.value, view.value);
+};
+onMounted(() => {
+  resizeObserver = new ResizeObserver(draw);
+  resizeObserver.observe(chartRef.value);
+});
 function setBusy(value) { running.value = value; emit('busy', value); }
 function simulate() {
   worker?.terminate();
@@ -51,9 +59,9 @@ function simulate() {
 watch([values, effectiveMethod, seed, () => props.updating], simulate, { immediate: true });
 watch([simulation, view], async () => {
   await nextTick();
-  if (chartRef.value) drawBootstrapChart(chartRef.value, simulation.value, view.value);
+  draw();
 }, { flush: 'post' });
-onBeforeUnmount(() => { worker?.terminate(); emit('busy', false); });
+onBeforeUnmount(() => { worker?.terminate(); resizeObserver?.disconnect(); emit('busy', false); });
 function exportPng(options = {}) {
   if (running.value || props.updating || !simulation.value) return options.onError?.(new Error('Wait for the simulation to finish.'));
   exportTitledChart({ ...options, svgEl: chartRef.value?.querySelector('svg'), background: '#090b0e', subtitle: `${views.find(item => item.value === view.value).label}` });
@@ -66,7 +74,7 @@ defineExpose({ exportPng });
     <div class="choices" role="group" aria-label="Bootstrap view">
       <button v-for="item in views" :key="item.value" type="button" :class="{ active: view === item.value }" :aria-pressed="view === item.value" @click="view = item.value">{{ item.label }}</button>
     </div>
-    <div class="choices secondary" role="group" aria-label="Simulation model">
+    <div v-if="view !== 'timing'" class="choices secondary" role="group" aria-label="Simulation model">
       <template v-if="view !== 'timing'">
         <button v-for="item in methods" :key="item.value" type="button" :class="{ active: method === item.value }" :aria-pressed="method === item.value" @click="method = item.value">{{ item.label }}</button>
       </template>
@@ -80,8 +88,8 @@ defineExpose({ exportPng });
 </template>
 
 <style scoped>
-.bootstrapLayout { width: 100%; display: flex; flex-direction: column; min-height: 0; }
-.choices { display: flex; justify-content: center; flex-wrap: wrap; gap: 18px; padding: 4px 0; }
+.bootstrapLayout { width: 100%; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.choices { display: flex; flex: none; justify-content: center; flex-wrap: wrap; gap: 18px; padding: 4px 0; }
 .choices button { font: inherit; font-size: 12px; border: 0; background: transparent; color: #858c97; padding: 7px 4px; cursor: pointer; }
 .choices button.active, .choices button:hover { color: #f1f2f5; }
 .choices button:focus-visible { outline: 1px solid #858c97; outline-offset: 2px; }
@@ -90,6 +98,10 @@ defineExpose({ exportPng });
 .secondary span { color: #858c97; padding: 7px 4px; }
 .canvas { width: 100%; overflow-x: auto; }
 .canvas :deep(svg) { display: block; width: 100%; min-width: 700px; height: auto; }
+@media (min-width: 961px) {
+  .canvas { flex: 1; height: 0; min-height: 0; overflow: hidden; }
+  .canvas :deep(svg) { width: 100%; height: 100%; min-width: 0; }
+}
 .status { color: #989da7; text-align: center; margin: 80px 0; font-size: 13px; }
 .assumptions { color: #707782; font-size: 11px; line-height: 1.6; text-align: center; margin: 12px auto 0; max-width: 950px; }
 </style>

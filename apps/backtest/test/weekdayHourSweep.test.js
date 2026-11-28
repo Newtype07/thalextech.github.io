@@ -2,6 +2,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildWeekdayHourSweep, weekdayHourSweepConfigs, SWEEP_WEEKDAYS } from '../src/lib/weekdayHourSweep.js';
 
+test('color metrics distinguish median from mean and use sample P&L volatility', () => {
+  const cells = buildWeekdayHourSweep([{
+    config: { entryWeekday: 1, entryHourUtc: 8 }, sharpe: 1.7,
+    weeklyReturns: [0, 0, 30, NaN].map(pnl => ({ pnl })),
+  }]);
+  const result = cells.find(cell => cell.key === '1-8').result;
+  assert.equal(result.meanPnl, 10);
+  assert.equal(result.medianPnl, 0);
+  assert.equal(result.volatility, Math.sqrt(300));
+  assert.equal(result.sharpe, 1.7);
+});
+
 test('day sweep runs every weekday and hour with matching data offsets', () => {
   const configs = weekdayHourSweepConfigs();
   assert.equal(configs.length, 168);
