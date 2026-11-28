@@ -37,7 +37,6 @@ export function visibleAttributionPanels(cycles) {
 
 export const ATTRIBUTION_ORDERS = [
   { value: "time", label: "Time" },
-  { value: "total", label: "P&L", key: "totalPnlUsd", extremes: ["Lowest P&L", "Highest P&L"] },
   { value: "underlying", label: "Move", key: "underlyingMove", extremes: ["Biggest fall", "Biggest rise"] },
   { value: "iv_rv", label: "IV − RV", key: "ivRvSpread", extremes: ["Lowest IV − RV", "Highest IV − RV"] },
 ];

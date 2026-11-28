@@ -60,10 +60,9 @@ test('every axis view sorts whole cycles consistently and leaves missing metrics
     { entryTs: 5, exitTs: 6, totalPnlUsd: 10, underlyingMove: NaN, ivRvSpread: NaN, gammaThetaPnlUsd: 5 },
   ];
   assert.deepEqual(orderAttributionCycles(rows, 'time').map(row => row.entryTs), [1, 3, 5]);
-  assert.deepEqual(orderAttributionCycles(rows, 'total').map(row => row.entryTs), [1, 5, 3]);
   assert.deepEqual(orderAttributionCycles(rows, 'underlying').map(row => row.entryTs), [3, 1, 5]);
   assert.deepEqual(orderAttributionCycles(rows, 'iv_rv').map(row => row.entryTs), [1, 3, 5]);
-  for (const view of ['time', 'total', 'underlying', 'iv_rv']) {
+  for (const view of ['time', 'underlying', 'iv_rv']) {
     const sorted = orderAttributionCycles(rows, view);
     assert.equal(sorted.reduce((sum, row) => sum + row.gammaThetaPnlUsd, 0), 20);
     assert.ok(sorted.every(row => rows.includes(row)));
@@ -78,7 +77,7 @@ test('sorted attribution starts at zero and accumulates weekly contributions in 
     { entryTs: 3, exitTs: 4, totalPnlUsd: -4, gammaThetaPnlUsd: -2, netDeltaPnlUsd: 1, vegaPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
   ];
   const snapshot = structuredClone(cycles);
-  for (const order of ['total', 'underlying', 'iv_rv']) {
+  for (const order of ['underlying', 'iv_rv']) {
     const points = buildOrderedCumulativeAttribution(cycles, order);
     assert.equal(points.length, 3);
     assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, -4, 3]);
@@ -116,7 +115,7 @@ test('Time accumulates once per completed week at its exit timestamp with the sa
   assert.deepEqual(points.map(point => point.ts), [10, 20, 40]);
   assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, 7, 3]);
   const fields = ['cumulativeTotalPnlUsd', 'cumulativeGammaThetaPnlUsd', 'cumulativeNetDeltaPnlUsd', 'cumulativeVegaPnlUsd'];
-  for (const order of ['total', 'underlying', 'iv_rv']) {
+  for (const order of ['underlying', 'iv_rv']) {
     const last = buildOrderedCumulativeAttribution(cycles, order).at(-1);
     for (const field of fields) assert.equal(last[field], points.at(-1)[field]);
   }

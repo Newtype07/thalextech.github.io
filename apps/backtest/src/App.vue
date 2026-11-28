@@ -11,6 +11,7 @@ import WeekdayRvBoxplot from "./components/WeekdayRvBoxplot.vue";
 import SweepResultsChart from "./components/SweepResultsChart.vue";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
+import StrikeDeltaSweepChart from "./components/StrikeDeltaSweepChart.vue";
 import { weekdayHourSweepConfigs } from "./lib/weekdayHourSweep.js";
 import RunHeadlineMetrics from "./components/RunHeadlineMetrics.vue";
 import CopyChartButton from "./components/CopyChartButton.vue";
@@ -541,6 +542,12 @@ const availableSweepDimensions = computed(() =>
       && (!["hedge_frequency", "hedge_tolerance"].includes(dimension.value) || !holdsUnderlying.value),
   ),
 );
+const sweepChartComponent = computed(() => ({
+  entry_hour: EntryHourSweepChart,
+  entry_weekday: WeekdayHourSweepChart,
+  delta_band: StrikeDeltaSweepChart,
+})[sweepDimension.value] || SweepResultsChart);
+
 const sweepDimensionLabel = computed(
   () =>
     SWEEP_DIMENSIONS.find(
@@ -952,9 +959,9 @@ const runSweep = async () => {
     const buildSweepResult = (run, index) => {
       const cell = cells[index];
       const thisConfig = configs[index];
-      const weeklyReturns = (run.cycleSummary || []).map((cycle) => ({
-        pnl: Number(cycle.cyclePnlUsd) || 0,
-      }));
+      const weeklyReturns = (run.cycleSummary || [])
+        .filter(cycle => cycle.closed && Number.isFinite(cycle.cyclePnlUsd))
+        .map(cycle => ({ pnl: cycle.cyclePnlUsd }));
 
       return {
         ...cell,
@@ -2459,7 +2466,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           </div>
 
           <component
-            :is="sweepDimension === 'entry_hour' ? EntryHourSweepChart : sweepDimension === 'entry_weekday' ? WeekdayHourSweepChart : SweepResultsChart"
+            :is="sweepChartComponent"
             v-else-if="sweepResults.length"
             ref="sweepChartRef"
             class="sweepHistogram"

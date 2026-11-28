@@ -4,7 +4,6 @@ import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
-import IvRvPnlDensityChart from "./IvRvPnlDensityChart.vue";
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
@@ -117,8 +116,7 @@ function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, s
 
 function draw() {
   const host = chartRef.value;
-  // The IV − RV child owns its SVG and density model.
-  if (!host || order.value === "iv_rv") return;
+  if (!host) return;
   host.replaceChildren();
   const { cycles: chronological } = buildAttributionChart([], props.cycleRows, props.notionalUsd);
   const ordering = ATTRIBUTION_ORDERS.find(option => option.value === order.value) || ATTRIBUTION_ORDERS[0];
@@ -157,8 +155,7 @@ function draw() {
   drawAttributionSeries(svg, points, GREEK_SERIES.map(series => ({ ...series, key: series.cumulativeKey })), x, row => x(row.rank), height, small);
   const finite = points.filter(point => Number.isFinite(point.axisValue));
   const missing = points.slice(1).filter(point => !Number.isFinite(point.axisValue)).length;
-  const formatMetric = value => ordering.value === "total" ? compactMoney(value)
-    : ordering.value === "iv_rv" ? `${d3.format("+.0f")(value * 100).replace("+0", "0")} vol pts`
+  const formatMetric = value => ordering.value === "iv_rv" ? `${d3.format("+.0f")(value * 100).replace("+0", "0")} vol pts`
     : d3.format("+.0%")(value).replace("+0%", "0%");
   const crossing = finite.findIndex(point => point.axisValue >= 0);
   let zeroRank;
@@ -215,8 +212,7 @@ defineExpose({ exportPng });
         @click="order = option.value">{{ option.label }}</button>
     </div>
     <div ref="exportContainerRef" class="greekChart">
-      <IvRvPnlDensityChart v-if="order === 'iv_rv'" :cycles="cycleRows" />
-      <div v-else ref="chartRef" class="chartCanvas"></div>
+      <div ref="chartRef" class="chartCanvas"></div>
     </div>
   </div>
 </template>

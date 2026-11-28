@@ -292,9 +292,10 @@ hidden. Display amounts smaller than $0.50 are shown as $0; raw exported numbers
 retain their precision. Component totals are rounded independently for display.
 
 Attribution's centered **Order** control switches between chronological Time,
-ascending total cycle P&L, underlying entry-to-exit price return, and entry IV
-minus hedge-sampled realized volatility (both annualized). Time shows the underlying price index in USD, with the area anchored to its
-starting price. Sorted views show the ordering metric in the overview, not a
-reordered cumulative return curve. All views use the same single-line area style. Every
-Greek row follows the same cycle permutation. Missing ordering metrics remain at
-the end and are counted explicitly; those cycles' P&L bars remain visible.
+underlying entry-to-exit price return (Move), and entry IV minus hedge-sampled
+realized volatility (IV − RV, both annualized). All views show the same cumulative
+Gamma–theta, Hedge drift, Vega, and Total P&L lines. Move and IV − RV sort whole
+cycles by the selected metric, then accumulate their contributions with equally
+spaced cycles on the x-axis. Tick labels show the ordering metric (percent return
+or vol points). Missing ordering metrics remain at the end and are counted
+explicitly; those cycles still contribute to the final totals.
