@@ -33,6 +33,7 @@ export function buildWeekdayHourSweep(rows) {
       medianPnl: sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2,
       volatility: sampleStdDev(values),
       observations: values.length,
+      winRate: values.filter(value => value > 0).length / values.length,
     });
   }
   return SWEEP_WEEKDAYS.flatMap((day, ring) => Array.from({ length: 24 }, (_, hour) => ({

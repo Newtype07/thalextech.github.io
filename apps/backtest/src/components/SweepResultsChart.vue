@@ -429,7 +429,7 @@ const draw = () => {
     .attr("x", (mapPlotLeft + mapPlotRight) / 2).attr("y", mapPlotBottom + 37)
     .attr("text-anchor", "middle")
     .attr("fill", "rgba(255,255,255,0.38)").attr("font-size", 10)
-    .text("WEEKLY PNL σ");
+    .text("Weekly PnL σ");
 
   const mapLabelPlacements = layoutScatterLabels({
     rows: sweepMapRows,
@@ -490,8 +490,8 @@ const draw = () => {
 
   appendPanelHeading({
     y: rankedHeaderY,
-    title: "RANKED SWEEP",
-    subtitle: "PNL ATTRIBUTION AND ENTRY VOLATILITY · SORTED BY TOTAL PNL",
+    title: "Ranked sweep",
+    subtitle: "PnL attribution and entry volatility · sorted by total PnL",
   });
 
   const columnX = {
@@ -510,24 +510,24 @@ const draw = () => {
     cvar: margin.left + contentWidth * 0.97,
   };
   const headers = [
-    { label: "SETTING", x: columnX.setting, anchor: "start", tooltip: "The sweep parameter value used for this backtest variant." },
-    { label: "EQUITY", x: columnX.spark, anchor: "start", tooltip: "Cumulative weekly PnL. The white dot marks the best individual week." },
-    { label: "OPTION PNL", x: columnX.optionPnl, anchor: "end", tooltip: "Cumulative option-leg PnL across completed cycles, before hedge PnL." },
-    { label: "HEDGE PNL", x: columnX.hedgePnl, anchor: "end", tooltip: "Cumulative perpetual-futures hedge PnL across completed cycles." },
-    { label: "AVG ENTRY IV", x: columnX.entryIv, anchor: "end", tooltip: "Mean normalized entry implied volatility across selected option legs in completed cycles." },
-    { label: "AVG DTE", x: columnX.entryDte, anchor: "end", tooltip: "Mean option days to expiry at entry across completed cycles. For Friday hourly sweeps, entries after the 08:00 UTC expiry use a shorter DTE and may be flat until the next entry slot." },
-    { label: "AVG HOLD", x: columnX.holdingPeriod, anchor: "end", tooltip: "Mean elapsed time from entry to exit across completed cycles. This can be shorter than the configured roll interval when the option expires first." },
-    { label: "SHARPE", x: columnX.sharpe, anchor: "end", tooltip: "Annualized weekly Sharpe: average weekly PnL divided by weekly PnL volatility, multiplied by √52." },
-    { label: "MAX DD", x: columnX.drawdown, anchor: "end", tooltip: "Largest peak-to-trough loss in cumulative PnL during the backtest." },
-    { label: "CALMAR", x: columnX.calmar, anchor: "end", tooltip: "Annualized weekly PnL divided by absolute maximum drawdown. Higher means more return per unit of peak-to-trough loss." },
-    { label: "WIN", x: columnX.win, anchor: "end", tooltip: "Percentage of weeks with positive PnL." },
+    { label: "Setting", x: columnX.setting, anchor: "start", tooltip: "The sweep parameter value used for this backtest variant." },
+    { label: "Equity", x: columnX.spark, anchor: "start", tooltip: "Cumulative weekly PnL. The white dot marks the best individual week." },
+    { label: "Option PnL", x: columnX.optionPnl, anchor: "end", tooltip: "Cumulative option-leg PnL across completed cycles, before hedge PnL." },
+    { label: "Hedge PnL", x: columnX.hedgePnl, anchor: "end", tooltip: "Cumulative perpetual-futures hedge PnL across completed cycles." },
+    { label: "Avg entry IV", x: columnX.entryIv, anchor: "end", tooltip: "Mean normalized entry implied volatility across selected option legs in completed cycles." },
+    { label: "Avg DTE", x: columnX.entryDte, anchor: "end", tooltip: "Mean option days to expiry at entry across completed cycles. For Friday hourly sweeps, entries after the 08:00 UTC expiry use a shorter DTE and may be flat until the next entry slot." },
+    { label: "Avg hold", x: columnX.holdingPeriod, anchor: "end", tooltip: "Mean elapsed time from entry to exit across completed cycles. This can be shorter than the configured roll interval when the option expires first." },
+    { label: "Sharpe", x: columnX.sharpe, anchor: "end", tooltip: "Annualized weekly Sharpe: average weekly PnL divided by weekly PnL volatility, multiplied by √52." },
+    { label: "Max drawdown", x: columnX.drawdown, anchor: "end", tooltip: "Largest peak-to-trough loss in cumulative PnL during the backtest." },
+    { label: "Calmar", x: columnX.calmar, anchor: "end", tooltip: "Annualized weekly PnL divided by absolute maximum drawdown. Higher means more return per unit of peak-to-trough loss." },
+    { label: "Win rate", x: columnX.win, anchor: "end", tooltip: "Percentage of weeks with positive PnL." },
     { label: "PF", x: columnX.profitFactor, anchor: "end", tooltip: "Profit factor: gross PnL from winning weeks divided by the absolute gross loss from losing weeks. Above 1 means gains exceed losses." },
-    { label: "CVAR WK", x: columnX.cvar, anchor: "end", tooltip: "Weekly tail loss: the average PnL of the three worst weeks. More negative means a heavier downside tail." },
+    { label: "Weekly CVaR", x: columnX.cvar, anchor: "end", tooltip: "Weekly tail loss: the average PnL of the three worst weeks. More negative means a heavier downside tail." },
   ];
   headers.forEach(({ label, x, anchor, tooltip }) => {
     const header = svg.append("text")
       .attr("x", x).attr("y", rankedColumnsY).attr("text-anchor", anchor)
-      .attr("fill", label === "SETTING" ? UI_AXIS_LABEL_COLOR : "rgba(255,255,255,0.45)")
+      .attr("fill", label === "Setting" ? UI_AXIS_LABEL_COLOR : "rgba(255,255,255,0.45)")
       .attr("font-size", 10).text(label);
     header
       .on("mouseenter", () => showHeaderTooltip(x, rankedColumnsY, tooltip, anchor))

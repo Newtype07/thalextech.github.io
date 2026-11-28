@@ -1,11 +1,12 @@
 <script setup>
+import { createSweepColors, sweepMetricValue, formatSweepMetric, SWEEP_COLOR_OPTIONS } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
 import { buildEntryHourSweep, bestEntryHourByPnl } from "../lib/entryHourSweep.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
-const props = defineProps({ rows: { type: Array, default: () => [] } });
+const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
 let activeHour;
@@ -25,10 +26,7 @@ function draw() {
   const radius = d3.scaleLinear().domain(min === max ? [0, 1] : [min, max]).range([72, 296]);
   const baseline = radius(0);
   const median = d3.median(results, row => row.meanPnl);
-  const sharpes = results.map(row => row.sharpe).filter(Number.isFinite);
-  const lo = d3.min(sharpes) ?? 0, hi = d3.max(sharpes) ?? 0;
-  const mid = d3.median(sharpes) ?? 0;
-  const color = lo === hi ? () => "#a8bdd5" : d3.scaleDiverging(t => d3.interpolateRdBu(.12 + .76 * t)).domain([lo, mid, hi]).clamp(true);
+  const colors = createSweepColors(props.rows, props.colorBy);
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} ${size}`)
     .attr("role", "img").attr("aria-label", "Entry hour sweep in UTC")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif');
@@ -50,7 +48,7 @@ function draw() {
     const shape = { startAngle: angle - step / 2, endAngle: angle + step / 2,
       innerRadius: Math.min(baseline, r), outerRadius: Math.max(baseline, r) };
     if (result) petals.append("path").attr("d", arc(shape))
-      .attr("fill", Number.isFinite(result.sharpe) ? color(result.sharpe) : "#626974")
+      .attr("fill", colors.color(result))
       .attr("stroke", "#090b0e").attr("stroke-width", 1.2);
     text(plot, String(hour).padStart(2, "0"), Math.sin(angle) * (outer - 23), -Math.cos(angle) * (outer - 23) + 4);
   });
@@ -59,13 +57,13 @@ function draw() {
   if (Number.isFinite(median)) plot.append("circle").attr("r", radius(median)).attr("fill", "none")
     .attr("stroke", "#d8dde5").attr("stroke-opacity", .65).attr("stroke-width", .75).attr("stroke-dasharray", "1.5 4");
   const primary = text(plot, "", 0, 2, "#f0f1f3", 26);
-  const secondary = text(plot, "", 0, 22, "#989da7", 9).attr("letter-spacing", 1.3);
+  const secondary = text(plot, "", 0, 22, "#989da7", 9);
   const footer = text(svg, "", cx, 763, "#858c97", 11);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(hour) {
     const row = hours[hour]?.result;
     primary.text(hourLabel(hour));
-    secondary.text(row ? `SHARPE ${sharpeLabel(row.sharpe)}` : "NOT AVAILABLE");
+    secondary.text(row ? `${colors.label} ${colors.format(row)}` : "Not available");
     footer.text(row ? `Mean weekly P&L ${formatPnlUsd(row.meanPnl)} · ${row.observations} observations · UTC · click to apply` : "No result for this hour yet");
     selection.attr("d", arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: 72, outerRadius: outer - 40 }));
   }
@@ -96,7 +94,7 @@ function draw() {
   });
 }
 onMounted(draw);
-watch(() => props.rows, draw, { flush: "post" });
+watch(() => [props.rows, props.colorBy], draw, { flush: "post" });
 function exportPng(options = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
   exportTitledChart({ ...options, svgEl, background: "#090b0e" });

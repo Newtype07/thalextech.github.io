@@ -1,19 +1,16 @@
 <script setup>
+import { createSweepColors, sweepMetricValue, formatSweepMetric, SWEEP_COLOR_OPTIONS } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { computed, onMounted, ref, watch } from "vue";
 import { buildWeekdayHourSweep, SWEEP_WEEKDAYS } from "../lib/weekdayHourSweep.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
-import StyledSelectMenu from "./StyledSelectMenu.vue";
 
-const colorBy = ref("sharpe");
-const colorOptions = [{value:"sharpe",label:"Sharpe"},{value:"meanPnl",label:"Mean P&L"},{value:"medianPnl",label:"Median P&L"},{value:"volatility",label:"Volatility"}];
-const metricLabel = computed(() => colorOptions.find(option => option.value === colorBy.value).label);
-const metricValue = result => result?.[colorBy.value];
-const formatMetric = value => Number.isFinite(value) ? colorBy.value === "sharpe" ? d3.format(".2f")(value) : formatPnlUsd(value, {compact:true}) : "—";
-
-const props = defineProps({ rows: { type: Array, default: () => [] } });
+const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
+const metricValue = result => sweepMetricValue(result, props.colorBy);
+const metricLabel = computed(() => SWEEP_COLOR_OPTIONS.find(option => option.value === props.colorBy).label);
+const formatMetric = value => formatSweepMetric(value, props.colorBy);
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
 let activeKey = "5-8";
@@ -25,11 +22,7 @@ function draw() {
   host.replaceChildren();
   const cells = buildWeekdayHourSweep(props.rows);
   const valid = cells.filter(cell => cell.result);
-  const means = valid.map(cell => metricValue(cell.result)).filter(Number.isFinite);
-  const lo = d3.min(means) ?? 0, hi = d3.max(means) ?? 0;
-  const mid = d3.median(means) ?? 0;
-  const color = lo === hi ? () => "#c5cbd1"
-    : d3.scaleDiverging(t => d3.interpolateRdBu(.12 + .76 * (colorBy.value === "volatility" ? 1 - t : t))).domain([lo, mid, hi]).clamp(true);
+  const colors = createSweepColors(props.rows, props.colorBy);
   const size = 800, cx = 400, cy = 365, inner = 92, outer = 320;
   const gap = .46, step = (Math.PI * 2 - gap) / 24, ringWidth = (outer - inner) / 7;
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} 780`)
@@ -44,7 +37,7 @@ function draw() {
     innerRadius: inner + cell.ring * ringWidth, outerRadius: inner + (cell.ring + 1) * ringWidth });
   const paths = plot.append("g").selectAll("path").data(cells).join("path")
     .attr("d", cell => arc(position(cell)))
-    .attr("fill", cell => Number.isFinite(metricValue(cell.result)) ? color(metricValue(cell.result)) : "#191d23")
+    .attr("fill", cell => colors.color(cell.result))
     .attr("stroke", "#090b0e").attr("stroke-width", 1)
     .attr("data-cell", cell => cell.key).attr("role", "button")
     .attr("tabindex", cell => cell.result ? 0 : null).attr("aria-disabled", cell => !cell.result)
@@ -59,14 +52,12 @@ function draw() {
   const primary = text(plot, "", 0, 2, "#f0f1f3", 22);
   const secondary = text(plot, "", 0, 23, "#989da7", 11);
   const marker = plot.append("circle").attr("r", 4).attr("fill", "#090b0e").attr("stroke", "#f0f1f3").attr("stroke-width", 1.3).attr("pointer-events", "none");
-  const footer = text(svg, "", cx, 751, "#858c97", 11);
   function inspect(cell) {
     activeKey = cell.key;
     primary.text(`${cell.dayLabel} ${hourLabel(cell.hour)}`);
     secondary.text(cell.result ? `${metricLabel.value} ${formatMetric(metricValue(cell.result))}` : "Awaiting result");
     const [px, py] = arc.centroid(position(cell));
     marker.attr("cx", px).attr("cy", py).attr("visibility", cell.result ? "visible" : "hidden");
-    footer.text(cell.result ? `${cell.result.observations} observations · UTC · click to apply day and hour` : "No result for this day and hour yet");
   }
   paths.on("pointerenter focus", (_, cell) => inspect(cell))
     .on("click", (_, cell) => { if (cell.result) emit("select", cell.result); })
@@ -82,38 +73,32 @@ function draw() {
       }
     });
   const selected = cells.find(cell => cell.key === activeKey && cell.result)
-    ?? d3.greatest(valid, cell => colorBy.value === "volatility" ? -metricValue(cell.result) : metricValue(cell.result)) ?? cells[0];
+    ?? d3.greatest(valid, cell => props.colorBy === "volatility" ? -metricValue(cell.result) : metricValue(cell.result)) ?? cells[0];
   inspect(selected);
-  // The discrete legend states actual P&L values, including all-positive sweeps.
-  const legendWidth = 240, legendLeft = cx - legendWidth / 2, legendY = 711;
-  for (let index = 0; index < 9; index++) {
-    svg.append("rect").attr("x", legendLeft + index * legendWidth / 9).attr("y", legendY)
-      .attr("width", legendWidth / 9 - 1).attr("height", 6).attr("fill", color(lo + (hi - lo) * index / 8));
-  }
-  text(svg, formatMetric(lo), legendLeft - 10, legendY + 6, "#858c97", 10).attr("text-anchor", "end");
-  text(svg, formatMetric(hi), legendLeft + legendWidth + 10, legendY + 6, "#858c97", 10).attr("text-anchor", "start");
+
 }
 onMounted(draw);
-watch(() => [props.rows, colorBy.value], draw, { flush: "post" });
+watch(() => [props.rows, props.colorBy], draw, { flush: "post" });
 function exportPng(options = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
-  exportTitledChart({ ...options, svgEl, background: "#090b0e", subtitle: `Color by ${metricLabel.value}` });
+  exportTitledChart({ ...options, svgEl, background: "#090b0e" });
 }
 defineExpose({ exportPng });
 </script>
 
 <template>
   <section class="ringLayout" aria-label="Entry hour by weekday sweep">
-    <header class="colorControl"><StyledSelectMenu v-model="colorBy" label="Color by" :options="colorOptions" /></header>
     <div ref="chartRef" class="ringCanvas"></div>
   </section>
 </template>
 
 <style scoped>
 .ringLayout { width: 100%; display: flex; flex-direction: column; align-items: center; }
-.colorControl { flex: none; margin-bottom: 12px; position: relative; z-index: 2; }
 .ringCanvas { width: min(100%, 820px, max(420px, calc(100dvh - 180px))); }
 .ringCanvas :deep(svg) { display: block; width: 100%; height: auto; }
 .ringCanvas :deep(path:focus) { outline: none; }
+.ringCanvas :deep(.colorOption:focus-visible) { outline: none; }
+.ringCanvas :deep(.colorOption:focus-visible rect) { stroke: #989da7; stroke-width: 1; }
+.ringCanvas :deep(.colorOption:hover text) { fill: #f0f1f3; }
 @media(max-width: 600px) { .ringCanvas { width: 100%; } }
 </style>

@@ -23,7 +23,7 @@ const yMetric = ref("premium-return");
 const X_METRIC_OPTIONS = [
   {
     value: VOLATILITY_METRICS.IV,
-    label: "MINIMUM ENTRY IV",
+    label: "Minimum entry IV",
     tooltipLabel: "Minimum entry IV",
   },
   {
@@ -42,7 +42,7 @@ const Y_METRIC_OPTIONS = [
   {
     value: "premium-return",
     key: "pnlOnPremium",
-    label: "PNL / ENTRY PREMIUM",
+    label: "PnL / entry premium",
     tooltipLabel: "PnL / entry premium",
     format: formatPercent,
     minimumPadding: 0.01,

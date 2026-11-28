@@ -12,6 +12,7 @@ test('color metrics distinguish median from mean and use sample P&L volatility',
   assert.equal(result.medianPnl, 0);
   assert.equal(result.volatility, Math.sqrt(300));
   assert.equal(result.sharpe, 1.7);
+  assert.equal(result.winRate, 1 / 3);
 });
 
 test('day sweep runs every weekday and hour with matching data offsets', () => {

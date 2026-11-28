@@ -42,3 +42,19 @@ test('unavailable observations remain unavailable and invalid hedge settings are
   assert.ok(Number.isNaN(rows[1].volatility));
   assert.equal(rows[1].winRate, 1);
 });
+
+test('hedge boxes use empirical quantiles and retain observations outside 5–95%', async () => {
+  const { buildHedgeBoxes } = await import('../src/lib/hedgeSweep.js');
+  const [row] = buildHedgeBoxes([{ config: { hedgeIntervalHours: 1 }, weeklyReturns: [-10, 0, 10, 20, 30, NaN].map(pnl => ({ pnl })) }]);
+  assert.equal(row.q1, 0);
+  assert.equal(row.median, 10);
+  assert.equal(row.q3, 20);
+  assert.equal(row.p05, -8);
+  assert.equal(row.p95, 28);
+  assert.deepEqual(row.outliers, [-10, 30]);
+  assert.equal(row.meanPnl, 10);
+  assert.equal(row.observations, 5);
+  const [empty] = buildHedgeBoxes([{ config: { hedgeIntervalHours: 1 } }]);
+  assert.equal(empty.median, undefined);
+  assert.deepEqual(empty.outliers, []);
+});

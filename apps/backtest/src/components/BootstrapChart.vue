@@ -71,6 +71,7 @@ defineExpose({ exportPng });
 
 <template>
   <section class="bootstrapLayout" aria-label="Bootstrap analysis" :aria-busy="running || updating">
+    <div class="toolbar">
     <div class="choices" role="group" aria-label="Bootstrap view">
       <button v-for="item in views" :key="item.value" type="button" :class="{ active: view === item.value }" :aria-pressed="view === item.value" @click="view = item.value">{{ item.label }}</button>
     </div>
@@ -78,6 +79,7 @@ defineExpose({ exportPng });
       <template v-if="view !== 'timing'">
         <button v-for="item in methods" :key="item.value" type="button" :class="{ active: method === item.value }" :aria-pressed="method === item.value" @click="method = item.value">{{ item.label }}</button>
       </template>
+    </div>
     </div>
     <p v-if="updating || running" class="status" role="status">{{ updating ? 'Updating strategy returns…' : 'Simulating 10,000 paths…' }}</p>
     <p v-else-if="error" class="status" role="alert">{{ error }}</p>
@@ -89,11 +91,12 @@ defineExpose({ exportPng });
 
 <style scoped>
 .bootstrapLayout { width: 100%; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 32px; margin-bottom: 12px; }
 .choices { display: flex; flex: none; justify-content: center; flex-wrap: wrap; gap: 18px; padding: 4px 0; }
 .choices button { font: inherit; font-size: 12px; border: 0; background: transparent; color: #858c97; padding: 7px 4px; cursor: pointer; }
 .choices button.active, .choices button:hover { color: #f1f2f5; }
 .choices button:focus-visible { outline: 1px solid #858c97; outline-offset: 2px; }
-.secondary { margin-bottom: 18px; gap: 14px; }
+.secondary { gap: 14px; }
 .secondary button, .secondary span { font-size: 11px; }
 .secondary span { color: #858c97; padding: 7px 4px; }
 .canvas { width: 100%; overflow-x: auto; }

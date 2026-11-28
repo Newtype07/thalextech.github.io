@@ -83,10 +83,10 @@ function render() {
       .call(d3.axisRight(y2).ticks(6).tickFormat(d3.format(",.0f")).tickPadding(12)).call(styleAxis);
   }
   chart.append("text").attr("transform", "rotate(-90)").attr("x", -innerHeight / 2).attr("y", -50)
-    .attr("text-anchor", "middle").attr("fill", "#9ba0a7").style("font", `11px ${font}`).text("ANNUALIZED VOL");
+    .attr("text-anchor", "middle").attr("fill", "#9ba0a7").style("font", `11px ${font}`).text("Annualized vol");
 
   const legend = chart.append("g").attr("transform", "translate(0,-22)");
-  const legendRows = [["iv", "ATM IV"], ["rv", "PARKINSON RV"], ...(y2 ? [["index", "INDEX"]] : [])];
+  const legendRows = [["iv", "ATM IV"], ["rv", "Parkinson RV"], ...(y2 ? [["index", "Index"]] : [])];
   legendRows.forEach(([key, label], index) => {
     const item = legend.append("g").attr("transform", `translate(${index * 126},0)`);
     if (key === "index") {

@@ -213,7 +213,7 @@ function render() {
     .attr("fill", "#777d84")
     .attr("letter-spacing", "1px")
     .style("font", `${RV_CHART_TITLE_FONT_SIZE}px ${font}`)
-    .text(`${forward ? "FORWARD" : "ANCHORED"} TERM STRUCTURE · VR(q), 1H–24H`);
+    .text(`${forward ? "Forward" : "Anchored"} term structure · VR(q), 1H–24H`);
   const readingGuide = svg
     .append("text")
     .attr("x", content.left)

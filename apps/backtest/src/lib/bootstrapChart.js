@@ -80,10 +80,6 @@ export function drawBootstrapChart(host, result, view) {
     const note = text(message, left + 12, top + 12, '#b8bdc6', 12);
     note.append('title').text(`Two-sided permutation test of the difference in mean cycle P&L between halves: p = ${d3.format('.3f')(result.timingPValue)}. “Unusual” uses a 5% threshold under exchangeable cycle P&Ls; this does not establish a change in the underlying edge.`);
     text(`First half ${money(result.earlyMean)} · second half ${money(result.lateMean)} / cycle`, left + 12, top + 32, '#858c97', 11);
-  } else if (!example || example.maxDrawdown === 0) {
-    const note = text(`Worst 10% drawdown  ${money(result.worstDecileDrawdown)}`, left + 12, top + 12, '#b8bdc6', 12);
-    note.append('title').text('90th percentile of maximum peak-to-trough loss across all simulated paths, measured at cycle ends.');
-    text(`Actual  ${money(result.actual.maxDrawdown)}`, left + 12, top + 32, '#707782', 11);
   }
   if (!timing) {
     const endY = y(result.actual.total);
@@ -103,7 +99,6 @@ export function drawBootstrapChart(host, result, view) {
       for (let i = 1; i < labels.length; i++) labels[i].position = Math.max(labels[i].position, labels[i - 1].position + 24);
       labels.at(-1).position = Math.min(bottom, labels.at(-1).position);
       for (let i = labels.length - 2; i >= 0; i--) labels[i].position = Math.min(labels[i].position, labels[i + 1].position - 24);
-      text('Final P&L · USD', right + 44, top - 10, '#707782', 10);
       labels.forEach(item => {
         const color = item.actual ? '#f0f1f3' : '#989faa';
         text(item.label, right + 44, item.position + 4, color, 11);

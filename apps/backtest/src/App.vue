@@ -13,6 +13,9 @@ import SweepResultsChart from "./components/SweepResultsChart.vue";
 import MaturityRollSweepChart from "./components/MaturityRollSweepChart.vue";
 import { maturityRollSweepConfigs } from "./lib/maturityRollSweep.js";
 import HedgeSweepChart from "./components/HedgeSweepChart.vue";
+import SweepColorControls from "./components/SweepColorControls.vue";
+import { withSweepMetrics, SWEEP_COLOR_OPTIONS } from "./lib/sweepColors.js";
+import HedgeFrequencyBoxChart from "./components/HedgeFrequencyBoxChart.vue";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
 import StrikeDeltaSweepChart from "./components/StrikeDeltaSweepChart.vue";
@@ -515,6 +518,8 @@ const rvWeekdayInsights = computed(() =>
 );
 const sweepDimension = ref("entry_hour");
 const sweepResults = ref([]);
+const sweepColorBy = ref("sharpe");
+const sweepDisplayResults = computed(() => sweepResults.value.map(withSweepMetrics));
 const sweepRunning = ref(false);
 const sweepProgress = ref("");
 const sweepTiming = ref(null);
@@ -548,7 +553,7 @@ const availableSweepDimensions = computed(() =>
   ),
 );
 const sweepChartComponent = computed(() => ({
-  hedge_frequency: HedgeSweepChart,
+  hedge_frequency: HedgeFrequencyBoxChart,
   hedge_tolerance: HedgeSweepChart,
   maturity: MaturityRollSweepChart,
   entry_hour: EntryHourSweepChart,
@@ -1552,7 +1557,7 @@ function handleSavePng(options = {}) {
     return sweepChartRef.value.exportPng({
       ...options,
       title: `Parameter Sweep: ${sweepDimensionLabel.value}`,
-      subtitle: chartSubtitle.value,
+      subtitle: `${chartSubtitle.value} · Color by ${SWEEP_COLOR_OPTIONS.find(option => option.value === sweepColorBy.value)?.label}`,
       source: chartSourceSubtitle.value,
       filename,
       scale: 4,
@@ -1574,11 +1579,11 @@ function handleSavePng(options = {}) {
       chartMode.value !== "weekly"
         ? []
         : [
-            { label: "FINAL PNL", value: finalPnlValue.value },
-            { label: "ANN. RETURN", value: annualizedReturnValue.value },
-            { label: "ANN. VOLATILITY", value: annualizedVolatilityValue.value },
-            { label: "SHARPE", value: sharpeValue.value },
-            { label: "MAX DRAWDOWN", value: maxDdValue.value, muted: true },
+            { label: "Final PnL", value: finalPnlValue.value },
+            { label: "Ann. return", value: annualizedReturnValue.value },
+            { label: "Ann. volatility", value: annualizedVolatilityValue.value },
+            { label: "Sharpe", value: sharpeValue.value },
+            { label: "Max drawdown", value: maxDdValue.value, muted: true },
           ],
   });
 }
@@ -2256,27 +2261,27 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-1">
             <span id="metric-tooltip-1" class="metricTooltip" role="tooltip">Total cumulative strategy PnL in USD, including option and hedge PnL. This is profit or loss, not the account balance.</span>
             <div class="metricValue">{{ finalPnlValue }}</div>
-            <div class="metricLabel">FINAL PNL</div>
+            <div class="metricLabel">Final PnL</div>
           </div>
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-2">
             <span id="metric-tooltip-2" class="metricTooltip" role="tooltip">Arithmetic mean cycle return on entry notional, annualized using observed cycles per year. Not compounded CAGR.</span>
             <div class="metricValue">{{ annualizedReturnValue }}</div>
-            <div class="metricLabel">ANN. RETURN</div>
+            <div class="metricLabel">Ann. return</div>
           </div>
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-3">
             <span id="metric-tooltip-3" class="metricTooltip" role="tooltip">Sample standard deviation of cycle returns on entry notional, scaled by the square root of observed cycles per year. Assumes uncorrelated cycle returns; variable holding periods make this approximate.</span>
             <div class="metricValue">{{ annualizedVolatilityValue }}</div>
-            <div class="metricLabel">ANN. VOLATILITY</div>
+            <div class="metricLabel">Ann. volatility</div>
           </div>
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-4">
             <span id="metric-tooltip-4" class="metricTooltip" role="tooltip">Annualized mean cycle return on entry notional divided by annualized cycle return volatility. Assumes a zero risk-free rate.</span>
             <div class="metricValue">{{ sharpeValue }}</div>
-            <div class="metricLabel">SHARPE</div>
+            <div class="metricLabel">Sharpe</div>
           </div>
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-5">
             <span id="metric-tooltip-5" class="metricTooltip" role="tooltip">Largest peak-to-trough cumulative PnL loss as a percentage of notional, measured at cycle ends from an initial PnL of zero. Fixed-unit strategies use initial investment value as notional. Does not capture intra-cycle drawdowns.</span>
             <div class="metricValue maxdd">{{ maxDdValue }}</div>
-            <div class="metricLabel">MAX DRAWDOWN</div>
+            <div class="metricLabel">Max drawdown</div>
           </div>
         </template>
 
@@ -2483,7 +2488,8 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             v-else-if="sweepResults.length"
             ref="sweepChartRef"
             class="sweepHistogram"
-            :rows="sweepResults"
+            :rows="sweepDisplayResults"
+            :color-by="sweepColorBy"
             v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs } : {}"
             @select="applySweepResult"
           />
@@ -2491,6 +2497,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             No sweep results are available. Results include PnL, Sharpe,
             drawdown, and sample size.
           </div>
+          <SweepColorControls v-model="sweepColorBy" :rows="sweepDisplayResults" />
           <div v-if="sweepTiming" class="sweepPerformance">
             {{ sweepTiming.cells }} runs in
             {{ (sweepTiming.totalMs / 1000).toFixed(2) }}s · strategy
@@ -3073,7 +3080,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.5px;
-  text-transform: uppercase;
+  text-transform: none;
   margin-bottom: 4px;
 }
 
@@ -4125,7 +4132,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 .metricLabel {
   font-size: 15px;
   letter-spacing: 1.2px;
-  text-transform: uppercase;
+  text-transform: none;
   color: #70767d;
 }
 
@@ -4279,7 +4286,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   color: #8d8d96;
   font-size: 12px;
   font-weight: 700;
-  text-transform: uppercase;
+  text-transform: none;
 }
 
 .strategyHeader h2 {

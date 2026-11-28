@@ -2,11 +2,11 @@
 import { onMounted, ref, watch } from 'vue';
 import { drawMaturityRollChart } from '../lib/maturityRollChart.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
-const props = defineProps({ rows: { type: Array, default: () => [] }, cells: { type: Array, default: () => [] } });
+const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] }, cells: { type: Array, default: () => [] } });
 const emit = defineEmits(['select']);
 const chartRef = ref(null);
-const draw = () => { if (chartRef.value) drawMaturityRollChart(chartRef.value, props.rows, props.cells, row => emit('select', row)); };
-watch(() => [props.rows, props.cells], draw, { flush: 'post' });
+const draw = () => { if (chartRef.value) drawMaturityRollChart(chartRef.value, props.rows, props.cells, row => emit('select', row), props.colorBy); };
+watch(() => [props.rows, props.cells, props.colorBy], draw, { flush: 'post' });
 onMounted(draw);
 function exportPng(options = {}) {
   exportTitledChart({ ...options, svgEl: chartRef.value?.querySelector('svg'), background: '#090b0e' });
