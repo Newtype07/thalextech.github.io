@@ -2,6 +2,7 @@
 import * as d3 from "d3";
 import { onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
+import { pnlBarSlots } from "../lib/pnlBarSlots.js";
 import { equityDrawdown } from "../lib/equityDrawdown.js";
 
 const props = defineProps({
@@ -114,12 +115,10 @@ function draw() {
       inspect(rows[index]);
     }).on("pointerleave", () => cursor.attr("display", "none"));
   const barClips = svg.append("defs");
+  const slots = pnlBarSlots(rows, x, left, right);
   rows.forEach((row, index) => {
     const value = row.cyclePnlUsd || 0;
-    const cx = x(pointDate(row));
-    // Neighbouring bars share the same midpoint boundary: no gutter or width cap.
-    const hitLeft = index === 0 ? left : (x(pointDate(rows[index - 1])) + cx) / 2;
-    const hitRight = index === rows.length - 1 ? right : (cx + x(pointDate(rows[index + 1]))) / 2;
+    const { left: hitLeft, right: hitRight } = slots[index];
     const barTop = Math.min(barZero, barY(value));
     const barHeight = Math.max(.7, Math.abs(barY(value) - barZero));
     const clipId = `${barClipPrefix}-bar-${index}`;
