@@ -2182,7 +2182,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
       </div>
       <div class="topActions">
         <button
-          v-if="mode === 'single'"
           class="saveButton topSaveButton"
           type="button"
           :disabled="chartExportDisabled"
