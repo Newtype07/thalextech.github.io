@@ -1,6 +1,8 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from "vue";
-import CycleDetailChart from "./components/CycleDetailChart.vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import CycleHoverPanel from "./components/CycleHoverPanel.vue";
+import { computeZeroMtmContours } from "./lib/zeroMtmContours.js";
+import { blackScholesPrice } from "./lib/optionPricing.js";
 import FairValueDistributionPanel from "./components/FairValueDistributionPanel.vue";
 import GreekPnlChart from "./components/GreekPnlChart.vue";
 import HedgePerformanceChart from "./components/HedgePerformanceChart.vue";
@@ -36,8 +38,6 @@ import {
   summarizeIvRvRows,
   summarizeRvWeekdayGroups,
 } from "./lib/ivRv.js";
-import { blackScholesPrice } from "./lib/optionPricing.js";
-import { computeZeroMtmContours } from "./lib/zeroMtmContours.js";
 import { buildWeeklyPnlCsv, downloadCsv } from "./lib/weeklyPnlCsv.js";
 import {
   buildForwardVarianceRatioSeasonality,
@@ -48,7 +48,6 @@ import {
   DEFAULT_BACKTEST_CONFIG,
   buildCycleDetail,
   computeMaxDrawdown,
-  computeBreakEvens,
   normalizeBacktestConfig,
   prepareCycleDetailData,
   requiredQuoteDteDays,
@@ -961,10 +960,12 @@ let attributionLoadResult = null;
 let attributionDataResolution = null;
 let attributionLoadResolution = null;
 let currentAttributionSequence = 0;
-const selectedCycle = ref(null);
+const hoveredCycle = ref(null);
+const cycleHoverAnchor = ref({ x: 0, y: 0 });
+let cyclePreviewTimer;
+let cyclePreviewCloseTimer;
 const cycleDetailRows = ref([]);
-const cycleBreakEvens = ref(null);
-const cycleContours = ref(null);
+const cycleDetailContours = ref(null);
 const cycleDetailLoading = ref(false);
 const cycleDetailError = ref("");
 const cycleDetailCache = new Map();
@@ -1002,51 +1003,23 @@ const clearAttribution = () => {
 
 const clearCycleDetail = ({ clearCache = false } = {}) => {
   currentCycleDetailSequence += 1;
-  selectedCycle.value = null;
+  clearTimeout(cyclePreviewTimer);
+  clearTimeout(cyclePreviewCloseTimer);
+  hoveredCycle.value = null;
   cycleDetailRows.value = [];
-  cycleBreakEvens.value = null;
-  cycleContours.value = null;
+  cycleDetailContours.value = null;
   cycleDetailLoading.value = false;
   cycleDetailError.value = "";
   if (clearCache) cycleDetailCache.clear();
 };
 
 const chartTitle = computed(() => {
-  if (selectedCycle.value) {
-    const entry = new Date(selectedCycle.value.entryTime).toLocaleDateString(
-      "en-GB",
-      {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-        timeZone: "UTC",
-      },
-    );
-    return `${entry} cycle · hourly detail`;
-  }
   return chartMode.value === "weekly" && showDailyPnl.value
     ? `${strategyLabels.value.chart} · daily PnL`
     : strategyLabels.value.chart;
 });
 
 const chartSubtitle = computed(() => {
-  if (selectedCycle.value) {
-    const legs = selectedCycle.value.legs
-      .map((leg) => leg.instrumentName)
-      .join(" · ");
-    if (cycleBreakEvens.value) {
-      const be = cycleBreakEvens.value;
-      const fmt = (v) =>
-        Number.isFinite(v)
-          ? v.toLocaleString("en-US", { maximumFractionDigits: 0 })
-          : null;
-      const parts = [];
-      if (Number.isFinite(be.lower)) parts.push(`BE low ${fmt(be.lower)}`);
-      if (Number.isFinite(be.upper)) parts.push(`BE high ${fmt(be.upper)}`);
-      if (parts.length) return `${legs}  ·  ${parts.join(" / ")}`;
-    }
-    return legs;
-  }
   const weekday = entryWeekdayOption.value;
   const entryTime = `${String(ui.entryHourUtc).padStart(2, "0")}:00 UTC`;
   const exitWeekday =
@@ -1278,7 +1251,7 @@ const switchMode = (nextMode) => {
   openMenu.value = null;
   const previousMode = mode.value;
   mode.value = nextMode;
-  selectedCycle.value = null;
+  clearCycleDetail();
   if (nextMode === "single") {
     if (!result.value) scheduleBacktest();
     else if (chartMode.value === "weekly" && showDailyPnl.value) {
@@ -1298,7 +1271,7 @@ const selectSingleView = (nextChartMode) => {
   openMenu.value = null;
   chartMode.value = nextChartMode;
   mode.value = "single";
-  selectedCycle.value = null;
+  clearCycleDetail();
   if (!result.value) scheduleBacktest();
   else if (nextChartMode === "greeks") void loadAttribution();
   else if (nextChartMode === "weekly" && showDailyPnl.value) {
@@ -1457,14 +1430,29 @@ const loadAttribution = ({ resolution = "strategy" } = {}) => {
   return request;
 };
 
-const closeCycleDetail = () => {
-  clearCycleDetail();
-};
-
-const handleCycleSelect = async (cycle) => {
-  if (!cycle || cycleDetailLoading.value) return;
-  selectedCycle.value = cycle;
-  cycleBreakEvens.value = computeBreakEvens(cycle);
+function keepCyclePreviewOpen() {
+  clearTimeout(cyclePreviewCloseTimer);
+}
+function scheduleCyclePreviewClose() {
+  clearTimeout(cyclePreviewCloseTimer);
+  cyclePreviewCloseTimer = setTimeout(() => clearCycleDetail(), 200);
+}
+function previewCycle({ row, anchor }) {
+  if (mainRunUpdating.value || !row) return;
+  keepCyclePreviewOpen();
+  if (hoveredCycle.value === row) return;
+  clearTimeout(cyclePreviewTimer);
+  currentCycleDetailSequence += 1;
+  hoveredCycle.value = row;
+  cycleHoverAnchor.value = anchor;
+  cycleDetailRows.value = [];
+  cycleDetailContours.value = null;
+  cycleDetailError.value = "";
+  cycleDetailLoading.value = true;
+  // Brief dwell prevents sweeping across bars from loading every week.
+  cyclePreviewTimer = setTimeout(() => loadCyclePreview(row), 120);
+}
+const loadCyclePreview = async (cycle) => {
   cycleDetailError.value = "";
   const detailSequence = ++currentCycleDetailSequence;
   const cacheKey = [
@@ -1479,12 +1467,14 @@ const handleCycleSelect = async (cycle) => {
   if (cycleDetailCache.has(cacheKey)) {
     const cached = cycleDetailCache.get(cacheKey);
     cycleDetailRows.value = cached.rows;
-    cycleContours.value = cached.contours;
+    cycleDetailContours.value = cached.contours;
+    cycleDetailLoading.value = false;
     return;
   }
 
   cycleDetailLoading.value = true;
   cycleDetailRows.value = [];
+  cycleDetailContours.value = null;
   try {
     const config = buildConfig({
       hedgeEnabled: cycle.hedgeEnabled,
@@ -1504,6 +1494,7 @@ const handleCycleSelect = async (cycle) => {
       maxDteDays: detailMaxDteDays,
       dataRoot: currentUnderlying.value.dataRoot,
     });
+    if (detailSequence !== currentCycleDetailSequence) return;
     const detailData = prepareCycleDetailData({
       plan: cycle,
       indexRows: loaded.indexRows,
@@ -1516,17 +1507,17 @@ const handleCycleSelect = async (cycle) => {
       preparedData: detailData,
       config,
     });
+    if (detailSequence !== currentCycleDetailSequence) return;
     const contours = computeZeroMtmContours({
       plan: cycle,
       preparedData: detailData,
-      timestamps: rows.filter(row => row.ts >= cycle.entryTs && row.ts <= cycle.exitTs).map((row) => row.ts),
+      timestamps: rows.filter(row => row.ts >= cycle.entryTs && row.ts <= cycle.exitTs).map(row => row.ts),
       price: blackScholesPrice,
       surfaceMode: "sticky_strike",
     });
-    if (detailSequence !== currentCycleDetailSequence) return;
     cycleDetailCache.set(cacheKey, { rows, contours });
     cycleDetailRows.value = rows;
-    cycleContours.value = contours;
+    cycleDetailContours.value = contours;
   } catch (error) {
     if (detailSequence !== currentCycleDetailSequence) return;
     cycleDetailError.value =
@@ -1766,9 +1757,7 @@ function handleSavePng() {
 
   if (!chartRef.value) return;
 
-  const filename = selectedCycle.value
-    ? `cycle-detail-${date}.png`
-    : chartMode.value === "greeks"
+  const filename = chartMode.value === "greeks"
       ? `pnl-attribution-${date}.png`
       : chartMode.value === "distribution"
         ? `fair-value-distribution-${date}.png`
@@ -1782,7 +1771,7 @@ function handleSavePng() {
     subtitle: chartSubtitle.value,
     source: chartSourceSubtitle.value,
     metrics:
-      selectedCycle.value || chartMode.value !== "weekly"
+      chartMode.value !== "weekly"
         ? []
         : [
             { label: "FINAL PNL", value: finalPnlValue.value },
@@ -1872,7 +1861,7 @@ function switchUnderlying(nextUnderlying) {
   else void loadIvRv();
 }
 
-const isMainRun = computed(() => mode.value === "single" && chartMode.value === "weekly" && !selectedCycle.value);
+const isMainRun = computed(() => mode.value === "single" && chartMode.value === "weekly");
 const highlightDrawdown = ref(false);
 // Commit a complete display snapshot so changes never clear the previous chart
 // or combine new metrics with an attribution timeline from the previous run.
@@ -1904,10 +1893,11 @@ function closeMenusOutside(event) {
   if (!event.target.closest(".pill, .viewMenu")) openMenu.value = null;
 }
 onMounted(loadBacktest);
+onUnmounted(() => clearCycleDetail({ clearCache: true }));
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun }" @click="closeMenusOutside" @keydown.esc="openMenu = null">
+  <main class="app" :class="{ liveRun: isMainRun }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
@@ -2511,7 +2501,7 @@ onMounted(loadBacktest);
           aria-label="Save PNG"
           :disabled="
             mode === 'single'
-              ? mainRunUpdating || cycleDetailLoading || attributionLoading
+              ? mainRunUpdating || attributionLoading
               : mode === 'sweep'
                 ? sweepRunning || !sweepResults.length
                 : mode === 'rv'
@@ -2685,26 +2675,6 @@ onMounted(loadBacktest);
       <div class="chartColumn" :aria-busy="isMainRun && mainRunUpdating">
         <div v-if="mode === 'single' && !isMainRun" class="chartHeader">
           <div class="chartTitleRow">
-            <button
-              v-if="selectedCycle"
-              class="backButton"
-              type="button"
-              @click="closeCycleDetail"
-              title="Back to cycles"
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.25"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M15 18l-6-6 6-6" />
-              </svg>
-            </button>
             <div class="chartTitle">
               <span>{{ chartTitle }}</span>
             </div>
@@ -2847,7 +2817,6 @@ onMounted(loadBacktest);
         <div
           v-else-if="
             mode === 'single' &&
-            !selectedCycle &&
             chartMode === 'weekly' &&
             showDailyPnl &&
             attributionLoading && !runDisplay
@@ -2859,7 +2828,6 @@ onMounted(loadBacktest);
         <div
           v-else-if="
             mode === 'single' &&
-            !selectedCycle &&
             chartMode === 'weekly' &&
             showDailyPnl &&
             attributionError
@@ -2870,7 +2838,7 @@ onMounted(loadBacktest);
         </div>
         <WeeklyBacktestChart
           v-else-if="
-            mode === 'single' && !selectedCycle && chartMode === 'weekly'
+            mode === 'single' && chartMode === 'weekly'
           "
           ref="chartRef"
           :rows="runDisplay?.rows || []"
@@ -2878,20 +2846,23 @@ onMounted(loadBacktest);
           :highlight-drawdown="highlightDrawdown"
           :drawdown-interval="runDisplay?.drawdownInterval"
           :updating="mainRunUpdating"
-          @select="handleCycleSelect"
+          :active-cycle="hoveredCycle"
+          @preview="previewCycle"
+          @preview-end="scheduleCyclePreviewClose"
         />
         <HedgePerformanceChart
           v-else-if="
-            mode === 'single' && !selectedCycle && chartMode === 'hedge'
+            mode === 'single' && chartMode === 'hedge'
           "
           ref="chartRef"
           :rows="cycleRows"
-          @select="handleCycleSelect"
+          :active-cycle="hoveredCycle"
+          @preview="previewCycle"
+          @preview-end="scheduleCyclePreviewClose"
         />
         <div
           v-else-if="
             mode === 'single' &&
-            !selectedCycle &&
             chartMode === 'greeks' &&
             attributionLoading
           "
@@ -2902,7 +2873,6 @@ onMounted(loadBacktest);
         <div
           v-else-if="
             mode === 'single' &&
-            !selectedCycle &&
             chartMode === 'greeks' &&
             attributionError
           "
@@ -2912,7 +2882,7 @@ onMounted(loadBacktest);
         </div>
         <GreekPnlChart
           v-else-if="
-            mode === 'single' && !selectedCycle && chartMode === 'greeks'
+            mode === 'single' && chartMode === 'greeks'
           "
           ref="chartRef"
           :rows="attributionRows"
@@ -2921,7 +2891,7 @@ onMounted(loadBacktest);
         />
         <FairValueDistributionPanel
           v-else-if="
-            mode === 'single' && !selectedCycle && chartMode === 'distribution'
+            mode === 'single' && chartMode === 'distribution'
           "
           ref="chartRef"
           v-model:view-mode="distributionViewMode"
@@ -2929,27 +2899,6 @@ onMounted(loadBacktest);
           :hedge-enabled="ui.hedgeEnabled"
           :underlying="underlying"
         />
-        <div
-          v-else-if="mode === 'single' && cycleDetailLoading"
-          class="cycleDetailState"
-        >
-          Loading hourly detail…
-        </div>
-        <div
-          v-else-if="mode === 'single' && cycleDetailError"
-          class="cycleDetailState error"
-        >
-          {{ cycleDetailError }}
-        </div>
-        <CycleDetailChart
-          v-else-if="mode === 'single'"
-          ref="chartRef"
-          :rows="cycleDetailRows"
-          :break-evens="cycleBreakEvens"
-          :zero-mtm-contours="cycleContours"
-          :underlying="underlying"
-        />
-
         <div v-else-if="mode === 'sweep'" class="sweepPanel">
           <div v-if="sweepRunning && !sweepResults.length" class="sweepEmpty">
             {{ sweepProgress || "Preparing sweep…" }}
@@ -3422,6 +3371,10 @@ onMounted(loadBacktest);
         </div>
       </div>
     </div>
+    <CycleHoverPanel v-if="hoveredCycle && mode === 'single'"
+      :cycle="hoveredCycle" :rows="cycleDetailRows" :contours="cycleDetailContours" :loading="cycleDetailLoading"
+      :error="cycleDetailError" :anchor="cycleHoverAnchor" :underlying="underlying"
+      @enter="keepCyclePreviewOpen" @leave="scheduleCyclePreviewClose" @close="clearCycleDetail()" />
   </main>
 </template>
 

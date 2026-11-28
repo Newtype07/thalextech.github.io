@@ -6,8 +6,9 @@ import StyledSelectMenu from "./StyledSelectMenu.vue";
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
+  activeCycle: { type: Object, default: null },
 });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["preview", "preview-end"]);
 
 const chartRef = ref(null);
 const xAxisMode = ref("hedge");
@@ -169,35 +170,37 @@ const draw = () => {
       .text(formatAxisUsd(v));
   });
 
-  // Stacked bars (option + hedge). Invisible full-height hit target for click.
+  // Stacked bars (option + hedge), with a full-height hover and focus target.
   stacked.forEach(({ row, segments, total }, i) => {
     const cx = x(i);
+    const preview = event => {
+      highlightBar(row);
+      const bounds = event.currentTarget.getBoundingClientRect();
+      emit("preview", { row, anchor: {
+        x: bounds.x + bounds.width / 2,
+        y: event.clientY || bounds.y + bounds.height / 2,
+      } });
+    };
     const group = svg.append("g")
-      .attr("class", "cycle-bar")
-      .style("cursor", "pointer")
+      .datum(row).attr("class", "cycle-bar")
+      .style("cursor", "default")
       .attr("tabindex", 0)
       .attr("role", "button")
       .attr(
         "aria-label",
-        `${formatTooltipDate(new Date(row.entryTime))}: total ${formatUsd(total)}. Open cycle detail`,
+        `${instrumentName(row)} · ${formatTooltipDate(new Date(row.entryTime))}: total ${formatUsd(total)}. Preview weekly hedge PnL`,
       )
-      .on("click", () => emit("select", row))
+      .attr("aria-haspopup", "dialog")
+      .on("pointerenter focus", preview)
+      .on("pointerleave blur", () => emit("preview-end"))
+      .on("click", preview)
       .on("keydown", (event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        emit("select", row);
+        preview(event);
       });
 
-    group.append("title").text([
-      instrumentName(row),
-      formatTooltipDate(new Date(row.entryTime)),
-      `Option PnL: ${formatUsd(valueFor(row, "shortOptionPnlUsd"))}`,
-      `Hedge PnL: ${formatUsd(valueFor(row, "hedgePnlUsd"))}`,
-      `Total PnL: ${formatUsd(total)}`,
-      "Click to open cycle detail",
-    ].join("\n"));
-
-    // Widen click target without drawing a visible bar
+    // Keep small PnL segments easy to inspect without drawing a visible target
     group.append("rect")
       .attr("x", cx - bw / 2)
       .attr("y", plotTop)
@@ -209,7 +212,7 @@ const draw = () => {
       if (seg.value === 0) return;
       const top = y(Math.max(seg.y0, seg.y1));
       const bottom = y(Math.min(seg.y0, seg.y1));
-      group.append("rect")
+      group.append("rect").attr("class", "pnl-bar")
         .attr("x", cx - bw / 2)
         .attr("y", top)
         .attr("width", bw)
@@ -219,6 +222,8 @@ const draw = () => {
         .attr("pointer-events", "none");
     });
   });
+
+  highlightBar(props.activeCycle);
 
   // Smoothed total PnL line + dots at each cycle
   const totalPoints = stacked
@@ -269,6 +274,13 @@ const draw = () => {
       .text(formatAxisDate(new Date(rows[idx].entryTime)));
   });
 };
+
+function highlightBar(active) {
+  const svg = d3.select(chartRef.value).select("svg");
+  svg.classed("is-inspecting", Boolean(active));
+  svg.selectAll(".cycle-bar").classed("is-active", row => row === active);
+}
+watch(() => props.activeCycle, highlightBar);
 
 onMounted(() => {
   draw();
@@ -350,4 +362,9 @@ defineExpose({ exportPng });
   right: 14px;
   z-index: 8;
 }
+.chart :deep(.cycle-bar) { outline: none; }
+.chart :deep(.pnl-bar) { transition: opacity 140ms ease, filter 140ms ease; }
+.chart :deep(.is-inspecting .cycle-bar:not(.is-active) .pnl-bar) { opacity: .5; filter: blur(.65px); }
+.chart :deep(.cycle-bar.is-active .pnl-bar) { stroke: #eff0f2; stroke-width: 1.6; paint-order: stroke fill; opacity: 1; filter: none; }
+@media(prefers-reduced-motion: reduce) { .chart :deep(.pnl-bar) { transition: none; } }
 </style>

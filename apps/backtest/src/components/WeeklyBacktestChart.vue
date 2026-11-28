@@ -10,8 +10,9 @@ const props = defineProps({
   highlightDrawdown: Boolean,
   drawdownInterval: Object,
   updating: Boolean,
+  activeCycle: { type: Object, default: null },
 });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["preview", "preview-end"]);
 const chartRef = ref(null);
 const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
 const usd = d3.format("$,.0f");
@@ -91,7 +92,6 @@ function draw() {
   const barWidth = Math.max(.75, Math.min(18, (right - left) / rows.length * .55));
 
   const cursor = svg.append("g").attr("display", "none").attr("pointer-events", "none");
-  const guide = cursor.append("line").attr("y1", top).attr("y2", barZero + barRadius).attr("stroke", "#5e636b").attr("stroke-dasharray", "2 4");
   const dot = cursor.append("circle").attr("r", 3).attr("fill", "#fff");
   const tip = cursor.append("g");
   tip.append("rect").attr("width", small ? 214 : 244).attr("height", 70).attr("rx", 6).attr("fill", "#15171b").attr("stroke", "#30343a");
@@ -101,7 +101,6 @@ function draw() {
   function inspect(row) {
     const cx = x(pointDate(row));
     cursor.attr("display", null).raise();
-    guide.attr("x1", cx).attr("x2", cx);
     dot.attr("cx", cx).attr("cy", y(row.endingEquityUsd));
     tip.attr("transform", `translate(${Math.max(0, Math.min(width - (small ? 216 : 246), cx + 14))},${Math.max(top, Math.min(equityBottom - 75, y(row.endingEquityUsd) - 80))})`);
     tipDate.text(date(pointDate(row)));
@@ -114,25 +113,38 @@ function draw() {
       const index = d3.bisector(pointDate).center(rows, time);
       inspect(rows[index]);
     }).on("pointerleave", () => cursor.attr("display", "none"));
-  rows.forEach(row => {
+  rows.forEach((row, index) => {
     const value = row.cyclePnlUsd || 0;
     const cx = x(pointDate(row));
-    svg.append("rect").attr("x", cx - barWidth / 2).attr("y", Math.min(barZero, barY(value)))
+    svg.append("rect").datum(row).attr("class", "pnl-bar").attr("x", cx - barWidth / 2).attr("y", Math.min(barZero, barY(value)))
       .attr("width", barWidth).attr("height", Math.max(.7, Math.abs(barY(value) - barZero)))
       .attr("fill", value < 0 ? negative(-value) : positive(value)).attr("pointer-events", "none");
-    svg.append("rect").attr("x", cx - Math.max(barWidth, 6) / 2).attr("y", barZero - barRadius)
-      .attr("width", Math.max(barWidth, 6)).attr("height", barRadius * 2).attr("fill", "transparent")
+    const hitLeft = index === 0 ? left : (x(pointDate(rows[index - 1])) + cx) / 2;
+    const hitRight = index === rows.length - 1 ? right + barWidth / 2 : (cx + x(pointDate(rows[index + 1]))) / 2;
+    function preview(event) {
+      highlightBar(row);
+      if (props.updating) return;
+      if (props.granularity !== "cycle") { inspect(row); return; }
+      cursor.attr("display", "none");
+      const bounds = event.currentTarget.getBoundingClientRect();
+      emit("preview", { row, anchor: { x: bounds.x + bounds.width / 2, y: bounds.y } });
+    }
+    svg.append("rect").attr("x", hitLeft).attr("y", barZero - barRadius)
+      .attr("width", Math.max(1, hitRight - hitLeft)).attr("height", barRadius * 2).attr("fill", "transparent")
       .attr("tabindex", 0).attr("role", props.granularity === "daily" ? "img" : "button")
-      .attr("aria-label", `${date(pointDate(row))}: ${usd(value)} ${props.granularity} PnL; cumulative PnL ${usd(row.endingEquityUsd)}${props.granularity === "cycle" ? "; open cycle detail" : ""}`)
-      .style("cursor", props.granularity === "cycle" && !props.updating ? "pointer" : "crosshair")
-      .on("pointerenter focus", () => inspect(row)).on("pointerleave blur", () => cursor.attr("display", "none"))
-      .on("click", () => { if (props.granularity === "cycle" && !props.updating) emit("select", row); })
+      .attr("aria-label", `${date(pointDate(row))}: ${usd(value)} ${props.granularity} PnL; cumulative PnL ${usd(row.endingEquityUsd)}${props.granularity === "cycle" ? "; preview weekly hedge PnL" : ""}`)
+      .attr("aria-haspopup", props.granularity === "cycle" ? "dialog" : null)
+      .style("cursor", "default")
+      .on("pointerenter focus", preview)
+      .on("pointerleave blur", () => { cursor.attr("display", "none"); highlightBar(props.activeCycle); emit("preview-end"); })
+      .on("click", preview)
       .on("keydown", event => {
         if ((event.key === "Enter" || event.key === " ") && props.granularity === "cycle" && !props.updating) {
-          event.preventDefault(); emit("select", row);
+          event.preventDefault(); preview(event);
         }
       });
   });
+  highlightBar(props.activeCycle);
   if (props.highlightDrawdown && dd) {
     const drawdownLabel = Number.isFinite(dd.notionalUsd) && dd.notionalUsd > 0
       ? d3.format(".1%")(dd.amount / dd.notionalUsd)
@@ -142,6 +154,13 @@ function draw() {
       .text(`Max drawdown ${drawdownLabel} · ${date(new Date(dd.start))} – ${date(new Date(dd.end))}`);
   }
 }
+// Highlight marks without rebuilding the SVG or moving keyboard focus.
+function highlightBar(active) {
+  const svg = d3.select(chartRef.value).select("svg");
+  svg.classed("is-inspecting", Boolean(active));
+  svg.selectAll(".pnl-bar").classed("is-active", row => row === active);
+}
+watch(() => props.activeCycle, highlightBar);
 let resizeObserver;
 onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(chartRef.value); });
 onUnmounted(() => resizeObserver?.disconnect());
@@ -178,5 +197,9 @@ defineExpose({ exportPng });
 <style scoped>
 .chart { flex: 1; min-height: 300px; position: relative; display: flex; }
 .chart :deep(svg) { display: block; width: 100%; height: 100%; overflow: visible; }
-.chart :deep(rect[tabindex]:focus-visible) { outline: 1px solid #9297a0; outline-offset: 2px; }
+.chart :deep(rect[tabindex]) { outline: none; }
+.chart :deep(.pnl-bar) { transition: opacity 140ms ease, filter 140ms ease; }
+.chart :deep(.is-inspecting .pnl-bar:not(.is-active)) { opacity: .5; filter: blur(.65px); }
+.chart :deep(.pnl-bar.is-active) { stroke: #eff0f2; stroke-width: 1.6; paint-order: stroke fill; opacity: 1; filter: none; }
+@media(prefers-reduced-motion: reduce) { .chart :deep(.pnl-bar) { transition: none; } }
 </style>
