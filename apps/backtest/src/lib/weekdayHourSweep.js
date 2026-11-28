@@ -5,11 +5,15 @@ export const SWEEP_WEEKDAYS = [
   { value: 0, label: 'Sun' },
 ];
 
-export function weekdayHourSweepConfigs() {
+export function weekdayHourSweepConfigs(maturityDays = 7) {
+  // Weekly expiries straddle the 7D target as the entry day/hour moves.
+  // Search both sides of the target instead of excluding Monday/Tuesday slots.
+  const expiryWindow = maturityDays === 7
+    ? { minWeeklyDteDays: 0, maxWeeklyDteDays: 14 } : {};
   return SWEEP_WEEKDAYS.flatMap(day => Array.from({ length: 24 }, (_, hour) => ({
     key: `weekday-${day.value}-hour-${hour}`,
     label: `${day.label} ${String(hour).padStart(2, '0')}:00`,
-    overrides: { entryWeekday: day.value, entryHourUtc: hour, hourlyOffset: hour },
+    overrides: { entryWeekday: day.value, entryHourUtc: hour, hourlyOffset: hour, ...expiryWindow },
   })));
 }
 

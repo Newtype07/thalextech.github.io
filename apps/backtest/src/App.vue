@@ -163,6 +163,17 @@ const hedgeToleranceIndex = computed({
   set: (index) => { ui.hedgeDeltaTolerance = HEDGE_TOLERANCE_OPTIONS[Number(index)]; },
 });
 
+// Applying a sweep result also carries its expiry search window, so the
+// resulting single run reproduces that cell. Manual entry/maturity changes
+// return to the normal maturity settings.
+const appliedSweepExpiry = ref(null);
+const entryExpiryOverrides = computed(() => {
+  const selected = appliedSweepExpiry.value;
+  return selected && selected.maturityDays === ui.maturityDays
+    && selected.entryWeekday === Number(ui.entryWeekday)
+    && selected.entryHourUtc === Number(ui.entryHourUtc) ? selected.window : {};
+});
+
 const maxExitHoldDays = computed(() => {
   return currentMaturity.value.nearDays ?? currentMaturity.value.value;
 });
@@ -547,6 +558,7 @@ const requiredHours = computed(() => hoursForConfig(ui));
 const requiredMaxDteDays = computed(() =>
   Math.max(
     Number(currentMaturity.value.maxDteDays) || 0,
+    Number(entryExpiryOverrides.value.maxWeeklyDteDays) || 0,
     Number(currentMaturity.value.farDays) || 0,
   ),
 );
@@ -568,7 +580,7 @@ const sweepConfigs = computed(() => {
     }));
   }
   if (sweepDimension.value === "entry_weekday") {
-    return weekdayHourSweepConfigs();
+    return weekdayHourSweepConfigs(Number(currentMaturity.value.value));
   }
   if (sweepDimension.value === "maturity") {
     return maturityOptions.value.map((maturity) => ({
@@ -843,7 +855,8 @@ const chartSubtitle = computed(() => {
       : "$100k notional";
   const entryDay =
     weekday.value === ENTRY_WEEKDAY_EVERY_DAY ? "every day" : weekday.label;
-  const strategyDetail = `Entered ${entryDay} at ${entryTime} · ${exit} · ${sizing}`;
+  const expiryDetail = entryExpiryOverrides.value.maxWeeklyDteDays === 14 ? " · nearest listed expiry to 7D" : "";
+  const strategyDetail = `Entered ${entryDay} at ${entryTime} · ${exit} · ${sizing}${expiryDetail}`;
   return chartMode.value === "weekly" && showDailyPnl.value
     ? `Daily UTC mark-to-market · ${strategyDetail}`
     : strategyDetail;
@@ -870,6 +883,7 @@ const buildConfig = (overrides = {}) => {
     start: range.start,
     end: range.end,
     ...maturityConfigOverrides(m),
+    ...entryExpiryOverrides.value,
     structure: ui.structure,
     targetDelta: Number(ui.targetDelta),
     wingDelta: Number(ui.wingDelta),
@@ -1030,6 +1044,11 @@ const applySweepResult = (cell) => {
   } else if (sweepDimension.value === "entry_weekday") {
     ui.entryWeekday = cell.config.entryWeekday;
     ui.entryHourUtc = cell.config.entryHourUtc;
+    appliedSweepExpiry.value = {
+      maturityDays: ui.maturityDays, entryWeekday: cell.config.entryWeekday,
+      entryHourUtc: cell.config.entryHourUtc,
+      window: { minWeeklyDteDays: cell.config.minWeeklyDteDays, maxWeeklyDteDays: cell.config.maxWeeklyDteDays },
+    };
   } else if (sweepDimension.value === "maturity") {
     ui.maturityDays = cell.maturityValue;
   } else if (sweepDimension.value === "hedge_frequency") {
@@ -1423,6 +1442,8 @@ watch(
     ui.exitHourUtc,
     ui.longOption,
     ui.investmentMode,
+    entryExpiryOverrides.value.minWeeklyDteDays,
+    entryExpiryOverrides.value.maxWeeklyDteDays,
   ],
   () => {
     if (holdsUnderlying.value) {
@@ -1469,6 +1490,8 @@ watch(
       ui.exitHourUtc,
       ui.longOption,
       ui.investmentMode,
+      entryExpiryOverrides.value.minWeeklyDteDays,
+      entryExpiryOverrides.value.maxWeeklyDteDays,
     ].join("|");
     if (uiKey === scheduledUiKey) return;
     scheduledUiKey = uiKey;

@@ -1,9 +1,10 @@
 <script setup>
 import * as d3 from "d3";
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
-import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution, buildNeutralIvRvAttribution } from "../lib/attributionChart.js";
+import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
+import IvRvPnlDensityChart from "./IvRvPnlDensityChart.vue";
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
@@ -12,8 +13,8 @@ const props = defineProps({
   notionalUsd: Number,
 });
 const chartRef = ref(null);
+const exportContainerRef = ref(null);
 const order = defineModel("order", { type: String, default: "time" });
-const runTotal = computed(() => props.cycleRows.length ? d3.sum(props.cycleRows, row => Number.isFinite(row.totalPnlUsd) ? row.totalPnlUsd : 0) : NaN);
 const clipPrefix = useId();
 const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
 const muted = "#989da7";
@@ -116,17 +117,17 @@ function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, s
 
 function draw() {
   const host = chartRef.value;
-  if (!host) return;
+  // The IV − RV child owns its SVG and density model.
+  if (!host || order.value === "iv_rv") return;
   host.replaceChildren();
   const { cycles: chronological } = buildAttributionChart([], props.cycleRows, props.notionalUsd);
   const ordering = ATTRIBUTION_ORDERS.find(option => option.value === order.value) || ATTRIBUTION_ORDERS[0];
   const isTime = ordering.value === "time";
-  const isNeutral = ordering.value === "iv_rv";
   const bounds = host.getBoundingClientRect();
   const width = Math.max(320, bounds.width);
   const height = Math.max(500, bounds.height);
   const small = width < 700;
-  const left = small ? (isNeutral ? 96 : 38) : Math.min(234, width * .18);
+  const left = small ? 38 : Math.min(234, width * .18);
   const right = width - (small ? 98 : 128);
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${width} ${height}`)
     .attr("width", "100%").attr("height", "100%").attr("font-family", FONT)
@@ -139,8 +140,7 @@ function draw() {
   }
   const label = (text, px, py, color = muted, size = 12) => svg.append("text")
     .attr("x", px).attr("y", py).attr("fill", color).attr("font-size", size).text(text);
-  const neutral = isNeutral ? buildNeutralIvRvAttribution(chronological) : null;
-  const points = neutral ? neutral.points : buildOrderedCumulativeAttribution(chronological, ordering.value);
+  const points = buildOrderedCumulativeAttribution(chronological, ordering.value);
   if (isTime) {
     const startTs = points[0].ts;
     const endTs = points.at(-1).ts;
@@ -153,38 +153,22 @@ function draw() {
         .attr("text-anchor", "middle"));
     return;
   }
-  if (neutral && !neutral.leftCount && !neutral.rightCount) {
-    label("No IV − RV observations available", width / 2, height / 2).attr("text-anchor", "middle");
-    return;
-  }
   const x = d3.scaleLinear().domain([0, Math.max(1, points.length - 1)]).range([left, right]);
-  const seriesFields = GREEK_SERIES.map(series => ({ ...series,
-    key: series.cumulativeKey,
-    ...(isNeutral ? { lineColor: series.total ? "#f0f1f3" : series.key === "vegaPnlUsd" ? series.negative : series.positive } : {}),
-  }));
-  const sides = neutral ? [...(neutral.leftCount ? ["left"] : []), ...(neutral.rightCount ? ["right"] : [])] : ["right"];
-  const { y } = drawAttributionSeries(svg, points, seriesFields, x, row => x(row.rank), height, small, sides);
+  drawAttributionSeries(svg, points, GREEK_SERIES.map(series => ({ ...series, key: series.cumulativeKey })), x, row => x(row.rank), height, small);
   const finite = points.filter(point => Number.isFinite(point.axisValue));
-  const missing = neutral ? neutral.unavailable.length : points.slice(1).filter(point => !Number.isFinite(point.axisValue)).length;
+  const missing = points.slice(1).filter(point => !Number.isFinite(point.axisValue)).length;
   const formatMetric = value => ordering.value === "total" ? compactMoney(value)
     : ordering.value === "iv_rv" ? `${d3.format("+.0f")(value * 100).replace("+0", "0")} vol pts`
     : d3.format("+.0%")(value).replace("+0%", "0%");
   const crossing = finite.findIndex(point => point.axisValue >= 0);
-  let zeroRank = neutral?.anchorRank;
-  if (neutral || (crossing >= 0 && finite[0].axisValue <= 0)) {
+  let zeroRank;
+  if (crossing >= 0 && finite[0].axisValue <= 0) {
     const after = finite[Math.max(0, crossing)], before = finite[Math.max(0, crossing - 1)];
-    if (!neutral) zeroRank = after.axisValue === before.axisValue ? after.rank
+    zeroRank = after.axisValue === before.axisValue ? after.rank
       : before.rank + (after.rank - before.rank) * -before.axisValue / (after.axisValue - before.axisValue);
     svg.append("line").attr("x1", x(zeroRank)).attr("x2", x(zeroRank)).attr("y1", 14).attr("y2", height - 46)
       .attr("stroke", "#777f8a").attr("stroke-opacity", .45).attr("stroke-dasharray", "2 4");
-    if (neutral) {
-      if (!small) {
-        label(`← RV > IV · ${neutral.leftCount} weeks`, left + 4, 12, "#777f8a", 10);
-        label(`IV ≥ RV · ${neutral.rightCount} weeks →`, right - 4, 12, "#777f8a", 10).attr("text-anchor", "end");
-      }
-      label("IV = RV · all lines start here", x(zeroRank) + 7, 25, "#777f8a", small ? 9 : 10);
-      svg.append("circle").attr("cx", x(zeroRank)).attr("cy", y(0)).attr("r", 3).attr("fill", "#f0f1f3");
-    } else label(ordering.value === "underlying" ? `${props.underlying} move` : ordering.label, x(zeroRank) + 6, 25, "#777f8a", 11);
+    label(ordering.value === "underlying" ? `${props.underlying} move` : ordering.label, x(zeroRank) + 6, 25, "#777f8a", 11);
   }
   // Equal spacing represents sorted weeks; ticks name the observed metric at each rank.
   const ticks = [];
@@ -208,18 +192,15 @@ function draw() {
     seen.add(tick.rank);
     label(formatMetric(tick.value), x(tick.rank), height - 25, muted, 11).attr("text-anchor", "middle");
   });
-  const footer = neutral
-    ? missing ? `${missing} weeks unclassified · ${compactMoney(d3.sum(neutral.unavailable, row => row.totalPnlUsd))} excluded from arms`
-      : "IV − RV, vol points (ranked) · cumulative from neutral"
-    : missing ? `Sorted weeks · ${missing} unavailable at right (included in totals)` : "Sorted weeks · cumulative P&L";
+  const footer = missing ? `Sorted weeks · ${missing} unavailable at right (included in totals)` : "Sorted weeks · cumulative P&L";
   label(footer, (left + right) / 2, height - 1, "#707782", 11)
     .attr("text-anchor", "middle");
 }
-onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(chartRef.value); });
+onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(exportContainerRef.value); });
 onBeforeUnmount(() => resizeObserver?.disconnect());
 watch(() => [props.rows, props.cycleRows, props.notionalUsd, props.underlying, order.value], draw, { flush: "post" });
 function exportPng({ filename = "greek-pnl-attribution.png", scale = 4, padding = 24, title = "", subtitle = "", source = "", metrics = [], onBlob, onError } = {}) {
-  const svgEl = chartRef.value?.querySelector("svg");
+  const svgEl = exportContainerRef.value?.querySelector("svg");
   exportTitledChart({ svgEl, onBlob, onError, title, subtitle, source, metrics, filename, scale, padding, background: "#090b0e" });
 }
 defineExpose({ exportPng });
@@ -233,15 +214,15 @@ defineExpose({ exportPng });
         :title="option.value === 'iv_rv' ? 'Entry IV minus hedge-sampled realized volatility, both annualized' : undefined"
         @click="order = option.value">{{ option.label }}</button>
     </div>
-    <div v-if="order === 'iv_rv'" class="runTotal">Run P&L <span>{{ compactMoney(runTotal) }}</span></div>
-    <div ref="chartRef" class="greekChart"></div>
+    <div ref="exportContainerRef" class="greekChart">
+      <IvRvPnlDensityChart v-if="order === 'iv_rv'" :cycles="cycleRows" />
+      <div v-else ref="chartRef" class="chartCanvas"></div>
+    </div>
   </div>
 </template>
 <style scoped>
 .attributionLayout { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 540px; }
 .orderToolbar { display: flex; flex-wrap: wrap; flex: none; justify-content: center; align-items: center; gap: 12px; min-height: 32px; margin-bottom: 12px; }
-.runTotal { text-align: center; color: #777f8a; font-size: 11px; margin-bottom: 8px; }
-.runTotal span { color: #f0f1f3; margin-left: 6px; }
 .orderLabel { font-size: 12px; color: #6f7783; margin-right: 4px; }
 .orderToolbar button { font: inherit; font-size: 12px; color: #989da7; border: 0; background: transparent; padding: 6px 8px; cursor: pointer; border-radius: 4px; transition: color 120ms ease; }
 .orderToolbar button.active, .orderToolbar button:hover { color: #f1f2f5; }
@@ -249,5 +230,6 @@ defineExpose({ exportPng });
 .greekChart { display: flex; flex: 1; min-width: 0; min-height: 480px; position: relative; }
 @media(max-width: 600px) { .orderToolbar { flex-wrap: wrap; gap: 4px; } .orderToolbar button { font-size: 11px; padding-inline: 6px; } }
 @media(prefers-reduced-motion: reduce) { .orderToolbar button { transition: none; } }
+.chartCanvas { flex: 1; min-width: 0; width: 100%; height: 100%; min-height: 480px; }
 .greekChart :deep(svg) { display: block; width: 100%; height: 100%; }
 </style>
