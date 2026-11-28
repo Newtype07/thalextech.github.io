@@ -13,7 +13,6 @@ const props = defineProps({
 });
 const chartRef = ref(null);
 const order = defineModel("order", { type: String, default: "time" });
-const ivRvView = ref("cumulative");
 const runTotal = computed(() => props.cycleRows.length ? d3.sum(props.cycleRows, row => Number.isFinite(row.totalPnlUsd) ? row.totalPnlUsd : 0) : NaN);
 const clipPrefix = useId();
 const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
@@ -123,7 +122,6 @@ function draw() {
   const ordering = ATTRIBUTION_ORDERS.find(option => option.value === order.value) || ATTRIBUTION_ORDERS[0];
   const isTime = ordering.value === "time";
   const isNeutral = ordering.value === "iv_rv";
-  const perWeek = isNeutral && ivRvView.value === "weekly";
   const bounds = host.getBoundingClientRect();
   const width = Math.max(320, bounds.width);
   const height = Math.max(500, bounds.height);
@@ -133,7 +131,7 @@ function draw() {
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${width} ${height}`)
     .attr("width", "100%").attr("height", "100%").attr("font-family", FONT)
     .attr("role", "img")
-    .attr("aria-label", `${perWeek ? "Per-week" : "Cumulative weekly"} P&L attribution ordered by ${ordering.label}, in USD. Gamma–theta, hedge drift and vega overlap on one shared dollar axis. Each Greek has its own blue shade for gains and red shade for losses. The white line is total strategy P&L.`);
+    .attr("aria-label", `Cumulative weekly P&L attribution ordered by ${ordering.label}, in USD. Gamma–theta, hedge drift and vega overlap on one shared dollar axis. Each Greek has its own blue shade for gains and red shade for losses. The white line is total strategy P&L.`);
   if (!chronological.length) {
     svg.append("text").attr("x", width / 2).attr("y", height / 2).attr("text-anchor", "middle")
       .attr("fill", muted).attr("font-size", 12).text("No attribution data");
@@ -161,20 +159,11 @@ function draw() {
   }
   const x = d3.scaleLinear().domain([0, Math.max(1, points.length - 1)]).range([left, right]);
   const seriesFields = GREEK_SERIES.map(series => ({ ...series,
-    key: perWeek ? series.key : series.cumulativeKey,
+    key: series.cumulativeKey,
     ...(isNeutral ? { lineColor: series.total ? "#f0f1f3" : series.key === "vegaPnlUsd" ? series.negative : series.positive } : {}),
   }));
-  const observations = perWeek ? points.filter(point => !point.anchor) : points;
   const sides = neutral ? [...(neutral.leftCount ? ["left"] : []), ...(neutral.rightCount ? ["right"] : [])] : ["right"];
-  const { y, series } = drawAttributionSeries(svg, observations, seriesFields, x, row => x(row.rank), height, small, sides);
-  if (perWeek) {
-    for (const entry of series) {
-      svg.append("g").selectAll("circle").data(observations.filter(point => Number.isFinite(point[entry.key])))
-        .join("circle").attr("cx", point => x(point.rank)).attr("cy", point => y(point[entry.key])).attr("r", 1.5)
-        .attr("fill", entry.lineColor).append("title")
-        .text(point => `${d3.utcFormat("%d %b %Y")(point.exitTime)} · ${entry.label} ${formatPnlUsd(point[entry.key])}`);
-    }
-  }
+  const { y } = drawAttributionSeries(svg, points, seriesFields, x, row => x(row.rank), height, small, sides);
   const finite = points.filter(point => Number.isFinite(point.axisValue));
   const missing = neutral ? neutral.unavailable.length : points.slice(1).filter(point => !Number.isFinite(point.axisValue)).length;
   const formatMetric = value => ordering.value === "total" ? compactMoney(value)
@@ -193,8 +182,8 @@ function draw() {
         label(`← RV > IV · ${neutral.leftCount} weeks`, left + 4, 12, "#777f8a", 10);
         label(`IV ≥ RV · ${neutral.rightCount} weeks →`, right - 4, 12, "#777f8a", 10).attr("text-anchor", "end");
       }
-      label(perWeek ? "IV = RV" : "IV = RV · all lines start here", x(zeroRank) + 7, 25, "#777f8a", small ? 9 : 10);
-      if (!perWeek) svg.append("circle").attr("cx", x(zeroRank)).attr("cy", y(0)).attr("r", 3).attr("fill", "#f0f1f3");
+      label("IV = RV · all lines start here", x(zeroRank) + 7, 25, "#777f8a", small ? 9 : 10);
+      svg.append("circle").attr("cx", x(zeroRank)).attr("cy", y(0)).attr("r", 3).attr("fill", "#f0f1f3");
     } else label(ordering.value === "underlying" ? `${props.underlying} move` : ordering.label, x(zeroRank) + 6, 25, "#777f8a", 11);
   }
   // Equal spacing represents sorted weeks; ticks name the observed metric at each rank.
@@ -221,17 +210,17 @@ function draw() {
   });
   const footer = neutral
     ? missing ? `${missing} weeks unclassified · ${compactMoney(d3.sum(neutral.unavailable, row => row.totalPnlUsd))} excluded from arms`
-      : `IV − RV, vol points (ranked) · ${perWeek ? "weekly P&L" : "cumulative from neutral"}`
+      : "IV − RV, vol points (ranked) · cumulative from neutral"
     : missing ? `Sorted weeks · ${missing} unavailable at right (included in totals)` : "Sorted weeks · cumulative P&L";
   label(footer, (left + right) / 2, height - 1, "#707782", 11)
     .attr("text-anchor", "middle");
 }
 onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(chartRef.value); });
 onBeforeUnmount(() => resizeObserver?.disconnect());
-watch(() => [props.rows, props.cycleRows, props.notionalUsd, props.underlying, order.value, ivRvView.value], draw, { flush: "post" });
-function exportPng({ filename = "greek-pnl-attribution.png", scale = 4, padding = 24, title = "", subtitle = "", source = "", metrics = [] } = {}) {
+watch(() => [props.rows, props.cycleRows, props.notionalUsd, props.underlying, order.value], draw, { flush: "post" });
+function exportPng({ filename = "greek-pnl-attribution.png", scale = 4, padding = 24, title = "", subtitle = "", source = "", metrics = [], onBlob, onError } = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
-  if (svgEl) exportTitledChart({ svgEl, title, subtitle, source, metrics, filename, scale, padding, background: "#090b0e" });
+  exportTitledChart({ svgEl, onBlob, onError, title, subtitle, source, metrics, filename, scale, padding, background: "#090b0e" });
 }
 defineExpose({ exportPng });
 </script>
@@ -243,11 +232,6 @@ defineExpose({ exportPng });
         :class="{ active: order === option.value }" :aria-pressed="order === option.value"
         :title="option.value === 'iv_rv' ? 'Entry IV minus hedge-sampled realized volatility, both annualized' : undefined"
         @click="order = option.value">{{ option.label }}</button>
-      <div v-if="order === 'iv_rv'" class="viewToolbar" role="group" aria-label="Attribution view">
-        <span class="orderLabel">View</span>
-        <button type="button" :class="{ active: ivRvView === 'cumulative' }" :aria-pressed="ivRvView === 'cumulative'" @click="ivRvView = 'cumulative'">Cumulative</button>
-        <button type="button" :class="{ active: ivRvView === 'weekly' }" :aria-pressed="ivRvView === 'weekly'" @click="ivRvView = 'weekly'">Per week</button>
-      </div>
     </div>
     <div v-if="order === 'iv_rv'" class="runTotal">Run P&L <span>{{ compactMoney(runTotal) }}</span></div>
     <div ref="chartRef" class="greekChart"></div>
@@ -256,7 +240,6 @@ defineExpose({ exportPng });
 <style scoped>
 .attributionLayout { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 540px; }
 .orderToolbar { display: flex; flex-wrap: wrap; flex: none; justify-content: center; align-items: center; gap: 12px; min-height: 32px; margin-bottom: 12px; }
-.viewToolbar { display: flex; align-items: center; gap: 8px; margin-left: 16px; }
 .runTotal { text-align: center; color: #777f8a; font-size: 11px; margin-bottom: 8px; }
 .runTotal span { color: #f0f1f3; margin-left: 6px; }
 .orderLabel { font-size: 12px; color: #6f7783; margin-right: 4px; }

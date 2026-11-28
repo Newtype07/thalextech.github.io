@@ -99,7 +99,7 @@ onMounted(draw);
 watch(() => props.rows, draw, { flush: "post" });
 function exportPng(options = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
-  if (svgEl) exportTitledChart({ ...options, svgEl, background: "#090b0e" });
+  exportTitledChart({ ...options, svgEl, background: "#090b0e" });
 }
 defineExpose({ exportPng });
 </script>

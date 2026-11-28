@@ -189,12 +189,15 @@ function exportPng({
   subtitle = "",
   source = "",
   metrics = [],
+  onBlob,
+  onError,
 } = {}) {
   const container = chartRef.value;
   const svgEl = container ? container.querySelector("svg") : null;
-  if (!svgEl) return;
   exportTitledChart({
     svgEl,
+    onBlob,
+    onError,
     title,
     subtitle,
     source,

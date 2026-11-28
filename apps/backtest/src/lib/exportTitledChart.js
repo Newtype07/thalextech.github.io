@@ -23,17 +23,19 @@ export function exportTitledChart({
   subtitle,
   source,
   metrics = [],
+  onBlob,
+  onError,
   filename,
   scale = 4,
   padding = 24,
   background = "#0a0b0e",
 } = {}) {
-  if (!svgEl) return;
+  if (!svgEl) { onError?.(new Error("No chart is available to copy.")); return; }
 
   const viewBox = (svgEl.getAttribute("viewBox") || "")
     .split(/\s+/)
     .map(Number);
-  if (viewBox.length !== 4 || !viewBox.every(Number.isFinite)) return;
+  if (viewBox.length !== 4 || !viewBox.every(Number.isFinite)) { onError?.(new Error("The chart has no image dimensions.")); return; }
 
   const [minX, minY, width, height] = viewBox;
   const headerHeight = 76;
@@ -101,6 +103,8 @@ export function exportTitledChart({
 
   exportChartToPng({
     element: exportSvg,
+    onBlob,
+    onError,
     filename,
     scale,
     padding,
@@ -112,14 +116,17 @@ export function exportTitledChart({
 export function exportChartRegionToPng({
   svgEl,
   region,
+  onBlob,
+  onError,
   filename,
   scale = 4,
   padding = 18,
   background = "#0a0b0e",
 } = {}) {
-  if (!svgEl || !region) return;
+  if (!svgEl || !region) { onError?.(new Error("No chart is available to copy.")); return; }
   const { x = 0, y = 0, width, height } = region;
   if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+    onError?.(new Error("The chart has no image dimensions."));
     return;
   }
 
@@ -129,6 +136,8 @@ export function exportChartRegionToPng({
   exportSvg.setAttribute("height", String(height));
   exportChartToPng({
     element: exportSvg,
+    onBlob,
+    onError,
     filename,
     scale,
     padding,

@@ -1,5 +1,6 @@
 <script setup>
 import * as d3 from "d3";
+import CopyChartButton from "./CopyChartButton.vue";
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   exportChartRegionToPng,
@@ -632,11 +633,14 @@ function exportPng({
   subtitle = "",
   source = "",
   metrics = [],
+  onBlob,
+  onError,
 } = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
-  if (!svgEl) return;
   exportTitledChart({
     svgEl,
+    onBlob,
+    onError,
     title,
     subtitle,
     source,
@@ -648,11 +652,12 @@ function exportPng({
   });
 }
 
-function exportPanel(panel) {
+function exportPanel(panel, options = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
-  if (!svgEl || !panel?.region) return;
+  if (!svgEl || !panel?.region) return options.onError?.(new Error("No chart is available to copy."));
   const date = new Date().toISOString().slice(0, 10);
   exportChartRegionToPng({
+    ...options,
     svgEl,
     region: panel.region,
     filename: `sweep-${panel.key}-${date}.png`,
@@ -668,21 +673,11 @@ defineExpose({ exportPng });
   <div class="chartViewport">
     <div class="chartSurface">
       <div ref="chartRef" class="chartCanvas"></div>
-      <button
-        v-for="panel in panelRegions"
-        :key="panel.key"
-        class="panelExportButton"
-        type="button"
+      <CopyChartButton
+        v-for="panel in panelRegions" :key="panel.key" class="panelExportButton"
         :style="{ top: `${panel.buttonTop}px` }"
-        :title="`Save ${panel.label} as PNG`"
-        :aria-label="`Save ${panel.label} as PNG`"
-        @click="exportPanel(panel)"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M7.5 7.5 9 5.25h6l1.5 2.25H19A2 2 0 0 1 21 9.5v7A2 2 0 0 1 19 18.5H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h2.5Z" />
-          <circle cx="12" cy="13" r="3.25" />
-        </svg>
-      </button>
+        :title="`Copy ${panel.label} to clipboard`"
+        :render-png="options => exportPanel(panel, options)" />
     </div>
   </div>
 </template>

@@ -6,8 +6,6 @@ import { blackScholesPrice } from "./lib/optionPricing.js";
 import GreekPnlChart from "./components/GreekPnlChart.vue";
 import IvRvChart from "./components/IvRvChart.vue";
 import StyledSelectMenu from "./components/StyledSelectMenu.vue";
-import VarianceStandardizedVrHeatmap from "./components/VarianceStandardizedVrHeatmap.vue";
-import VarianceRatioDashboard from "./components/VarianceRatioDashboard.vue";
 import WeekdayHourHeatmap from "./components/WeekdayHourHeatmap.vue";
 import WeekdayRvBoxplot from "./components/WeekdayRvBoxplot.vue";
 import SweepResultsChart from "./components/SweepResultsChart.vue";
@@ -15,6 +13,7 @@ import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
 import { weekdayHourSweepConfigs } from "./lib/weekdayHourSweep.js";
 import RunHeadlineMetrics from "./components/RunHeadlineMetrics.vue";
+import CopyChartButton from "./components/CopyChartButton.vue";
 import { equityDrawdown } from "./lib/equityDrawdown.js";
 import WeeklyBacktestChart from "./components/WeeklyBacktestChart.vue";
 import {
@@ -37,12 +36,6 @@ import {
   loadIvRvHistory,
   summarizeRvWeekdayGroups,
 } from "./lib/ivRv.js";
-import { buildWeeklyPnlCsv, downloadCsv } from "./lib/weeklyPnlCsv.js";
-import {
-  buildForwardVarianceRatioSeasonality,
-  calculateVarianceRatioDashboard,
-  RETURN_ADJUSTMENT,
-} from "./lib/serialCorrelation.js";
 import {
   DEFAULT_BACKTEST_CONFIG,
   buildCycleDetail,
@@ -370,12 +363,8 @@ const ivRvRangeStart = ref(0);
 const ivRvRangeEnd = ref(100);
 const rvChartRef = ref(null);
 const rvBoxplotRef = ref(null);
-const standardizedVrHeatmapRef = ref(null);
 const showHeatmapDataLabels = ref(false);
 const rvHeatmapMetric = ref("average");
-const varianceRatioRef = ref(null);
-const serialAnchorHour = ref(8);
-const serialAnchorWeekday = ref(5);
 const rvBoxplotMonths = ref([...ALL_MONTHS]);
 const rvRangeStart = ref(0);
 const rvRangeEnd = ref(100);
@@ -505,35 +494,6 @@ const rvHeatmapCells = computed(() =>
     metric: rvHeatmapMetric.value,
   }),
 );
-const rvFilteredSourceRows = computed(() =>
-  ivRvSourceRows.value.filter((row) => {
-    const range = rvSelectedRange.value;
-    return !range || (row.ts >= range.start && row.ts <= range.end);
-  }),
-);
-const standardizedVrHeatmapCells = computed(() =>
-  buildForwardVarianceRatioSeasonality(rvFilteredSourceRows.value, {
-    adjustment: RETURN_ADJUSTMENT.VARIANCE_STANDARDIZED,
-  }),
-);
-const varianceRatioAnalysis = computed(() =>
-  calculateVarianceRatioDashboard(rvFilteredSourceRows.value, {
-    adjustment: RETURN_ADJUSTMENT.RAW,
-    closeHour: serialAnchorHour.value,
-    closeWeekday: serialAnchorWeekday.value,
-    anchorMode: "start",
-    bootstrapReplications: 400,
-  }),
-);
-const serialAnchorWeekdayLabel = computed(
-  () =>
-    WEEKDAY_OPTIONS.find((option) => option.value === serialAnchorWeekday.value)
-      ?.label || "All weekdays",
-);
-const selectStandardizedVrCell = ({ weekday, hour }) => {
-  serialAnchorWeekday.value = weekday;
-  serialAnchorHour.value = hour;
-};
 const rvWeekdayInsights = computed(() =>
   summarizeRvWeekdayGroups(rvWeekdayGroups.value),
 );
@@ -799,7 +759,6 @@ const attributionRows = ref([]);
 const attributionCycleRows = ref([]);
 const attributionLoading = ref(false);
 const attributionError = ref("");
-const csvExporting = ref(false);
 let attributionResult = null;
 let attributionLoadPromise = null;
 let attributionLoadResult = null;
@@ -1540,51 +1499,28 @@ watch(sweepDimension, () => {
   scheduleSweep();
 });
 
-async function handleExportCsv() {
-  const sourceResult = result.value;
-  if (!sourceResult?.cycleSummary?.length || csvExporting.value) return;
-  csvExporting.value = true;
-  try {
-    await loadAttribution();
-    if (sourceResult !== result.value) return;
-    const csv = buildWeeklyPnlCsv(
-      sourceResult.cycleSummary,
-      attributionResult === sourceResult ? attributionCycleRows.value : [],
-      { underlying: underlying.value },
-    );
-    if (!csv) return;
-    const date = new Date().toISOString().slice(0, 10);
-    downloadCsv({
-      csv,
-      filename: `${underlying.value.toLowerCase()}-backtest-weekly-pnl-${date}.csv`,
-    });
-  } finally {
-    csvExporting.value = false;
-  }
-}
-
-function handleSavePng() {
+function handleSavePng(options = {}) {
   const date = new Date().toISOString().slice(0, 10);
 
   if (mode.value === "iv-rv") {
-    if (!ivRvChartRef.value || !ivRvRows.value.length) return;
-    ivRvChartRef.value.exportPng({
+    if (!ivRvChartRef.value || !ivRvRows.value.length) return options.onError?.(new Error("No chart is available to copy."));
+    return ivRvChartRef.value.exportPng({
+      ...options,
       filename: `rv-iv-${ivRvTenor.value}d-${ivRvResolution.value}h${ivRvAlignForward.value ? "-shifted" : ""}${ivRvShowIndex.value ? "-index" : ""}-${date}.png`,
       scale: 4,
       padding: 24,
     });
-    return;
   }
 
   if (mode.value === "rv") {
-    saveRvHeatmap(date);
-    return;
+    return saveRvHeatmap(options);
   }
 
   if (mode.value === "sweep") {
-    if (!sweepChartRef.value) return;
+    if (!sweepChartRef.value) return options.onError?.(new Error("No chart is available to copy."));
     const filename = `sweep-${sweepDimension.value}-${date}.png`;
-    sweepChartRef.value.exportPng({
+    return sweepChartRef.value.exportPng({
+      ...options,
       title: `Parameter Sweep: ${sweepDimensionLabel.value}`,
       subtitle: chartSubtitle.value,
       source: chartSourceSubtitle.value,
@@ -1592,15 +1528,15 @@ function handleSavePng() {
       scale: 4,
       padding: 24,
     });
-    return;
   }
 
-  if (!chartRef.value) return;
+  if (!chartRef.value) return options.onError?.(new Error("No chart is available to copy."));
 
   const filename = chartMode.value === "greeks"
     ? `pnl-attribution-${date}.png`
     : `backtest-${date}.png`;
-  chartRef.value.exportPng({
+  return chartRef.value.exportPng({
+    ...options,
     filename,
     scale: 4,
     title: chartTitle.value,
@@ -1619,46 +1555,25 @@ function handleSavePng() {
   });
 }
 
-function saveRvHeatmap(date = new Date().toISOString().slice(0, 10)) {
-  if (!rvWeekdayInsights.value) return;
+function saveRvHeatmap(options = {}) {
+  const date = new Date().toISOString().slice(0, 10);
+  if (!rvWeekdayInsights.value) return options.onError?.(new Error("No chart is available to copy."));
   const chart = rvChartRef.value;
-  if (!chart) return;
-  chart.exportPng({
+  if (!chart) return options.onError?.(new Error("No chart is available to copy."));
+  return chart.exportPng({
+    ...options,
     filename: `rv-hourly-heatmap-${date}.png`,
     scale: 4,
     padding: 24,
   });
 }
 
-function saveRvBoxplot(date = new Date().toISOString().slice(0, 10)) {
-  if (!rvBoxplotRef.value || !rvWeekdayInsights.value) return;
-  rvBoxplotRef.value.exportPng({
+function saveRvBoxplot(options = {}) {
+  const date = new Date().toISOString().slice(0, 10);
+  if (!rvBoxplotRef.value || !rvWeekdayInsights.value) return options.onError?.(new Error("No chart is available to copy."));
+  return rvBoxplotRef.value.exportPng({
+    ...options,
     filename: `rv-weekday-boxplot-${date}.png`,
-    scale: 4,
-    padding: 24,
-  });
-}
-
-function saveStandardizedVrHeatmap(
-  date = new Date().toISOString().slice(0, 10),
-) {
-  if (
-    !standardizedVrHeatmapRef.value ||
-    !standardizedVrHeatmapCells.value.length
-  )
-    return;
-  standardizedVrHeatmapRef.value.exportPng({
-    filename: `${underlying.value.toLowerCase()}-variance-standardized-vr24-heatmap-${date}.png`,
-    scale: 4,
-    padding: 24,
-  });
-}
-
-function saveVarianceRatio(date = new Date().toISOString().slice(0, 10)) {
-  if (!varianceRatioRef.value || !varianceRatioAnalysis.value.sampleSize)
-    return;
-  varianceRatioRef.value.exportPng({
-    filename: `${underlying.value.toLowerCase()}-forward-variance-ratio-raw-${serialAnchorWeekdayLabel.value.toLowerCase()}-${String(serialAnchorHour.value).padStart(2, "0")}utc-${date}.png`,
     scale: 4,
     padding: 24,
   });
@@ -1685,6 +1600,12 @@ const highlightDrawdown = ref(false);
 // or combine new metrics with an attribution timeline from the previous run.
 const runDisplay = ref(null);
 const mainRunUpdating = computed(() => Boolean(state.progress || (showDailyPnl.value && attributionLoading.value)));
+const chartExportDisabled = computed(() => mode.value === "single"
+  ? mainRunUpdating.value || attributionLoading.value || !result.value
+  : mode.value === "sweep" ? sweepRunning.value || !sweepResults.value.length
+  : mode.value === "rv" ? ivRvLoading.value || !rvWeekdayInsights.value
+  : ivRvLoading.value || !ivRvRows.value.length);
+
 watch([result, pnlChartRows, () => state.progress, attributionLoading], () => {
   if (!result.value || state.progress || (showDailyPnl.value && attributionLoading.value)) return;
   const drawdown = equityDrawdown(cycleRows.value);
@@ -2264,14 +2185,10 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           v-if="mode === 'single'"
           class="saveButton topSaveButton"
           type="button"
-          :disabled="csvExporting || attributionLoading || !cycleRows.length"
-          :title="
-            csvExporting
-              ? 'Preparing CSV…'
-              : 'Export one attribution-ready row per closed cycle as CSV'
-          "
-          aria-label="Export CSV"
-          @click="handleExportCsv"
+          :disabled="chartExportDisabled"
+          title="Download chart as PNG"
+          aria-label="Download PNG"
+          @click="handleSavePng()"
         >
           <svg
             width="14"
@@ -2289,39 +2206,9 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             <path d="M5 20h14" />
           </svg>
         </button>
-        <button
-          class="saveButton topSaveButton"
-          type="button"
-          title="Save current chart as PNG"
-          aria-label="Save PNG"
-          :disabled="
-            mode === 'single'
-              ? mainRunUpdating || attributionLoading
-              : mode === 'sweep'
-                ? sweepRunning || !sweepResults.length
-                : mode === 'rv'
-                  ? ivRvLoading || !rvWeekdayInsights
-                  : ivRvLoading || !ivRvRows.length
-          "
-          @click="handleSavePng"
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path
-              d="M14.5 4l1.4 2H20a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2h4.1l1.4-2h5z"
-            />
-            <circle cx="12" cy="13" r="4" />
-          </svg>
-        </button>
+        <CopyChartButton class="saveButton topSaveButton"
+          :disabled="chartExportDisabled" :render-png="handleSavePng"
+          @error="state.error = $event.message" />
       </div>
     </div>
 
@@ -2651,31 +2538,10 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                   >
                     Data labels
                   </button>
-                  <button
-                    class="rvScreenshotButton"
-                    type="button"
+                  <CopyChartButton class="rvScreenshotButton"
                     :disabled="ivRvLoading || !rvWeekdayInsights"
-                    title="Save heatmap as PNG"
-                    @click="saveRvHeatmap()"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M14.5 4l1.4 2H20a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2h4.1l1.4-2h5z"
-                      />
-                      <circle cx="12" cy="13" r="4" />
-                    </svg>
-                    Screenshot
-                  </button>
+                    title="Copy hourly RV heatmap to clipboard" text="Screenshot"
+                    :render-png="saveRvHeatmap" @error="state.error = $event.message" />
                 </div>
               </div>
               <WeekdayHourHeatmap
@@ -2706,31 +2572,10 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                     multiple
                     all-selected-label="All"
                   />
-                  <button
-                    class="rvScreenshotButton"
-                    type="button"
+                  <CopyChartButton class="rvScreenshotButton"
                     :disabled="ivRvLoading || !rvWeekdayInsights"
-                    title="Save weekday RV boxplot as PNG"
-                    @click="saveRvBoxplot()"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M14.5 4l1.4 2H20a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2h4.1l1.4-2h5z"
-                      />
-                      <circle cx="12" cy="13" r="4" />
-                    </svg>
-                    Screenshot
-                  </button>
+                    title="Copy weekday RV boxplot to clipboard" text="Screenshot"
+                    :render-png="saveRvBoxplot" @error="state.error = $event.message" />
                 </div>
               </div>
               <WeekdayRvBoxplot
@@ -2738,97 +2583,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                 :groups="rvBoxplotGroups"
                 :loading="ivRvLoading"
               />
-            </section>
-            <section class="rvChartSection rvSecondaryAnalysisSection">
-              <div class="rvSecondaryHeatmapBlock">
-                <div class="rvSecondaryHeatmapToolbar">
-                  <button
-                    class="rvScreenshotButton"
-                    type="button"
-                    :disabled="
-                      ivRvLoading || !standardizedVrHeatmapCells.length
-                    "
-                    title="Save variance-standardized VR(24) heatmap as PNG"
-                    @click="saveStandardizedVrHeatmap()"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M14.5 4l1.4 2H20a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2h4.1l1.4-2h5z"
-                      />
-                      <circle cx="12" cy="13" r="4" />
-                    </svg>
-                    Screenshot
-                  </button>
-                </div>
-                <div class="rvSecondaryHeatmap">
-                  <VarianceStandardizedVrHeatmap
-                    ref="standardizedVrHeatmapRef"
-                    :cells="standardizedVrHeatmapCells"
-                    :loading="ivRvLoading"
-                    :show-data-labels="showHeatmapDataLabels"
-                    @select="selectStandardizedVrCell"
-                  />
-                </div>
-              </div>
-              <div class="rvTermStructureBlock">
-                <div class="rvTermStructureToolbar">
-                  <div class="rvSectionActions">
-                    <StyledSelectMenu
-                      v-model="serialAnchorWeekday"
-                      label="Entry weekday"
-                      :options="SERIAL_ANCHOR_WEEKDAY_OPTIONS"
-                    />
-                    <StyledSelectMenu
-                      v-model="serialAnchorHour"
-                      label="Entry hour UTC"
-                      :options="HOUR_OPTIONS"
-                    />
-                    <button
-                      class="rvScreenshotButton"
-                      type="button"
-                      :disabled="
-                        ivRvLoading || !varianceRatioAnalysis.sampleSize
-                      "
-                      title="Save variance-ratio analysis as PNG"
-                      @click="saveVarianceRatio()"
-                    >
-                      <svg
-                        width="13"
-                        height="13"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.8"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M14.5 4l1.4 2H20a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2h4.1l1.4-2h5z"
-                        />
-                        <circle cx="12" cy="13" r="4" />
-                      </svg>
-                      Screenshot
-                    </button>
-                  </div>
-                </div>
-                <VarianceRatioDashboard
-                  ref="varianceRatioRef"
-                  :analysis="varianceRatioAnalysis"
-                  :loading="ivRvLoading"
-                  :underlying="underlying"
-                />
-              </div>
             </section>
           </div>
         </div>
@@ -3995,22 +3749,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   right: 0;
 }
 
-.rvSecondaryAnalysisSection {
-  height: auto;
-  min-height: 750px;
-  position: relative;
-  margin-top: var(--study-section-gap);
-}
-
-.rvSecondaryAnalysisSection::before {
-  content: "";
-  position: absolute;
-  top: calc(-1 * var(--study-divider-offset));
-  left: 0;
-  right: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
 .rvSectionHeader {
   flex: 0 0 auto;
   min-height: 30px;
@@ -4019,52 +3757,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   justify-content: space-between;
   gap: 12px;
   padding: 0 12px;
-}
-
-.rvSecondaryHeatmapBlock {
-  position: relative;
-}
-
-.rvSecondaryHeatmap {
-  display: flex;
-  flex: 0 0 486px;
-  width: 100%;
-  min-width: 0;
-  height: 486px;
-}
-
-.rvSecondaryHeatmapToolbar {
-  position: absolute;
-  z-index: 8;
-  top: 0;
-  right: 0;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0;
-}
-
-.rvTermStructureBlock {
-  position: relative;
-  margin-top: var(--study-section-gap);
-}
-
-.rvTermStructureBlock::before {
-  content: "";
-  position: absolute;
-  top: calc(-1 * var(--study-divider-offset));
-  left: 0;
-  right: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.rvTermStructureToolbar {
-  min-height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0 0 8px;
 }
 
 .rvSectionActions {
