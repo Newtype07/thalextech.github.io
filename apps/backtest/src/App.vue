@@ -28,9 +28,6 @@ import { getUnderlying, UNDERLYING_OPTIONS } from "./lib/underlyings.js";
 import { buildDailyPnlRows } from "./lib/dailyPnl.js";
 import {
   buildIvRvChartRows,
-  buildHourlyIvHeatmap,
-  buildHourlyIvRows,
-  buildHourlyIvWeekdayGroups,
   buildHourlyParkinsonRows,
   buildHourlyRvHeatmap,
   buildHourlyRvWeekdayGroups,
@@ -369,23 +366,16 @@ const ivRvAlignForward = ref(false);
 const ivRvRangeStart = ref(0);
 const ivRvRangeEnd = ref(100);
 const rvChartRef = ref(null);
-const ivChartRef = ref(null);
-const ivBoxplotRef = ref(null);
 const rvBoxplotRef = ref(null);
 const standardizedVrHeatmapRef = ref(null);
 const showHeatmapDataLabels = ref(false);
-const showIvHeatmapDataLabels = ref(false);
 const rvHeatmapMetric = ref("average");
-const ivHeatmapMetric = ref("average");
 const varianceRatioRef = ref(null);
 const serialAnchorHour = ref(8);
 const serialAnchorWeekday = ref(5);
 const rvBoxplotMonths = ref([...ALL_MONTHS]);
-const ivBoxplotMonths = ref([...ALL_MONTHS]);
 const rvRangeStart = ref(0);
 const rvRangeEnd = ref(100);
-const ivRangeStart = ref(0);
-const ivRangeEnd = ref(100);
 const IV_RV_TENORS = [7, 14, 30];
 const IV_RV_RESOLUTIONS = [1, 4, 8, 24];
 const fullIvRvRows = computed(() =>
@@ -446,108 +436,6 @@ const ivRvSourceLatestLabel = computed(() => {
   return Number.isFinite(ts)
     ? `${new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
     : "—";
-});
-const aggregateVol = (values, metric) => {
-  const sorted = values
-    .filter(Number.isFinite)
-    .sort((first, second) => first - second);
-  if (!sorted.length) return Number.NaN;
-  if (metric !== "median") {
-    return sorted.reduce((sum, value) => sum + value, 0) / sorted.length;
-  }
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2
-    ? sorted[middle]
-    : (sorted[middle - 1] + sorted[middle]) / 2;
-};
-const ivHourlyRows = computed(() =>
-  buildHourlyIvRows(ivRvSourceRows.value, ivRvTenor.value),
-);
-const ivExtent = computed(() =>
-  ivHourlyRows.value.length
-    ? { min: ivHourlyRows.value[0].ts, max: ivHourlyRows.value.at(-1).ts }
-    : null,
-);
-const ivSelectedRange = computed(() => {
-  const extent = ivExtent.value;
-  if (!extent) return null;
-  const span = extent.max - extent.min;
-  return {
-    start: extent.min + (span * ivRangeStart.value) / 100,
-    end: extent.min + (span * ivRangeEnd.value) / 100,
-  };
-});
-const ivFilteredRows = computed(() => {
-  const range = ivSelectedRange.value;
-  return range
-    ? ivHourlyRows.value.filter(
-        (row) => row.ts >= range.start && row.ts <= range.end,
-      )
-    : ivHourlyRows.value;
-});
-const ivRangeStartModel = computed({
-  get: () => ivRangeStart.value,
-  set: (value) => {
-    ivRangeStart.value = Math.min(Number(value), ivRangeEnd.value - 0.1);
-  },
-});
-const ivRangeEndModel = computed({
-  get: () => ivRangeEnd.value,
-  set: (value) => {
-    ivRangeEnd.value = Math.max(Number(value), ivRangeStart.value + 0.1);
-  },
-});
-const ivRangeStyle = computed(() => ({
-  "--range-start": `${ivRangeStart.value}%`,
-  "--range-end": `${ivRangeEnd.value}%`,
-}));
-const ivRangeLabel = computed(() => {
-  const range = ivSelectedRange.value;
-  return range
-    ? `${formatIvRvRangeDate(range.start)} – ${formatIvRvRangeDate(range.end)}`
-    : "No range";
-});
-const ivHeatmapCells = computed(() =>
-  buildHourlyIvHeatmap(ivFilteredRows.value, {
-    metric: ivHeatmapMetric.value,
-  }),
-);
-const ivMeasureLabel = computed(
-  () => `${ivRvTenor.value}D constant-maturity IV`,
-);
-const ivHeatmapMethodology =
-  "Method: exact total-variance interpolation · open/open marks.";
-const ivBoxplotRows = computed(() => {
-  const selected = new Set((ivBoxplotMonths.value || []).map(Number));
-  if (selected.size === MONTH_OPTIONS.length) return ivFilteredRows.value;
-  return ivFilteredRows.value.filter(
-    (row) => row.date instanceof Date && selected.has(row.date.getUTCMonth()),
-  );
-});
-const ivBoxplotGroups = computed(() =>
-  buildHourlyIvWeekdayGroups(ivBoxplotRows.value),
-);
-const ivWeekdayInsights = computed(() =>
-  summarizeRvWeekdayGroups(ivBoxplotGroups.value),
-);
-const ivHeatmapInsights = computed(() => {
-  const rows = ivFilteredRows.value.filter((row) => Number.isFinite(row.iv));
-  const cells = ivHeatmapCells.value.filter((cell) =>
-    Number.isFinite(cell.average),
-  );
-  if (!rows.length || !cells.length) return null;
-  const ranked = cells
-    .slice()
-    .sort((first, second) => first.average - second.average);
-  return {
-    average: aggregateVol(
-      rows.map((row) => row.iv),
-      ivHeatmapMetric.value,
-    ),
-    lowest: ranked[0],
-    highest: ranked.at(-1),
-    count: rows.length,
-  };
 });
 const rvHourlyRows = computed(() =>
   buildHourlyParkinsonRows(ivRvSourceRows.value),
@@ -1216,7 +1104,7 @@ const switchMode = (nextMode) => {
   } else if (nextMode === "sweep" && previousMode !== "sweep") {
     void runSweep();
   } else if (
-    ["iv-rv", "rv", "iv"].includes(nextMode) &&
+    STUDY_MODES.includes(nextMode) &&
     !ivRvSourceRows.value.length
   ) {
     loadIvRv();
@@ -1239,7 +1127,7 @@ const selectSingleView = (nextChartMode) => {
   });
 };
 
-const STUDY_MODES = ["rv", "iv", "iv-rv"];
+const STUDY_MODES = ["rv", "iv-rv"];
 const selectStudy = (nextMode) => {
   switchMode(nextMode);
   requestAnimationFrame(() => {
@@ -1693,11 +1581,6 @@ function handleSavePng() {
     return;
   }
 
-  if (mode.value === "iv") {
-    saveIvHeatmap(date);
-    return;
-  }
-
   if (mode.value === "sweep") {
     if (!sweepChartRef.value) return;
     const filename = `sweep-${sweepDimension.value}-${date}.png`;
@@ -1742,24 +1625,6 @@ function saveRvHeatmap(date = new Date().toISOString().slice(0, 10)) {
   if (!chart) return;
   chart.exportPng({
     filename: `rv-hourly-heatmap-${date}.png`,
-    scale: 4,
-    padding: 24,
-  });
-}
-
-function saveIvHeatmap(date = new Date().toISOString().slice(0, 10)) {
-  if (!ivHeatmapInsights.value || !ivChartRef.value) return;
-  ivChartRef.value.exportPng({
-    filename: `iv-${ivRvTenor.value}d-hourly-heatmap-${date}.png`,
-    scale: 4,
-    padding: 24,
-  });
-}
-
-function saveIvBoxplot(date = new Date().toISOString().slice(0, 10)) {
-  if (!ivBoxplotRef.value || !ivWeekdayInsights.value) return;
-  ivBoxplotRef.value.exportPng({
-    filename: `iv-${ivRvTenor.value}d-weekday-boxplot-${date}.png`,
     scale: 4,
     padding: 24,
   });
@@ -1877,17 +1742,18 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           >
             <div class="inst-field">
               <label class="inst-label">Underlying</label>
-      <div class="underlyingPicker">
-        <select
-          :value="underlying"
-          aria-label="Underlying"
-          @change="switchUnderlying($event.target.value)"
-        >
-          <option v-for="option in UNDERLYING_OPTIONS" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-      </div>
+              <div class="inst-choices side-choices" role="group" aria-label="Underlying">
+                <button
+                  v-for="option in UNDERLYING_OPTIONS"
+                  :key="option.value"
+                  type="button"
+                  :class="['inst-choice', { active: underlying === option.value }]"
+                  :aria-pressed="underlying === option.value"
+                  @click="switchUnderlying(option.value)"
+                >
+                  {{ option.value === 'BTC' ? 'Bitcoin' : option.label }}
+                </button>
+              </div>
             </div>
             <div v-if="!holdsUnderlying" class="inst-field">
               <label class="inst-label">Side</label>
@@ -2381,14 +2247,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
               <button
                 type="button"
                 role="menuitem"
-                :class="{ active: mode === 'iv' }"
-                @click="selectStudy('iv')"
-              >
-                IV
-              </button>
-              <button
-                type="button"
-                role="menuitem"
                 :class="{ active: mode === 'iv-rv' }"
                 @click="selectStudy('iv-rv')"
               >
@@ -2440,9 +2298,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                 ? sweepRunning || !sweepResults.length
                 : mode === 'rv'
                   ? ivRvLoading || !rvWeekdayInsights
-                  : mode === 'iv'
-                    ? ivRvLoading || !ivHeatmapInsights
-                    : ivRvLoading || !ivRvRows.length
+                  : ivRvLoading || !ivRvRows.length
           "
           @click="handleSavePng"
         >
@@ -2739,183 +2595,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             :loading="ivRvLoading"
             :show-index="ivRvShowIndex"
           />
-        </div>
-
-        <div v-else-if="mode === 'iv'" class="sweepPanel rvCombinedPanel">
-          <div v-if="ivRvError" class="sweepEmpty">{{ ivRvError }}</div>
-          <div v-else class="rvCombinedCharts">
-            <section class="rvChartSection rvHeatmapSection">
-              <div class="rvSectionHeader">
-                <div
-                  class="sweepDimensionControl"
-                  role="group"
-                  aria-label="IV tenor"
-                >
-                  <button
-                    v-for="tenor in IV_RV_TENORS"
-                    :key="tenor"
-                    type="button"
-                    :class="{ active: ivRvTenor === tenor }"
-                    @click="ivRvTenor = tenor"
-                  >
-                    {{ tenor }}D
-                  </button>
-                </div>
-                <div class="ivRvRangeInline rvHeatmapRange">
-                  <span class="ivRvRangeLabel">{{ ivRangeLabel }}</span>
-                  <div class="ivRvRangeControl">
-                    <div class="dateRangeSlider" :style="ivRangeStyle">
-                      <span class="dateRangeTrack" aria-hidden="true"></span>
-                      <span
-                        class="dateRangeSelection"
-                        aria-hidden="true"
-                      ></span>
-                      <input
-                        v-model.number="ivRangeStartModel"
-                        class="dateRangeInput"
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="0.1"
-                        aria-label="IV data period start"
-                      />
-                      <input
-                        v-model.number="ivRangeEndModel"
-                        class="dateRangeInput"
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="0.1"
-                        aria-label="IV data period end"
-                      />
-                    </div>
-                  </div>
-                </div>
-                <div class="rvSectionActions">
-                  <div
-                    class="sweepDimensionControl heatmapMetricControl"
-                    role="group"
-                    aria-label="IV heatmap metric"
-                  >
-                    <button
-                      type="button"
-                      :class="{ active: ivHeatmapMetric === 'average' }"
-                      @click="ivHeatmapMetric = 'average'"
-                    >
-                      Avg
-                    </button>
-                    <button
-                      type="button"
-                      :class="{ active: ivHeatmapMetric === 'median' }"
-                      @click="ivHeatmapMetric = 'median'"
-                    >
-                      Median
-                    </button>
-                  </div>
-                  <button
-                    class="rvScreenshotButton rvDataLabelsButton"
-                    :class="{ active: showIvHeatmapDataLabels }"
-                    type="button"
-                    :aria-pressed="showIvHeatmapDataLabels"
-                    title="Show IV values in each heatmap cell"
-                    @click="showIvHeatmapDataLabels = !showIvHeatmapDataLabels"
-                  >
-                    Data labels
-                  </button>
-                  <button
-                    class="rvScreenshotButton"
-                    type="button"
-                    :disabled="ivRvLoading || !ivHeatmapInsights"
-                    title="Save IV heatmap as PNG"
-                    @click="saveIvHeatmap()"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M14.5 4l1.4 2H20a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2h4.1l1.4-2h5z"
-                      />
-                      <circle cx="12" cy="13" r="4" />
-                    </svg>
-                    Screenshot
-                  </button>
-                </div>
-              </div>
-              <WeekdayHourHeatmap
-                ref="ivChartRef"
-                :cells="ivHeatmapCells"
-                :loading="ivRvLoading"
-                :aggregate-label="
-                  ivHeatmapMetric === 'median' ? 'Median' : 'Mean'
-                "
-                :legend-label="`${ivHeatmapMetric === 'median' ? 'Median' : 'Avg'} ${ivRvTenor}D IV`"
-                loading-message="Loading hourly implied volatility…"
-                empty-message="No hourly implied-volatility observations."
-                :aria-label="`${ivMeasureLabel} by weekday and UTC hour`"
-                gradient-id="iv-hourly-red-gradient"
-                :show-data-labels="showIvHeatmapDataLabels"
-                :chart-title="`${underlying} ${ivMeasureLabel.toUpperCase()} · WEEKDAY × UTC HOUR`"
-                :methodology="ivHeatmapMethodology"
-              />
-            </section>
-            <section class="rvChartSection rvBoxplotSection">
-              <div class="rvBoxplotToolbar">
-                <div class="rvSectionActions">
-                  <StyledSelectMenu
-                    v-model="ivBoxplotMonths"
-                    label="Months"
-                    :options="MONTH_OPTIONS"
-                    multiple
-                    all-selected-label="All"
-                  />
-                  <button
-                    class="rvScreenshotButton"
-                    type="button"
-                    :disabled="ivRvLoading || !ivWeekdayInsights"
-                    title="Save weekday IV boxplot as PNG"
-                    @click="saveIvBoxplot()"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M14.5 4l1.4 2H20a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2h4.1l1.4-2h5z"
-                      />
-                      <circle cx="12" cy="13" r="4" />
-                    </svg>
-                    Screenshot
-                  </button>
-                </div>
-              </div>
-              <WeekdayRvBoxplot
-                ref="ivBoxplotRef"
-                :groups="ivBoxplotGroups"
-                :loading="ivRvLoading"
-                :chart-title="`${underlying} ${ivMeasureLabel.toUpperCase()} · DISTRIBUTION BY WEEKDAY`"
-                methodology="Box = middle 50% · line = median · whiskers = 1.5× IQR · fill = mean IV"
-                :y-axis-label="ivMeasureLabel"
-                loading-message="Loading weekday implied volatility…"
-                empty-message="No weekday implied-volatility observations."
-                :aria-label="`${ivMeasureLabel} distribution by weekday`"
-              />
-            </section>
-          </div>
         </div>
 
         <div v-else-if="mode === 'rv'" class="sweepPanel rvCombinedPanel">
@@ -3228,29 +2907,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   border-bottom: 1px solid var(--color-border-subtle);
   gap: 15px;
   flex-shrink: 0;
-}
-
-.underlyingPicker {
-  flex: none;
-}
-
-.underlyingPicker select {
-  appearance: none;
-  width: 57px;
-  height: 38px;
-  padding: 0;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: #111214;
-  color: var(--color-text);
-  font: 600 16px "Helvetica Neue", Helvetica, sans-serif;
-  text-align: center;
-  cursor: pointer;
-}
-
-.underlyingPicker select:focus-visible {
-  outline: 1px solid var(--color-text-muted);
-  outline-offset: 3px;
 }
 
 .divider {
@@ -5099,7 +4755,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 .topActions { gap: 14px; }
 .dropdown { top: calc(100% + 8px); }
 .instrument-dropdown { border: 1px solid #282b30; border-radius: 8px; background: #101216; }
-.instrument-dropdown .underlyingPicker select { height: 30px; width: 70px; font-size: 13px; }
 .liveRun .main { flex-direction: column; padding: 0 62px 42px; gap: 16px; }
 .liveRun .metricsColumn { display: none; }
 .liveRun .chartColumn { position: relative; gap: 0; }

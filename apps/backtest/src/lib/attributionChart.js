@@ -62,3 +62,26 @@ export function orderAttributionCycles(cycles, order) {
     return a.entryTs - b.entryTs || a.exitTs - b.exitTs;
   });
 }
+
+// Accumulate complete weeks after sorting; unavailable ordering metrics stay at
+// the right and still contribute to the final portfolio totals.
+export function buildOrderedCumulativeAttribution(cycles, order) {
+  const key = order === "time" ? "exitTs" : ATTRIBUTION_ORDERS.find(option => option.value === order)?.key;
+  const ordered = orderAttributionCycles(cycles, order);
+  if (!key || !ordered.length) return [];
+  const fields = [
+    ["gammaThetaPnlUsd", "cumulativeGammaThetaPnlUsd"],
+    ["netDeltaPnlUsd", "cumulativeNetDeltaPnlUsd"],
+    ["vegaPnlUsd", "cumulativeVegaPnlUsd"],
+    ["totalPnlUsd", "cumulativeTotalPnlUsd"],
+  ];
+  const sums = Object.fromEntries(fields.map(([, cumulative]) => [cumulative, 0]));
+  const points = [{ rank: 0, ts: ordered[0].entryTs, axisValue: ordered[0][key], ...sums }];
+  ordered.forEach((row, index) => {
+    for (const [field, cumulative] of fields) {
+      if (Number.isFinite(row[field])) sums[cumulative] += row[field];
+    }
+    points.push({ rank: index + 1, ts: row.exitTs, axisValue: row[key], ...sums });
+  });
+  return points;
+}

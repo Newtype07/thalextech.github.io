@@ -70,3 +70,55 @@ test('every axis view sorts whole cycles consistently and leaves missing metrics
   }
   assert.equal(rows[0].entryTs, 3);
 });
+
+test('sorted attribution starts at zero and accumulates weekly contributions in the selected order', async () => {
+  const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
+  const cycles = [
+    { entryTs: 1, exitTs: 2, totalPnlUsd: 7, gammaThetaPnlUsd: 10, netDeltaPnlUsd: -1, vegaPnlUsd: -2, underlyingMove: .1, ivRvSpread: .2 },
+    { entryTs: 3, exitTs: 4, totalPnlUsd: -4, gammaThetaPnlUsd: -2, netDeltaPnlUsd: 1, vegaPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
+  ];
+  const snapshot = structuredClone(cycles);
+  for (const order of ['total', 'underlying', 'iv_rv']) {
+    const points = buildOrderedCumulativeAttribution(cycles, order);
+    assert.equal(points.length, 3);
+    assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, -4, 3]);
+    assert.deepEqual(points.map(point => point.cumulativeGammaThetaPnlUsd), [0, -2, 8]);
+    assert.deepEqual(points.map(point => point.cumulativeNetDeltaPnlUsd), [0, 1, 0]);
+    assert.deepEqual(points.map(point => point.cumulativeVegaPnlUsd), [0, -3, -5]);
+    assert.deepEqual(points.map(point => point.rank), [0, 1, 2]);
+    for (const point of points) assert.equal(point.cumulativeTotalPnlUsd,
+      point.cumulativeGammaThetaPnlUsd + point.cumulativeNetDeltaPnlUsd + point.cumulativeVegaPnlUsd);
+  }
+  assert.deepEqual(cycles, snapshot);
+});
+
+test('cumulative ordering preserves ties and unavailable weeks in the final totals', async () => {
+  const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
+  const points = buildOrderedCumulativeAttribution([
+    { entryTs: 5, exitTs: 6, ivRvSpread: NaN, totalPnlUsd: 9, gammaThetaPnlUsd: 9 },
+    { entryTs: 3, exitTs: 4, ivRvSpread: .1, totalPnlUsd: 2, gammaThetaPnlUsd: NaN },
+    { entryTs: 1, exitTs: 2, ivRvSpread: .1, totalPnlUsd: 1, gammaThetaPnlUsd: 1 },
+  ], 'iv_rv');
+  assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, 1, 3, 12]);
+  assert.deepEqual(points.map(point => point.cumulativeGammaThetaPnlUsd), [0, 1, 1, 10]);
+  assert.ok(Number.isNaN(points.at(-1).axisValue));
+  assert.deepEqual(buildOrderedCumulativeAttribution([], 'iv_rv'), []);
+});
+
+
+test('Time accumulates once per completed week at its exit timestamp with the same endpoint as ranked views', async () => {
+  const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
+  const cycles = [
+    { entryTs: 30, exitTs: 40, totalPnlUsd: -4, gammaThetaPnlUsd: -2, netDeltaPnlUsd: 1, vegaPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
+    { entryTs: 10, exitTs: 20, totalPnlUsd: 7, gammaThetaPnlUsd: 10, netDeltaPnlUsd: -1, vegaPnlUsd: -2, underlyingMove: .1, ivRvSpread: .2 },
+  ];
+  const points = buildOrderedCumulativeAttribution(cycles, 'time');
+  assert.deepEqual(points.map(point => point.ts), [10, 20, 40]);
+  assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, 7, 3]);
+  const fields = ['cumulativeTotalPnlUsd', 'cumulativeGammaThetaPnlUsd', 'cumulativeNetDeltaPnlUsd', 'cumulativeVegaPnlUsd'];
+  for (const order of ['total', 'underlying', 'iv_rv']) {
+    const last = buildOrderedCumulativeAttribution(cycles, order).at(-1);
+    for (const field of fields) assert.equal(last[field], points.at(-1)[field]);
+  }
+  assert.deepEqual(buildOrderedCumulativeAttribution([], 'time'), []);
+});

@@ -2,9 +2,8 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
-import { ATTRIBUTION_ORDERS, buildAttributionChart, orderAttributionCycles, visibleAttributionPanels } from "../lib/attributionChart.js";
+import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
-import { pnlBarSlots } from "../lib/pnlBarSlots.js";
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
@@ -18,136 +17,174 @@ const clipPrefix = useId();
 const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
 const muted = "#989da7";
 const compactMoney = value => formatPnlUsd(value, { compact: true, signed: true });
-const money = formatPnlUsd;
-const date = d3.utcFormat("%d %b %Y");
 let resizeObserver;
+
+const GREEK_SERIES = [
+  { key: "gammaThetaPnlUsd", cumulativeKey: "cumulativeGammaThetaPnlUsd", label: "Gamma–theta", positive: "#69afff", negative: "#ed786d" },
+  { key: "netDeltaPnlUsd", cumulativeKey: "cumulativeNetDeltaPnlUsd", label: "Hedge drift", positive: "#a9d4f2", negative: "#eea28d" },
+  { key: "vegaPnlUsd", cumulativeKey: "cumulativeVegaPnlUsd", label: "Vega", positive: "#c2e1ee", negative: "#f2c3ae" },
+  { key: "totalPnlUsd", cumulativeKey: "cumulativeTotalPnlUsd", label: "Total", total: true },
+];
+
+// Overlapping contributions on a shared dollar scale, with explicit value fields.
+function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, small) {
+  const series = seriesFields.filter(series => series.total || timeline.some(row => Number.isFinite(row[series.key]) && Math.abs(row[series.key]) > 1e-7));
+  const values = series.flatMap(series => timeline.map(row => row[series.key]).filter(Number.isFinite));
+  const [low, high] = d3.extent([0, ...values]);
+  const padding = (high - low || 1) * .04;
+  const y = d3.scaleLinear().domain([low - padding, high + padding]).range([height - 46, 14]);
+  const [left, right] = x.range();
+  const label = (text, px, py, color, size = 12) => svg.append("text")
+    .attr("x", px).attr("y", py).attr("fill", color).attr("font-size", size).text(text);
+  svg.append("line").attr("x1", left).attr("x2", right).attr("y1", y(0)).attr("y2", y(0))
+    .attr("stroke", "#777f8a").attr("stroke-opacity", .65).attr("stroke-dasharray", "2 4");
+  label("$0", left - 12, y(0) + 4, "#777f8a", 11).attr("text-anchor", "end");
+  const defs = svg.append("defs");
+  for (const [sign, top, bottom] of [["positive", y(high + padding), y(0)], ["negative", y(0), y(low - padding)]]) {
+    defs.append("clipPath").attr("id", `${clipPrefix}-cumulative-${sign}`).append("rect")
+      .attr("x", left).attr("y", top).attr("width", right - left).attr("height", bottom - top);
+  }
+  // A shared dollar distance controls opacity on both sides of zero.
+  // Stops sample the convex ramp; shape size never changes its normalization.
+  const maxDistance = Math.max(Math.abs(low - padding), Math.abs(high + padding));
+  const areaSize = entry => d3.sum(timeline.slice(1), (row, index) => {
+    const previous = timeline[index];
+    if (!Number.isFinite(row[entry.key]) || !Number.isFinite(previous[entry.key])) return 0;
+    return (Math.abs(row[entry.key]) + Math.abs(previous[entry.key])) / 2
+      * Math.abs(pointX(row) - pointX(previous));
+  });
+  const fills = svg.append("g");
+  const areaSeries = series.filter(entry => !entry.total)
+    .map(entry => ({ ...entry, areaSize: areaSize(entry) }))
+    .sort((a, b) => b.areaSize - a.areaSize);
+  for (const { key, positive, negative } of areaSeries) {
+    for (const [sign, color, edge] of [[1, positive, high + padding], [-1, negative, low - padding]]) {
+      const gradientId = `${clipPrefix}-${key}-${sign}-fill`;
+      const gradient = defs.append("linearGradient").attr("id", gradientId)
+        .attr("gradientUnits", "userSpaceOnUse")
+        .attr("x1", 0).attr("x2", 0).attr("y1", y(0)).attr("y2", y(edge));
+      for (let step = 0; step <= 32; step++) {
+        const fraction = step / 32;
+        gradient.append("stop").attr("offset", fraction)
+          .attr("stop-color", color)
+          .attr("stop-opacity", .25 * Math.pow(Math.abs(edge) * fraction / maxDistance, 1.5));
+      }
+      const area = d3.area().curve(d3.curveMonotoneX).defined(row => Number.isFinite(row[key]))
+        .x(pointX).y0(y(0)).y1(row => y(row[key]));
+      fills.append("path").datum(timeline).attr("d", area).attr("fill", `url(#${gradientId})`)
+        .attr("clip-path", `url(#${clipPrefix}-cumulative-${sign > 0 ? "positive" : "negative"})`);
+    }
+  }
+  // All strokes sit above the fills, with the total last for clear hierarchy.
+  const endpoints = [];
+  for (const seriesEntry of series) {
+    const { key, total, positive, negative } = seriesEntry;
+    const valid = timeline.filter(row => Number.isFinite(row[key]));
+    if (!valid.length) continue;
+    const line = d3.line().curve(d3.curveMonotoneX).defined(row => Number.isFinite(row[key])).x(pointX).y(row => y(row[key]));
+    // Split by the shared zero axis so color always represents the sign of P&L.
+    const path = line(timeline);
+    if (total) {
+      svg.append("path").attr("d", path).attr("fill", "none").attr("stroke", "#f0f1f3").attr("stroke-width", 1.15);
+    } else {
+      for (const [sign, color] of [["positive", positive], ["negative", negative]]) {
+        svg.append("path").attr("d", path).attr("fill", "none").attr("stroke", color).attr("stroke-width", .85)
+          .attr("clip-path", `url(#${clipPrefix}-cumulative-${sign})`);
+      }
+    }
+    const last = valid.at(-1);
+    endpoints.push({ ...seriesEntry, value: last[key], y: y(last[key]) });
+  }
+  endpoints.sort((a, b) => a.y - b.y);
+  const spacing = 32;
+  endpoints.forEach((point, index) => { point.labelY = Math.max(point.y, index ? endpoints[index - 1].labelY + spacing : 20); });
+  const overflow = Math.max(0, (endpoints.at(-1)?.labelY ?? 0) - (height - 56));
+  endpoints.forEach(point => {
+    const py = point.labelY - overflow;
+    label(point.label, right + 10, py - 3, point.total ? "#f0f1f3" : point.value >= 0 ? point.positive : point.negative, small ? 10 : 12);
+    label(compactMoney(point.value), right + 10, py + 12, "#777f8a", small ? 10 : 11);
+  });
+  return { y, series };
+}
 
 function draw() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
-  const { timeline, cycles: chronological } = buildAttributionChart(props.rows, props.cycleRows, props.notionalUsd);
-  const cycles = orderAttributionCycles(chronological, order.value);
+  const { cycles: chronological } = buildAttributionChart([], props.cycleRows, props.notionalUsd);
   const ordering = ATTRIBUTION_ORDERS.find(option => option.value === order.value) || ATTRIBUTION_ORDERS[0];
   const isTime = ordering.value === "time";
   const bounds = host.getBoundingClientRect();
   const width = Math.max(320, bounds.width);
   const height = Math.max(500, bounds.height);
   const small = width < 700;
-  const labelX = small ? 0 : 28;
-  const left = small ? 100 : Math.min(234, width * .18);
-  const right = width - (small ? 65 : 94);
+  const left = small ? 38 : Math.min(234, width * .18);
+  const right = width - (small ? 98 : 128);
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${width} ${height}`)
     .attr("width", "100%").attr("height", "100%").attr("font-family", FONT)
     .attr("role", "img")
-    .attr("aria-label", `Attribution ordered by ${ordering.value === "underlying" ? props.underlying + " weekly move" : ordering.label}. ${isTime ? props.underlying + " price index in USD" : "Ordering metric sorted low to high"}, with per-cycle gamma–theta, hedge drift, and vega PnL in USD. All bar panels share a dollar scale. Bar color shows total cycle PnL: blue for positive, red for negative.`);
-  if (!timeline.length) {
+    .attr("aria-label", `Cumulative weekly P&L attribution ordered by ${ordering.label}, in USD. Gamma–theta, hedge drift and vega overlap on one shared dollar axis. Each Greek has its own blue shade for gains and red shade for losses. The white line is total strategy P&L.`);
+  if (!chronological.length) {
     svg.append("text").attr("x", width / 2).attr("y", height / 2).attr("text-anchor", "middle")
       .attr("fill", muted).attr("font-size", 12).text("No attribution data");
     return;
   }
-  const startTs = Math.min(timeline[0].ts, chronological[0]?.entryTs ?? Infinity);
-  const endTs = Math.max(timeline.at(-1).ts, chronological.at(-1)?.exitTs ?? -Infinity);
-  const x = d3.scaleUtc().domain([new Date(startTs * 1000), new Date((endTs > startTs ? endTs : startTs + 86400) * 1000)]).range([left, right]);
-  const initialPrice = timeline[0].indexPrice;
-  const indexedValues = timeline.map(row => row.indexPrice);
-  const [low, high] = d3.extent(indexedValues);
-  const padding = (high - low || 1) * .08;
-  const y = d3.scaleLinear().domain([low - padding, high + padding]).range([height * .35, 16]);
   const label = (text, px, py, color = muted, size = 12) => svg.append("text")
     .attr("x", px).attr("y", py).attr("fill", color).attr("font-size", size).text(text);
-  const xRank = index => left + (right - left) * (index + .5) / Math.max(1, cycles.length);
+  const points = buildOrderedCumulativeAttribution(chronological, ordering.value);
   if (isTime) {
-    label(`${props.underlying} index`, labelX, 28);
-    label("Time · USD", labelX, 45, "#777f8a", 11);
-    const baselineY = y(initialPrice);
-    svg.append("line").attr("x1", left).attr("x2", right).attr("y1", baselineY).attr("y2", baselineY)
-      .attr("stroke", "#414650").attr("stroke-dasharray", "2 3");
-    const area = d3.area().x(row => x(new Date(row.ts * 1000)))
-      .y0(baselineY).y1(row => y(row.indexPrice));
-    svg.append("path").datum(timeline).attr("d", area).attr("fill", "#9daac0").attr("fill-opacity", .09);
-    const line = d3.line().x(row => x(new Date(row.ts * 1000))).y(row => y(row.indexPrice));
-    svg.append("path").datum(timeline).attr("d", line).attr("fill", "none")
-      .attr("stroke", "#959daa").attr("stroke-width", .9);
-    label(formatPnlUsd(initialPrice, { compact: true }), left - 12, baselineY + 4, muted, 11).attr("text-anchor", "end");
-    const last = timeline.at(-1);
-    label(formatPnlUsd(last.indexPrice, { compact: true }), right + 10, y(last.indexPrice) + 4, muted, 11);
-  } else {
-    const key = ordering.key;
-    const finite = cycles.map((row, index) => ({ value: row[key], index })).filter(point => Number.isFinite(point.value));
-    const missing = cycles.length - finite.length;
-    const metricName = order.value === "underlying" ? `${props.underlying} weekly move` : ordering.label;
-    label(metricName, labelX, 28);
-    label("Sorted, low → high", labelX, 45, "#777f8a", 11);
-    if (missing) label(`${missing} unavailable (at right)`, labelX, 62, "#777f8a", 10);
-    const formatMetric = value => order.value === "total" ? compactMoney(value)
-      : order.value === "iv_rv" ? `${d3.format("+.1f")(value * 100)} pp` : d3.format("+.0%")(value);
-    if (finite.length) {
-      const [lo, hi] = d3.extent([0, ...finite.map(point => point.value)]);
-      const pad = (hi - lo || 1) * .08;
-      const metricY = d3.scaleLinear().domain([lo - pad, hi + pad]).range([height * .35, 16]);
-      const zeroY = metricY(0);
-      svg.append("line").attr("x1", left).attr("x2", right).attr("y1", zeroY).attr("y2", zeroY)
-        .attr("stroke", "#414650").attr("stroke-dasharray", "2 3");
-      const area = d3.area().x(point => xRank(point.index)).y0(zeroY).y1(point => metricY(point.value));
-      svg.append("path").datum(finite).attr("d", area).attr("fill", "#9daac0").attr("fill-opacity", .09);
-      const line = d3.line().x(point => xRank(point.index)).y(point => metricY(point.value));
-      svg.append("path").datum(finite).attr("d", line).attr("fill", "none").attr("stroke", "#959daa").attr("stroke-width", .9);
-      const first = finite[0], last = finite.at(-1);
-      label(formatMetric(first.value), left - 12, metricY(first.value) + 4, muted, 11).attr("text-anchor", "end");
-      label(formatMetric(last.value), xRank(last.index) + 12, metricY(last.value) + 4, muted, 11);
-      const crossingIndex = finite.findIndex(point => point.value >= 0);
-      if (crossingIndex > 0 && finite[0].value < 0) {
-        const before = finite[crossingIndex - 1], after = finite[crossingIndex];
-        const zeroX = xRank(before.index) + (xRank(after.index) - xRank(before.index)) * -before.value / (after.value - before.value);
-        svg.append("line").attr("x1", zeroX).attr("x2", zeroX).attr("y1", 0).attr("y2", height - 32)
-          .attr("stroke", "#5b6370").attr("stroke-opacity", .5).attr("stroke-dasharray", "2 4");
-        label(order.value === "total" ? "$0" : order.value === "iv_rv" ? "0 pp" : "0%", zeroX + 6, zeroY - 6, "#858d99", 10);
-      }
-    } else label("No values available", left, height * .18, muted, 12);
-  }
-
-  // One shared USD scale across panels; one shared color per cycle across Greeks.
-  const panels = visibleAttributionPanels(cycles);
-  const magnitude = d3.max(cycles, row => d3.max(panels, panel => Math.abs(row[panel.key]))) || 1;
-  const minPnl = Math.min(0, d3.min(cycles, row => row.totalPnlUsd) || 0);
-  const maxPnl = Math.max(0, d3.max(cycles, row => row.totalPnlUsd) || 0);
-  const color = d3.scaleDiverging(d3.interpolateRdBu).domain([Math.min(-Number.EPSILON, minPnl), 0, Math.max(Number.EPSILON, maxPnl)]);
-  const slots = isTime ? pnlBarSlots(cycles, x, left, right)
-    : cycles.map((_, index) => ({ left: left + (right - left) * index / cycles.length, right: left + (right - left) * (index + 1) / cycles.length }));
-  const panelHeight = height * .51 / Math.max(1, panels.length);
-  const radius = panelHeight * .42;
-  const defs = svg.append("defs");
-  panels.forEach((panel, panelIndex) => {
-    const center = height * .43 + panelHeight * (panelIndex + .5);
-    const total = d3.sum(cycles, row => Number.isFinite(row[panel.key]) ? row[panel.key] : 0);
-    label(panel.label, labelX, center - 2, muted, small ? 10 : 12);
-    label(compactMoney(total), labelX, center + 15, "#707782", small ? 10 : 12);
-    svg.append("line").attr("x1", left).attr("x2", right).attr("y1", center).attr("y2", center).attr("stroke", "#ffffff").attr("stroke-opacity", .07);
-    cycles.forEach((row, index) => {
-      const value = row[panel.key];
-      if (!Number.isFinite(value)) return;
-      const slot = slots[index];
-      const barHeight = Math.max(.5, Math.abs(value) / magnitude * radius);
-      const top = value >= 0 ? center - barHeight : center;
-      const clipId = `${clipPrefix}-${panelIndex}-${index}`;
-      defs.append("clipPath").attr("id", clipId).append("rect")
-        .attr("x", slot.left).attr("y", top).attr("width", slot.right - slot.left).attr("height", barHeight);
-      svg.append("rect").attr("x", slot.left).attr("y", top).attr("width", slot.right - slot.left).attr("height", barHeight)
-        .attr("fill", color(row.totalPnlUsd)).attr("stroke", "#000").attr("stroke-width", .5)
-        .attr("clip-path", `url(#${clipId})`).attr("tabindex", 0).attr("role", "img")
-        .attr("aria-label", `${date(row.exitTime)} · ${panel.label} ${money(value)} · Total cycle PnL ${money(row.totalPnlUsd)}`)
-        .append("title").text(`${date(row.exitTime)} · ${panel.label} ${money(value)}\nTotal cycle PnL ${money(row.totalPnlUsd)}`);
-    });
-  });
-  if (isTime) {
-    const years = d3.utcYear.range(new Date(startTs * 1000), new Date((endTs + 1) * 1000));
+    const startTs = points[0].ts;
+    const endTs = points.at(-1).ts;
+    const x = d3.scaleUtc().domain([new Date(startTs * 1000), new Date((endTs > startTs ? endTs : startTs + 86400) * 1000)]).range([left, right]);
+    drawAttributionSeries(svg, points, GREEK_SERIES.map(series => ({ ...series, key: series.cumulativeKey })), x, row => x(new Date(row.ts * 1000)), height, small);
+    const years = d3.utcYear.range(x.domain()[0], new Date((endTs + 1) * 1000));
     const useYears = endTs - startTs > 365 * 86400 && years.length;
-    (useYears ? years : x.ticks(small ? 3 : 6)).forEach(time => label(d3.utcFormat(useYears ? "%Y" : "%b %y")(time), x(time), height - 6, muted, 12).attr("text-anchor", "middle"));
-  } else {
-    label(ordering.extremes[0], left, height - 6, "#777f8a", 11);
-    label(ordering.extremes[1], right, height - 6, "#777f8a", 11).attr("text-anchor", "end");
+    (useYears ? years : x.ticks(small ? 3 : 6)).forEach(time =>
+      label(d3.utcFormat(useYears ? "%Y" : "%b %y")(time), x(time), height - 8)
+        .attr("text-anchor", "middle"));
+    return;
   }
+  const x = d3.scaleLinear().domain([0, points.length - 1]).range([left, right]);
+  drawAttributionSeries(svg, points, GREEK_SERIES.map(series => ({ ...series, key: series.cumulativeKey })), x, row => x(row.rank), height, small);
+  const finite = points.filter(point => Number.isFinite(point.axisValue));
+  const missing = points.slice(1).filter(point => !Number.isFinite(point.axisValue)).length;
+  const formatMetric = value => ordering.value === "total" ? compactMoney(value)
+    : ordering.value === "iv_rv" ? `${d3.format("+.0f")(value * 100).replace("+0", "0")} vol pts`
+    : d3.format("+.0%")(value).replace("+0%", "0%");
+  const crossing = finite.findIndex(point => point.axisValue >= 0);
+  let zeroRank;
+  if (crossing >= 0 && finite[0].axisValue <= 0) {
+    const after = finite[crossing], before = finite[Math.max(0, crossing - 1)];
+    zeroRank = after.axisValue === before.axisValue ? after.rank
+      : before.rank + (after.rank - before.rank) * -before.axisValue / (after.axisValue - before.axisValue);
+    svg.append("line").attr("x1", x(zeroRank)).attr("x2", x(zeroRank)).attr("y1", 14).attr("y2", height - 46)
+      .attr("stroke", "#777f8a").attr("stroke-opacity", .45).attr("stroke-dasharray", "2 4");
+    label(ordering.value === "underlying" ? `${props.underlying} move` : ordering.label, x(zeroRank) + 6, 25, "#777f8a", 11);
+  }
+  // Equal spacing represents sorted weeks; ticks name the observed metric at each rank.
+  const ticks = [];
+  if (finite.length) {
+    const last = finite.at(-1).rank;
+    for (let i = 0; i <= (small ? 2 : 4); i++) {
+      const rank = Math.round(last * i / (small ? 2 : 4));
+      const point = points[rank];
+      if (Number.isFinite(point?.axisValue)) ticks.push({ rank, value: point.axisValue });
+    }
+    if (zeroRank !== undefined) {
+      for (let i = ticks.length - 1; i >= 0; i--) {
+        if (Math.abs(x(ticks[i].rank) - x(zeroRank)) < 65) ticks.splice(i, 1);
+      }
+      ticks.push({ rank: zeroRank, value: 0 });
+    }
+  }
+  const seen = new Set();
+  ticks.forEach(tick => {
+    if (seen.has(tick.rank)) return;
+    seen.add(tick.rank);
+    label(formatMetric(tick.value), x(tick.rank), height - 25, muted, 11).attr("text-anchor", "middle");
+  });
+  label(missing ? `Sorted weeks · ${missing} unavailable at right (included in totals)` : "Sorted weeks · cumulative P&L", (left + right) / 2, height - 1, "#707782", 11)
+    .attr("text-anchor", "middle");
 }
 onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(chartRef.value); });
 onBeforeUnmount(() => resizeObserver?.disconnect());
@@ -181,5 +218,4 @@ defineExpose({ exportPng });
 @media(max-width: 600px) { .orderToolbar { flex-wrap: wrap; gap: 4px; } .orderToolbar button { font-size: 11px; padding-inline: 6px; } }
 @media(prefers-reduced-motion: reduce) { .orderToolbar button { transition: none; } }
 .greekChart :deep(svg) { display: block; width: 100%; height: 100%; }
-.greekChart :deep(rect:focus-visible) { outline: 1px solid #989da7; outline-offset: 1px; }
 </style>
