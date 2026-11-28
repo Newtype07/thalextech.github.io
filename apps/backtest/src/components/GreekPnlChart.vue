@@ -65,10 +65,10 @@ function draw() {
       .attr("stroke", "#414650").attr("stroke-dasharray", "2 3");
     const area = d3.area().x(row => x(new Date(row.ts * 1000)))
       .y0(baselineY).y1(row => y(row.indexPrice));
-    svg.append("path").datum(timeline).attr("d", area).attr("fill", "#9daac0").attr("fill-opacity", .13);
+    svg.append("path").datum(timeline).attr("d", area).attr("fill", "#9daac0").attr("fill-opacity", .09);
     const line = d3.line().x(row => x(new Date(row.ts * 1000))).y(row => y(row.indexPrice));
     svg.append("path").datum(timeline).attr("d", line).attr("fill", "none")
-      .attr("stroke", "#d8dce4").attr("stroke-width", 1.1);
+      .attr("stroke", "#959daa").attr("stroke-width", .9);
     label(formatPnlUsd(initialPrice, { compact: true }), left - 12, baselineY + 4, muted, 11).attr("text-anchor", "end");
     const last = timeline.at(-1);
     label(formatPnlUsd(last.indexPrice, { compact: true }), right + 10, y(last.indexPrice) + 4, muted, 11);
@@ -90,9 +90,9 @@ function draw() {
       svg.append("line").attr("x1", left).attr("x2", right).attr("y1", zeroY).attr("y2", zeroY)
         .attr("stroke", "#414650").attr("stroke-dasharray", "2 3");
       const area = d3.area().x(point => xRank(point.index)).y0(zeroY).y1(point => metricY(point.value));
-      svg.append("path").datum(finite).attr("d", area).attr("fill", "#9daac0").attr("fill-opacity", .13);
+      svg.append("path").datum(finite).attr("d", area).attr("fill", "#9daac0").attr("fill-opacity", .09);
       const line = d3.line().x(point => xRank(point.index)).y(point => metricY(point.value));
-      svg.append("path").datum(finite).attr("d", line).attr("fill", "none").attr("stroke", "#d8dce4").attr("stroke-width", 1.1);
+      svg.append("path").datum(finite).attr("d", line).attr("fill", "none").attr("stroke", "#959daa").attr("stroke-width", .9);
       const first = finite[0], last = finite.at(-1);
       label(formatMetric(first.value), left - 12, metricY(first.value) + 4, muted, 11).attr("text-anchor", "end");
       label(formatMetric(last.value), xRank(last.index) + 12, metricY(last.value) + 4, muted, 11);

@@ -715,7 +715,8 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
   const indexRows = (preparedData.indexRows || [])
     .filter((row) => row.ts >= plan.entryTs && row.ts <= plan.exitTs)
     .sort((a, b) => a.ts - b.ts);
-  const quoteByTsInstrumentId = buildQuoteLookup(preparedData.quotes || []);
+  const quoteByTsInstrumentId = preparedData.indexes?.quoteByTsInstrumentId
+    || buildQuoteLookup(preparedData.quotes || []);
   const replayHedge = createHedgeReplay({ plan, config });
 
   let previousIndexPrice = null;
@@ -1378,7 +1379,7 @@ export const runWeeklyStraddleBacktest = ({
     quoteByTsInstrumentId: indexes.quoteByTsInstrumentId,
   });
   const greekAttributionByCycle = c.includeGreekAttribution
-    ? buildGreekAttributionByCycle({ entryPlan, preparedData: p, config: c })
+    ? buildGreekAttributionByCycle({ entryPlan, preparedData: { ...p, indexes }, config: c })
     : new Map();
   const cycleSummary = buildCycleSummary({
     entryPlan,
