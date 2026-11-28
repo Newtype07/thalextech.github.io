@@ -531,7 +531,7 @@ const SWEEP_DIMENSIONS = [
   { value: "maturity", label: "Maturity" },
   { value: "roll_frequency", label: "Roll frequency" },
   { value: "hedge_frequency", label: "Hedge frequency" },
-  { value: "hedge_tolerance", label: "Hedge tolerance" },
+  { value: "hedge_tolerance", label: "Delta tolerance" },
   { value: "delta_band", label: "Strike delta" },
 ];
 
@@ -539,6 +539,8 @@ const availableSweepDimensions = computed(() =>
   SWEEP_DIMENSIONS.filter(
     (dimension) => (dimension.value !== "delta_band" || hasDeltaSweep.value)
       && (dimension.value !== "entry_weekday" || Number(ui.maturityDays) !== 1)
+      && (dimension.value !== "hedge_frequency" || ui.hedgeMode === "time")
+      && (dimension.value !== "hedge_tolerance" || ui.hedgeMode === "tolerance")
       && (!["hedge_frequency", "hedge_tolerance"].includes(dimension.value) || !holdsUnderlying.value),
   ),
 );
@@ -1458,6 +1460,9 @@ watch(
       ui.hedgeEnabled = false;
       ui.investmentMode = "btc";
       if (["hedge_frequency", "hedge_tolerance"].includes(sweepDimension.value)) sweepDimension.value = "entry_hour";
+    }
+    if (["hedge_frequency", "hedge_tolerance"].includes(sweepDimension.value)) {
+      sweepDimension.value = ui.hedgeMode === "tolerance" ? "hedge_tolerance" : "hedge_frequency";
     }
     if (hasNearWingDeltas.value) {
       if (Number(ui.targetDelta) <= 0.05) ui.targetDelta = 0.1;
