@@ -1,0 +1,98 @@
+import { mean, sampleStdDev } from './statistics.js';
+
+export function cyclePnlSample(cycles) {
+  const timestamp = cycle => cycle.holdingEndTs ?? new Date(cycle.exitTime).getTime() / 1000;
+  return cycles.filter(cycle => cycle.closed && Number.isFinite(cycle.cyclePnlUsd))
+    .slice().sort((a, b) => timestamp(a) - timestamp(b)).map(cycle => cycle.cyclePnlUsd);
+}
+
+export function seededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ value >>> 15, value | 1);
+    value ^= value + Math.imul(value ^ value >>> 7, value | 61);
+    return ((value ^ value >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+export function pnlPath(values) {
+  let cumulative = 0, peak = 0, maxDrawdown = 0;
+  const path = [0];
+  for (const value of values) {
+    cumulative += value;
+    peak = Math.max(peak, cumulative);
+    maxDrawdown = Math.max(maxDrawdown, peak - cumulative);
+    path.push(cumulative);
+  }
+  return { path, total: cumulative, maxDrawdown };
+}
+
+function quantile(sorted, probability) {
+  const position = (sorted.length - 1) * probability;
+  const lower = Math.floor(position), upper = Math.ceil(position);
+  return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
+}
+
+// Resampling estimates outcomes under the observed marginal distribution;
+// permutation tests timing conditional on exactly the same set of cycle P&Ls.
+export function simulateBootstrap(values, { method = 'resample', count = 10000, seed = 42 } = {}) {
+  if (values.length < 4 || !values.every(Number.isFinite)) throw new Error('At least four finite completed-cycle P&Ls are needed.');
+  if (!['resample', 'gaussian', 'shuffle'].includes(method)) throw new Error('Unknown simulation method.');
+  if (!Number.isInteger(count) || count < 1 || count > 100000) throw new Error('Invalid simulation count.');
+  const random = seededRandom(seed);
+  const average = mean(values), sigma = sampleStdDev(values), n = values.length;
+  const actual = pnlPath(values);
+  const checkpoints = [...new Set(Array.from({ length: Math.min(n, 120) + 1 }, (_, i) => Math.round(i * n / Math.min(n, 120))))];
+  const columns = checkpoints.map(() => new Float64Array(count));
+  const totals = [], drawdowns = [], paths = [], timing = [];
+  const split = Math.floor(n / 2);
+  const earlyLate = sample => mean(sample.slice(0, split)) - mean(sample.slice(split));
+  const observedTiming = earlyLate(values);
+  const permute = () => {
+    const sample = values.slice();
+    for (let i = n - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [sample[i], sample[j]] = [sample[j], sample[i]];
+    }
+    return sample;
+  };
+  for (let run = 0; run < count; run++) {
+    let sample;
+    if (method === 'shuffle') sample = permute();
+    else if (method === 'resample') sample = values.map(() => values[Math.floor(random() * n)]);
+    else sample = values.map(() => average + sigma * Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random()));
+    const result = pnlPath(sample);
+    if (method === 'shuffle') {
+      // Fix floating-point summation noise at the shared terminal value.
+      result.total = actual.total;
+      result.path[n] = actual.total;
+    }
+    checkpoints.forEach((step, index) => { columns[index][run] = result.path[step]; });
+    if (run < 100) paths.push(result.path);
+    totals.push(result.total);
+    drawdowns.push(result.maxDrawdown);
+    if (method === 'shuffle') timing.push(earlyLate(sample));
+  }
+  const bands = columns.map((column, index) => {
+    column.sort();
+    return { step: checkpoints[index], p05: quantile(column, .05), p25: quantile(column, .25), median: quantile(column, .5), p75: quantile(column, .75), p95: quantile(column, .95) };
+  });
+  totals.sort((a, b) => a - b);
+  drawdowns.sort((a, b) => a - b);
+  return {
+    method, count, seed, observations: n, actual, mean: average, volatility: sigma,
+    paths, bands, totals, drawdowns,
+    finalPnlStats: {
+      average: mean(totals), median: quantile(totals, .5),
+      p10: quantile(totals, .1), p25: quantile(totals, .25),
+      p75: quantile(totals, .75), p95: quantile(totals, .95),
+    },
+    medianDrawdown: quantile(drawdowns, .5), worstDecileDrawdown: quantile(drawdowns, .9),
+    lossProbability: totals.filter(total => total < 0).length / count,
+    drawdownPercentile: drawdowns.filter(value => value <= actual.maxDrawdown).length / count,
+    earlyMean: mean(values.slice(0, split)), lateMean: mean(values.slice(split)), observedTiming,
+    timingPValue: method === 'shuffle' ? (1 + timing.filter(value => Math.abs(value) >= Math.abs(observedTiming)).length) / (count + 1) : null,
+  };
+}

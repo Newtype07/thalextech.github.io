@@ -9,9 +9,9 @@ const hostRef = ref(null);
 const prefix = useId();
 let observer;
 const SERIES = [
-  { key: "gammaThetaPnlUsd", label: "Gamma–theta", color: "#5c9fe9" },
-  { key: "vegaPnlUsd", label: "Vega", color: "#e0786e" },
-  { key: "netDeltaPnlUsd", label: "Hedge drift", color: "#a9cee9" },
+  { key: "gammaThetaEntryIvPnlUsd", label: "Gamma–theta", color: "#5c9fe9" },
+  { key: "ivMtmPnlUsd", label: "IV mark-to-market", color: "#e0786e" },
+  { key: "netDeltaEntryIvPnlUsd", label: "Hedge drift", color: "#a9cee9" },
   { key: "totalPnlUsd", label: "Total", color: "#f0f1f3", total: true },
 ];
 const compact = value => formatPnlUsd(value, { compact: true, signed: true });

@@ -4,7 +4,7 @@ import {
   OPTION_PRICING_DAYS_PER_YEAR,
   PRECOMPUTED_DELTA_SCALE,
 } from "./optionRisk.js";
-import { exactOptionAttribution } from "./exactOptionAttribution.js";
+import { exactOptionAttribution, entryIvOptionAttribution, markState } from "./exactOptionAttribution.js";
 import { createHedgeReplay, buildDecisionTimes } from "./hedgeLifecycle.js";
 import { assignUnderlyingHolding, extendUnderlyingHoldingDetail, isUnderlyingHoldingStructure } from "./underlyingHolding.js";
 import { mean, sampleStdDev } from "./statistics.js";
@@ -731,6 +731,27 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
   let cumulativeVolgaPnlUsd = 0;
   let cumulativeNetDeltaMtmUsd = 0;
   let cumulativeResidualPnlUsd = 0;
+  let cumulativeThetaEntryIvPnlUsd = 0;
+  let cumulativeGammaEntryIvPnlUsd = 0;
+  let cumulativeNetDeltaEntryIvMtmUsd = 0;
+  let cumulativeIvMtmUsd = 0;
+
+  // σ_entry per leg: fit once from the entry quote (sticky strike). This is
+  // the vol you actually sold; theta, gamma and the linear delta term for the
+  // entry-IV series are all evaluated at this σ for the whole cycle.
+  const legEntrySigmas = plan.legs.map((leg) => {
+    const spot = Number(plan.entryIndexPrice);
+    const ts = Number(plan.entryTs);
+    const entryMark = Number(leg.entryPrice);
+    const entryIv = Number(leg.entryImpliedVol);
+    if (![spot, ts, entryMark].every(Number.isFinite)) {
+      return Number.isFinite(entryIv) ? normalizeVol(entryIv) : Number.NaN;
+    }
+    const fitted = markState(leg, spot, ts, entryMark, entryIv);
+    return Number.isFinite(fitted.sigma) && fitted.sigma > 0
+      ? fitted.sigma
+      : Number.isFinite(entryIv) ? normalizeVol(entryIv) : Number.NaN;
+  });
 
   return indexRows.map((indexRow) => {
     const legQuotes = plan.legs.map((leg) => {
@@ -776,15 +797,22 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
     let gammaPnlIncrementUsd = 0;
     let vegaPnlIncrementUsd = 0;
     let deltaPnlIncrementUsd = 0;
+    let thetaEntryIvIncrementUsd = 0;
+    let gammaEntryIvIncrementUsd = 0;
+    let deltaEntryIvLinearIncrementUsd = 0;
+    let ivMtmIncrementUsd = 0;
     if (
       previousIndexPrice != null &&
       previousTs != null &&
       previousLegQuotes?.length === plan.legs.length
     ) {
-      // Hedge execution is unchanged. Attribute every observed interval with an
-      // exact time -> IV -> spot waterfall, then combine opening delta with the
-      // actual hedge ledger increment (including any intrabar executions).
+      // Hedge execution is unchanged. Attribute every observed interval under
+      // both conventions: the prevailing-IV waterfall (time -> IV -> spot) and
+      // an entry-IV waterfall that freezes σ at its cycle-entry value. The
+      // hedge drift bucket combines the hedge ledger increment with the linear
+      // delta term from each convention respectively.
       deltaPnlIncrementUsd = hedgePnlUsd - previousHedgePnlUsd;
+      deltaEntryIvLinearIncrementUsd = 0;
       plan.legs.forEach((leg, index) => {
         const previousQuote = previousLegQuotes[index];
         const currentQuote = legQuotes[index]?.quote;
@@ -801,11 +829,27 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
         vegaPnlIncrementUsd += parts.vega;
         gammaPnlIncrementUsd += parts.gamma;
         deltaPnlIncrementUsd += parts.delta;
+        const sigma = legEntrySigmas[index];
+        if (Number.isFinite(sigma) && sigma > 0) {
+          const entryParts = entryIvOptionAttribution({
+            leg, sigma,
+            previous: { spot: previousIndexPrice, ts: previousTs, mark: previousQuote.markPrice },
+            current: { spot: indexRow.indexPrice, ts: indexRow.ts, mark: currentMark },
+          });
+          thetaEntryIvIncrementUsd += entryParts.theta;
+          gammaEntryIvIncrementUsd += entryParts.gamma;
+          deltaEntryIvLinearIncrementUsd += entryParts.delta;
+          ivMtmIncrementUsd += entryParts.ivMtm;
+        }
       });
       cumulativeThetaPnlUsd += thetaPnlIncrementUsd;
       cumulativeGammaPnlUsd += gammaPnlIncrementUsd;
       cumulativeVegaPnlUsd += vegaPnlIncrementUsd;
       cumulativeNetDeltaMtmUsd += deltaPnlIncrementUsd;
+      cumulativeThetaEntryIvPnlUsd += thetaEntryIvIncrementUsd;
+      cumulativeGammaEntryIvPnlUsd += gammaEntryIvIncrementUsd;
+      cumulativeNetDeltaEntryIvMtmUsd += (hedgePnlUsd - previousHedgePnlUsd) + deltaEntryIvLinearIncrementUsd;
+      cumulativeIvMtmUsd += ivMtmIncrementUsd;
       if (Number.isFinite(previousTotalPnlUsd) && Number.isFinite(totalPnlUsd)) {
         cumulativeResidualPnlUsd +=
           totalPnlUsd - previousTotalPnlUsd -
@@ -835,6 +879,10 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
       cumulativeVolgaPnlUsd,
       cumulativeNetDeltaMtmUsd,
       cumulativeResidualPnlUsd,
+      cumulativeThetaEntryIvPnlUsd,
+      cumulativeGammaEntryIvPnlUsd,
+      cumulativeNetDeltaEntryIvMtmUsd,
+      cumulativeIvMtmUsd,
       ...hedgeStep,
     };
   });
@@ -853,9 +901,17 @@ const buildGreekAttributionByCycle = ({ entryPlan, preparedData, config }) => {
       vega: Number(last.cumulativeVegaPnlUsd) || 0,
       vanna: Number(last.cumulativeVannaPnlUsd) || 0,
       volga: Number(last.cumulativeVolgaPnlUsd) || 0,
+      thetaEntryIv: Number(last.cumulativeThetaEntryIvPnlUsd) || 0,
+      gammaEntryIv: Number(last.cumulativeGammaEntryIvPnlUsd) || 0,
+      netDeltaEntryIv: Number(last.cumulativeNetDeltaEntryIvMtmUsd) || 0,
+      ivMtm: Number(last.cumulativeIvMtmUsd) || 0,
     };
-    const explainedPnl = Object.values(greekPnl).reduce((sum, value) => sum + value, 0);
+    const prevailingKeys = ["netDelta", "theta", "gamma", "vega", "vanna", "volga"];
+    const explainedPnl = prevailingKeys.reduce((sum, key) => sum + greekPnl[key], 0);
     greekPnl.residual = last.totalPnlUsd - explainedPnl;
+    const entryIvExplained = greekPnl.thetaEntryIv + greekPnl.gammaEntryIv
+      + greekPnl.netDeltaEntryIv + greekPnl.ivMtm;
+    greekPnl.residualEntryIv = last.totalPnlUsd - entryIvExplained;
     const greekPnlTimeline = rows.map((row, index) => {
       const previous = rows[index - 1];
       const difference = (key) => previous
@@ -872,6 +928,12 @@ const buildGreekAttributionByCycle = ({ entryPlan, preparedData, config }) => {
       const volgaPnlUsd = difference("cumulativeVolgaPnlUsd");
       const residualPnlUsd = intervalPnlUsd - netDeltaPnlUsd - gammaThetaPnlUsd
         - vegaPnlUsd - vannaPnlUsd - volgaPnlUsd;
+      const netDeltaEntryIvPnlUsd = difference("cumulativeNetDeltaEntryIvMtmUsd");
+      const gammaThetaEntryIvPnlUsd = difference("cumulativeGammaEntryIvPnlUsd")
+        + difference("cumulativeThetaEntryIvPnlUsd");
+      const ivMtmPnlUsd = difference("cumulativeIvMtmUsd");
+      const residualEntryIvPnlUsd = intervalPnlUsd - netDeltaEntryIvPnlUsd
+        - gammaThetaEntryIvPnlUsd - ivMtmPnlUsd;
       return {
         ts: row.ts,
         indexPrice: row.indexPrice,
@@ -882,6 +944,10 @@ const buildGreekAttributionByCycle = ({ entryPlan, preparedData, config }) => {
         vannaPnlUsd,
         volgaPnlUsd,
         residualPnlUsd,
+        netDeltaEntryIvPnlUsd,
+        gammaThetaEntryIvPnlUsd,
+        ivMtmPnlUsd,
+        residualEntryIvPnlUsd,
       };
     });
     const attributionSteps = Math.max(0, rows.length - 1);
@@ -905,6 +971,10 @@ const PORTFOLIO_ATTRIBUTION_FIELDS = [
   ["vannaPnlUsd", "cumulativeVannaPnlUsd"],
   ["volgaPnlUsd", "cumulativeVolgaPnlUsd"],
   ["residualPnlUsd", "cumulativeResidualPnlUsd"],
+  ["netDeltaEntryIvPnlUsd", "cumulativeNetDeltaEntryIvPnlUsd"],
+  ["gammaThetaEntryIvPnlUsd", "cumulativeGammaThetaEntryIvPnlUsd"],
+  ["ivMtmPnlUsd", "cumulativeIvMtmPnlUsd"],
+  ["residualEntryIvPnlUsd", "cumulativeResidualEntryIvPnlUsd"],
 ];
 
 export const buildPortfolioAttributionTimeline = (cycleSummary = []) => {
@@ -968,6 +1038,13 @@ export const buildCycleAttributionRows = (cycleSummary = []) =>
       const totalPnlUsd = Number(cycle.cyclePnlUsd);
       const residualPnlUsd = totalPnlUsd - netDeltaPnlUsd - gammaThetaPnlUsd
         - vegaPnlUsd - vannaPnlUsd - volgaPnlUsd;
+      const thetaEntryIvPnlUsd = Number(cycle.greekPnl.thetaEntryIv) || 0;
+      const gammaEntryIvPnlUsd = Number(cycle.greekPnl.gammaEntryIv) || 0;
+      const gammaThetaEntryIvPnlUsd = thetaEntryIvPnlUsd + gammaEntryIvPnlUsd;
+      const netDeltaEntryIvPnlUsd = Number(cycle.greekPnl.netDeltaEntryIv) || 0;
+      const ivMtmPnlUsd = Number(cycle.greekPnl.ivMtm) || 0;
+      const residualEntryIvPnlUsd = totalPnlUsd - gammaThetaEntryIvPnlUsd
+        - netDeltaEntryIvPnlUsd - ivMtmPnlUsd;
       return {
         cycle: cycle.cycle,
         entryTs: Number(cycle.entryTs),
@@ -981,6 +1058,12 @@ export const buildCycleAttributionRows = (cycleSummary = []) =>
         vannaPnlUsd,
         volgaPnlUsd,
         residualPnlUsd,
+        gammaThetaEntryIvPnlUsd,
+        gammaEntryIvPnlUsd,
+        thetaEntryIvPnlUsd,
+        netDeltaEntryIvPnlUsd,
+        ivMtmPnlUsd,
+        residualEntryIvPnlUsd,
         attributionSteps: cycle.attributionSteps,
         meanAttributionIntervalHours: cycle.meanAttributionIntervalHours,
       };

@@ -21,10 +21,10 @@ test('invalid notional does not fabricate a strategy return; missing price obser
   assert.ok(Number.isNaN(timeline[0].strategyIndex));
 });
 test('cycle attribution retains component signs and total weekly PnL separately', () => {
-  const row = { entryTs: 10, exitTs: 20, totalPnlUsd: 50, gammaThetaPnlUsd: 80, netDeltaPnlUsd: -20, vegaPnlUsd: -10 };
+  const row = { entryTs: 10, exitTs: 20, totalPnlUsd: 50, gammaThetaEntryIvPnlUsd: 80, netDeltaEntryIvPnlUsd: -20, ivMtmPnlUsd: -10 };
   const { cycles } = buildAttributionChart([], [row], 100000);
   assert.equal(cycles[0].totalPnlUsd, 50);
-  assert.equal(cycles[0].vegaPnlUsd, -10);
+  assert.equal(cycles[0].ivMtmPnlUsd, -10);
   assert.equal(cycles[0].entryTime.getTime(), 10000);
   assert.equal(cycles[0].exitTime.getTime(), 20000);
   assert.equal(row.entryTime, undefined);
@@ -33,10 +33,10 @@ test('cycle attribution retains component signs and total weekly PnL separately'
 test('identically zero rows and numerical noise are hidden, without hiding nonzero cancelling weeks', async () => {
   const { visibleAttributionPanels } = await import('../src/lib/attributionChart.js');
   assert.deepEqual(visibleAttributionPanels([
-    { gammaThetaPnlUsd: 1, netDeltaPnlUsd: 1e-12, vegaPnlUsd: -10, residualPnlUsd: 1e-10 },
-    { gammaThetaPnlUsd: -1, netDeltaPnlUsd: 0, vegaPnlUsd: 10, residualPnlUsd: 0 },
-  ]).map(row => row.label), ['Gamma–theta', 'Vega']);
-  assert.deepEqual(visibleAttributionPanels([{ netDeltaPnlUsd: -100, residualPnlUsd: 50 }]).map(row => row.label), ['Hedge drift']);
+    { gammaThetaEntryIvPnlUsd: 1, netDeltaEntryIvPnlUsd: 1e-12, ivMtmPnlUsd: -10, residualEntryIvPnlUsd: 1e-10 },
+    { gammaThetaEntryIvPnlUsd: -1, netDeltaEntryIvPnlUsd: 0, ivMtmPnlUsd: 10, residualEntryIvPnlUsd: 0 },
+  ]).map(row => row.label), ['Gamma–theta', 'IV mark-to-market']);
+  assert.deepEqual(visibleAttributionPanels([{ netDeltaEntryIvPnlUsd: -100, residualEntryIvPnlUsd: 50 }]).map(row => row.label), ['Hedge drift']);
 });
 
 
@@ -55,16 +55,16 @@ test('order metrics use the matching cycle’s actual price return and annualize
 test('every axis view sorts whole cycles consistently and leaves missing metrics visible at the end', async () => {
   const { orderAttributionCycles } = await import('../src/lib/attributionChart.js');
   const rows = [
-    { entryTs: 3, exitTs: 4, totalPnlUsd: 20, underlyingMove: -.1, ivRvSpread: .3, gammaThetaPnlUsd: 30 },
-    { entryTs: 1, exitTs: 2, totalPnlUsd: -10, underlyingMove: .2, ivRvSpread: -.2, gammaThetaPnlUsd: -15 },
-    { entryTs: 5, exitTs: 6, totalPnlUsd: 10, underlyingMove: NaN, ivRvSpread: NaN, gammaThetaPnlUsd: 5 },
+    { entryTs: 3, exitTs: 4, totalPnlUsd: 20, underlyingMove: -.1, ivRvSpread: .3, gammaThetaEntryIvPnlUsd: 30 },
+    { entryTs: 1, exitTs: 2, totalPnlUsd: -10, underlyingMove: .2, ivRvSpread: -.2, gammaThetaEntryIvPnlUsd: -15 },
+    { entryTs: 5, exitTs: 6, totalPnlUsd: 10, underlyingMove: NaN, ivRvSpread: NaN, gammaThetaEntryIvPnlUsd: 5 },
   ];
   assert.deepEqual(orderAttributionCycles(rows, 'time').map(row => row.entryTs), [1, 3, 5]);
   assert.deepEqual(orderAttributionCycles(rows, 'underlying').map(row => row.entryTs), [3, 1, 5]);
   assert.deepEqual(orderAttributionCycles(rows, 'iv_rv').map(row => row.entryTs), [1, 3, 5]);
   for (const view of ['time', 'underlying', 'iv_rv']) {
     const sorted = orderAttributionCycles(rows, view);
-    assert.equal(sorted.reduce((sum, row) => sum + row.gammaThetaPnlUsd, 0), 20);
+    assert.equal(sorted.reduce((sum, row) => sum + row.gammaThetaEntryIvPnlUsd, 0), 20);
     assert.ok(sorted.every(row => rows.includes(row)));
   }
   assert.equal(rows[0].entryTs, 3);
@@ -73,20 +73,20 @@ test('every axis view sorts whole cycles consistently and leaves missing metrics
 test('sorted attribution starts at zero and accumulates weekly contributions in the selected order', async () => {
   const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
   const cycles = [
-    { entryTs: 1, exitTs: 2, totalPnlUsd: 7, gammaThetaPnlUsd: 10, netDeltaPnlUsd: -1, vegaPnlUsd: -2, underlyingMove: .1, ivRvSpread: .2 },
-    { entryTs: 3, exitTs: 4, totalPnlUsd: -4, gammaThetaPnlUsd: -2, netDeltaPnlUsd: 1, vegaPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
+    { entryTs: 1, exitTs: 2, totalPnlUsd: 7, gammaThetaEntryIvPnlUsd: 10, netDeltaEntryIvPnlUsd: -1, ivMtmPnlUsd: -2, underlyingMove: .1, ivRvSpread: .2 },
+    { entryTs: 3, exitTs: 4, totalPnlUsd: -4, gammaThetaEntryIvPnlUsd: -2, netDeltaEntryIvPnlUsd: 1, ivMtmPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
   ];
   const snapshot = structuredClone(cycles);
   for (const order of ['underlying', 'iv_rv']) {
     const points = buildOrderedCumulativeAttribution(cycles, order);
     assert.equal(points.length, 3);
     assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, -4, 3]);
-    assert.deepEqual(points.map(point => point.cumulativeGammaThetaPnlUsd), [0, -2, 8]);
-    assert.deepEqual(points.map(point => point.cumulativeNetDeltaPnlUsd), [0, 1, 0]);
-    assert.deepEqual(points.map(point => point.cumulativeVegaPnlUsd), [0, -3, -5]);
+    assert.deepEqual(points.map(point => point.cumulativeGammaThetaEntryIvPnlUsd), [0, -2, 8]);
+    assert.deepEqual(points.map(point => point.cumulativeNetDeltaEntryIvPnlUsd), [0, 1, 0]);
+    assert.deepEqual(points.map(point => point.cumulativeIvMtmPnlUsd), [0, -3, -5]);
     assert.deepEqual(points.map(point => point.rank), [0, 1, 2]);
     for (const point of points) assert.equal(point.cumulativeTotalPnlUsd,
-      point.cumulativeGammaThetaPnlUsd + point.cumulativeNetDeltaPnlUsd + point.cumulativeVegaPnlUsd);
+      point.cumulativeGammaThetaEntryIvPnlUsd + point.cumulativeNetDeltaEntryIvPnlUsd + point.cumulativeIvMtmPnlUsd);
   }
   assert.deepEqual(cycles, snapshot);
 });
@@ -94,12 +94,12 @@ test('sorted attribution starts at zero and accumulates weekly contributions in 
 test('cumulative ordering preserves ties and unavailable weeks in the final totals', async () => {
   const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
   const points = buildOrderedCumulativeAttribution([
-    { entryTs: 5, exitTs: 6, ivRvSpread: NaN, totalPnlUsd: 9, gammaThetaPnlUsd: 9 },
-    { entryTs: 3, exitTs: 4, ivRvSpread: .1, totalPnlUsd: 2, gammaThetaPnlUsd: NaN },
-    { entryTs: 1, exitTs: 2, ivRvSpread: .1, totalPnlUsd: 1, gammaThetaPnlUsd: 1 },
+    { entryTs: 5, exitTs: 6, ivRvSpread: NaN, totalPnlUsd: 9, gammaThetaEntryIvPnlUsd: 9 },
+    { entryTs: 3, exitTs: 4, ivRvSpread: .1, totalPnlUsd: 2, gammaThetaEntryIvPnlUsd: NaN },
+    { entryTs: 1, exitTs: 2, ivRvSpread: .1, totalPnlUsd: 1, gammaThetaEntryIvPnlUsd: 1 },
   ], 'iv_rv');
   assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, 1, 3, 12]);
-  assert.deepEqual(points.map(point => point.cumulativeGammaThetaPnlUsd), [0, 1, 1, 10]);
+  assert.deepEqual(points.map(point => point.cumulativeGammaThetaEntryIvPnlUsd), [0, 1, 1, 10]);
   assert.ok(Number.isNaN(points.at(-1).axisValue));
   assert.deepEqual(buildOrderedCumulativeAttribution([], 'iv_rv'), []);
 });
@@ -108,16 +108,34 @@ test('cumulative ordering preserves ties and unavailable weeks in the final tota
 test('Time accumulates once per completed week at its exit timestamp with the same endpoint as ranked views', async () => {
   const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
   const cycles = [
-    { entryTs: 30, exitTs: 40, totalPnlUsd: -4, gammaThetaPnlUsd: -2, netDeltaPnlUsd: 1, vegaPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
-    { entryTs: 10, exitTs: 20, totalPnlUsd: 7, gammaThetaPnlUsd: 10, netDeltaPnlUsd: -1, vegaPnlUsd: -2, underlyingMove: .1, ivRvSpread: .2 },
+    { entryTs: 30, exitTs: 40, totalPnlUsd: -4, gammaThetaEntryIvPnlUsd: -2, netDeltaEntryIvPnlUsd: 1, ivMtmPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
+    { entryTs: 10, exitTs: 20, totalPnlUsd: 7, gammaThetaEntryIvPnlUsd: 10, netDeltaEntryIvPnlUsd: -1, ivMtmPnlUsd: -2, underlyingMove: .1, ivRvSpread: .2 },
   ];
   const points = buildOrderedCumulativeAttribution(cycles, 'time');
   assert.deepEqual(points.map(point => point.ts), [10, 20, 40]);
   assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, 7, 3]);
-  const fields = ['cumulativeTotalPnlUsd', 'cumulativeGammaThetaPnlUsd', 'cumulativeNetDeltaPnlUsd', 'cumulativeVegaPnlUsd'];
+  const fields = ['cumulativeTotalPnlUsd', 'cumulativeGammaThetaEntryIvPnlUsd', 'cumulativeNetDeltaEntryIvPnlUsd', 'cumulativeIvMtmPnlUsd'];
   for (const order of ['underlying', 'iv_rv']) {
     const last = buildOrderedCumulativeAttribution(cycles, order).at(-1);
     for (const field of fields) assert.equal(last[field], points.at(-1)[field]);
   }
   assert.deepEqual(buildOrderedCumulativeAttribution([], 'time'), []);
+});
+
+test('composition bands add signed contributions and retain immaterial IV in the accounting', async () => {
+  const { buildAttributionComposition } = await import('../src/lib/attributionChart.js');
+  const timeline = [
+    { cumulativeGammaThetaEntryIvPnlUsd: 0, cumulativeNetDeltaEntryIvPnlUsd: 0, cumulativeIvMtmPnlUsd: 0, cumulativeTotalPnlUsd: 0 },
+    { cumulativeGammaThetaEntryIvPnlUsd: 100, cumulativeNetDeltaEntryIvPnlUsd: -30, cumulativeIvMtmPnlUsd: .5, cumulativeTotalPnlUsd: 70.5 },
+  ];
+  const layers = buildAttributionComposition(timeline);
+  assert.equal(layers[0].points[1].base, 0);
+  assert.equal(layers[0].points[1].end, 100);
+  assert.equal(layers[1].points[1].base, 100);
+  assert.equal(layers[1].points[1].end, 70);
+  assert.equal(layers[1].points[1].value, -30);
+  assert.equal(layers[2].points[1].end, 70.5);
+  assert.equal(layers[2].visible, false);
+  timeline[1].cumulativeIvMtmPnlUsd = 1;
+  assert.equal(buildAttributionComposition(timeline)[2].visible, true);
 });

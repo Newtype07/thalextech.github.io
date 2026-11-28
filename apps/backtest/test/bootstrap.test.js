@@ -1,0 +1,84 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { cyclePnlSample, pnlPath, simulateBootstrap } from '../src/lib/bootstrap.js';
+import { mean, sampleStdDev } from '../src/lib/statistics.js';
+
+test('samples only closed finite cycles in exit order without mutating source', () => {
+  const rows = [
+    { closed: true, holdingEndTs: 3, cyclePnlUsd: 30 },
+    { closed: false, holdingEndTs: 1, cyclePnlUsd: 999 },
+    { closed: true, exitTime: new Date(2000), cyclePnlUsd: -10 },
+    { closed: true, holdingEndTs: 4, cyclePnlUsd: NaN },
+  ];
+  assert.deepEqual(cyclePnlSample(rows), [-10, 30]);
+  assert.equal(rows[0].cyclePnlUsd, 30);
+});
+
+test('drawdown includes the initial zero P&L peak', () => {
+  assert.deepEqual(pnlPath([-5, 2, 10, -8, 1]), { path: [0, -5, -3, 7, -1, 0], total: 0, maxDrawdown: 8 });
+  assert.equal(pnlPath([-5, -6]).maxDrawdown, 11);
+});
+
+test('seeded simulations are reproducible and new seeds produce new paths', () => {
+  const values = [-10, 2, 5, 9, 12], options = { count: 50, seed: 7 };
+  assert.deepEqual(simulateBootstrap(values, options), simulateBootstrap(values, options));
+  assert.notDeepEqual(simulateBootstrap(values, options).paths, simulateBootstrap(values, { ...options, seed: 8 }).paths);
+});
+
+test('permutations preserve every P&L and terminal total while changing drawdowns', () => {
+  const values = [-10, -6, 5, 9, 12];
+  const result = simulateBootstrap(values, { method: 'shuffle', count: 200 });
+  for (const path of result.paths) {
+    assert.deepEqual(path.slice(1).map((value, index) => value - path[index]).sort((a, b) => a - b), values.slice().sort((a, b) => a - b));
+    assert.equal(path.at(-1), result.actual.total);
+  }
+  assert.ok(result.totals.every(total => total === result.actual.total));
+  assert.ok(new Set(result.drawdowns).size > 1);
+  assert.equal(result.bands.at(-1).p05, result.bands.at(-1).p95);
+});
+
+test('bootstrap and Gaussian recover their calibrated mean and variance', () => {
+  const values = [-10, 2, 5, 9, 12];
+  for (const method of ['resample', 'gaussian']) {
+    const result = simulateBootstrap(values, { method, count: 5000 });
+    assert.ok(Math.abs(mean(result.totals) - mean(values) * values.length) < 1);
+    const populationVariance = values.reduce((sum, value) => sum + (value - mean(values)) ** 2, 0) / values.length;
+    const expectedStd = Math.sqrt(values.length) * (method === 'gaussian' ? sampleStdDev(values) : Math.sqrt(populationVariance));
+    assert.ok(Math.abs(sampleStdDev(result.totals) / expectedStd - 1) < .05);
+    assert.ok(result.worstDecileDrawdown >= result.medianDrawdown);
+    assert.equal(result.finalPnlStats.average, mean(result.totals));
+    for (const [key, probability] of [['p10', .1], ['p25', .25], ['median', .5], ['p75', .75], ['p95', .95]]) {
+      const index = (result.totals.length - 1) * probability;
+      const lo = Math.floor(index), hi = Math.ceil(index);
+      assert.equal(result.finalPnlStats[key], result.totals[lo] + (result.totals[hi] - result.totals[lo]) * (index - lo));
+    }
+    const position = (result.drawdowns.length - 1) * .9;
+    const lower = Math.floor(position), upper = Math.ceil(position);
+    assert.equal(result.worstDecileDrawdown, result.drawdowns[lower] + (result.drawdowns[upper] - result.drawdowns[lower]) * (position - lower));
+    assert.ok(result.bands.every(point => point.p05 <= point.p25 && point.p25 <= point.median && point.median <= point.p75 && point.p75 <= point.p95));
+  }
+});
+
+test('timing test detects front-loaded and back-loaded samples symmetrically', () => {
+  const values = [...Array(10).fill(10), ...Array(10).fill(-5)];
+  const early = simulateBootstrap(values, { method: 'shuffle', count: 2000 });
+  const late = simulateBootstrap(values.slice().reverse(), { method: 'shuffle', count: 2000 });
+  assert.equal(early.earlyMean, 10);
+  assert.equal(early.lateMean, -5);
+  assert.ok(early.timingPValue < .01);
+  assert.ok(late.timingPValue < .01);
+  assert.equal(late.observedTiming, -early.observedTiming);
+});
+
+test('constant samples have zero spread; invalid samples are rejected', () => {
+  for (const method of ['resample', 'gaussian', 'shuffle']) {
+    const result = simulateBootstrap([3, 3, 3, 3], { method, count: 10 });
+    assert.deepEqual(result.bands.at(-1), { step: 4, p05: 12, p25: 12, median: 12, p75: 12, p95: 12 });
+    assert.equal(result.worstDecileDrawdown, 0);
+    assert.equal(result.lossProbability, 0);
+    if (method === 'shuffle') assert.equal(result.timingPValue, 1);
+  }
+  assert.throws(() => simulateBootstrap([1, 2, 3]));
+  assert.throws(() => simulateBootstrap([1, 2, 3, NaN]));
+  assert.throws(() => simulateBootstrap([1, 2, 3, 4], { method: 'bad' }));
+});

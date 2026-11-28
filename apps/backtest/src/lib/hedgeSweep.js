@@ -1,0 +1,21 @@
+import { mean, sampleStdDev } from './statistics.js';
+
+export function buildHedgeSweep(rows) {
+  return rows.map(row => {
+    const tolerance = (row.overrides?.hedgeMode ?? row.config?.hedgeMode) === 'tolerance';
+    const parameter = tolerance ? 'hedgeDeltaTolerance' : 'hedgeIntervalHours';
+    const hedgeSetting = Number(row.overrides?.[parameter] ?? row.config?.[parameter]);
+    const values = (row.weeklyReturns || []).map(cycle => cycle.pnl).filter(Number.isFinite);
+    return {
+      ...row,
+      tolerance,
+      hedgeSetting,
+      meanPnl: mean(values),
+      volatility: sampleStdDev(values),
+      winRate: values.length ? values.filter(value => value > 0).length / values.length : NaN,
+      observations: values.length,
+    };
+  }).filter(row => Number.isFinite(row.hedgeSetting) && row.hedgeSetting > 0)
+    // Shorter intervals and tighter tolerances both imply more active hedging.
+    .sort((a, b) => a.hedgeSetting - b.hedgeSetting);
+}

@@ -1,4 +1,4 @@
-const FIELDS = ['gammaThetaPnlUsd', 'vegaPnlUsd', 'netDeltaPnlUsd', 'totalPnlUsd'];
+const FIELDS = ['gammaThetaEntryIvPnlUsd', 'ivMtmPnlUsd', 'netDeltaEntryIvPnlUsd', 'totalPnlUsd'];
 const sumFields = rows => Object.fromEntries(FIELDS.map(key => [key,
   rows.reduce((sum, row) => sum + (Number.isFinite(row[key]) ? row[key] : 0), 0),
 ]));

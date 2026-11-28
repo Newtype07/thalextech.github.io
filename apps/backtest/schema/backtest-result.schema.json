@@ -1293,7 +1293,12 @@
                   "vega",
                   "vanna",
                   "volga",
-                  "residual"
+                  "thetaEntryIv",
+                  "gammaEntryIv",
+                  "netDeltaEntryIv",
+                  "ivMtm",
+                  "residual",
+                  "residualEntryIv"
                 ],
                 "properties": {
                   "netDelta": {
@@ -1338,12 +1343,47 @@
                     ],
                     "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
                   },
+                  "thetaEntryIv": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "Theta attributed under the entry-IV waterfall (sticky-strike σ_entry)."
+                  },
+                  "gammaEntryIv": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "Gamma attributed under the entry-IV waterfall."
+                  },
+                  "netDeltaEntryIv": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "Hedge drift under the entry-IV waterfall: hedge ledger increments plus the σ_entry linear delta term."
+                  },
+                  "ivMtm": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "Quoted mark minus the σ_entry model price; zero at expiry for every completed cycle by construction."
+                  },
                   "residual": {
                     "type": [
                       "number",
                       "null"
                     ],
                     "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
+                  },
+                  "residualEntryIv": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "Leak check for the entry-IV identity; should round to zero on completed cycles."
                   }
                 }
               },
@@ -1361,7 +1401,11 @@
                     "vegaPnlUsd",
                     "vannaPnlUsd",
                     "volgaPnlUsd",
-                    "residualPnlUsd"
+                    "residualPnlUsd",
+                    "netDeltaEntryIvPnlUsd",
+                    "gammaThetaEntryIvPnlUsd",
+                    "ivMtmPnlUsd",
+                    "residualEntryIvPnlUsd"
                   ],
                   "properties": {
                     "ts": {
@@ -1426,6 +1470,34 @@
                         "null"
                       ],
                       "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
+                    },
+                    "netDeltaEntryIvPnlUsd": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Entry-IV hedge drift increment: hedge ledger change plus the σ_entry linear delta term."
+                    },
+                    "gammaThetaEntryIvPnlUsd": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Entry-IV gamma plus theta increment, evaluated at the cycle-entry σ."
+                    },
+                    "ivMtmPnlUsd": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Change in the quoted mark minus the σ_entry model price over the interval."
+                    },
+                    "residualEntryIvPnlUsd": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Entry-IV identity leak check; should round to zero."
                     }
                   }
                 }

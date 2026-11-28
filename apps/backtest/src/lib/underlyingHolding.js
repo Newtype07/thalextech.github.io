@@ -48,6 +48,10 @@ export const extendUnderlyingHoldingDetail = (activeRows, plan, indexRows) => {
         optionPnlUsd, hedgePnlUsd,
         totalPnlUsd: optionPnlUsd + hedgePnlUsd,
         cumulativeNetDeltaMtmUsd: (before ? 0 : base.cumulativeNetDeltaMtmUsd) + additionalDelta,
+        cumulativeNetDeltaEntryIvMtmUsd: (before ? 0 : base.cumulativeNetDeltaEntryIvMtmUsd ?? 0) + additionalDelta,
+        cumulativeIvMtmUsd: before ? 0 : base.cumulativeIvMtmUsd ?? 0,
+        cumulativeThetaEntryIvPnlUsd: before ? 0 : base.cumulativeThetaEntryIvPnlUsd ?? 0,
+        cumulativeGammaEntryIvPnlUsd: before ? 0 : base.cumulativeGammaEntryIvPnlUsd ?? 0,
         hedgeQuantity: 1,
         hedgeTrade: plan.underlyingFirstEntry && ts === plan.holdingStartTs
           ? { side: 'buy', quantity: 1, price: indexPrice } : null,

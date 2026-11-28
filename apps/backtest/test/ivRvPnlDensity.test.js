@@ -1,15 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildIvRvPnlDensity, integratePnlDensity } from '../src/lib/ivRvPnlDensity.js';
-const fields = ['gammaThetaPnlUsd', 'vegaPnlUsd', 'netDeltaPnlUsd', 'totalPnlUsd'];
+const fields = ['gammaThetaEntryIvPnlUsd', 'ivMtmPnlUsd', 'netDeltaEntryIvPnlUsd', 'totalPnlUsd'];
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} != ${expected}`);
 
 test('signed density integrates to each actual P&L total, including kernels truncated at the axis boundary', () => {
   const rows = [
-    { ivRvSpread: -.3, gammaThetaPnlUsd: -1000, vegaPnlUsd: -200, netDeltaPnlUsd: 100, totalPnlUsd: -1100 },
-    { ivRvSpread: -.05, gammaThetaPnlUsd: -2000, vegaPnlUsd: -400, netDeltaPnlUsd: 200, totalPnlUsd: -2200 },
-    { ivRvSpread: .05, gammaThetaPnlUsd: 5000, vegaPnlUsd: -500, netDeltaPnlUsd: 600, totalPnlUsd: 5100 },
-    { ivRvSpread: .3, gammaThetaPnlUsd: 3000, vegaPnlUsd: -300, netDeltaPnlUsd: 400, totalPnlUsd: 3100 },
+    { ivRvSpread: -.3, gammaThetaEntryIvPnlUsd: -1000, ivMtmPnlUsd: -200, netDeltaEntryIvPnlUsd: 100, totalPnlUsd: -1100 },
+    { ivRvSpread: -.05, gammaThetaEntryIvPnlUsd: -2000, ivMtmPnlUsd: -400, netDeltaEntryIvPnlUsd: 200, totalPnlUsd: -2200 },
+    { ivRvSpread: .05, gammaThetaEntryIvPnlUsd: 5000, ivMtmPnlUsd: -500, netDeltaEntryIvPnlUsd: 600, totalPnlUsd: 5100 },
+    { ivRvSpread: .3, gammaThetaEntryIvPnlUsd: 3000, ivMtmPnlUsd: -300, netDeltaEntryIvPnlUsd: 400, totalPnlUsd: 3100 },
   ];
   const snapshot = structuredClone(rows);
   const { points, domain, totals, observations } = buildIvRvPnlDensity(rows);
@@ -20,10 +20,10 @@ test('signed density integrates to each actual P&L total, including kernels trun
     close(totals[key], rows.reduce((sum, row) => sum + row[key], 0));
   }
   for (const point of points) {
-    close(point.totalPnlUsd, point.gammaThetaPnlUsd + point.vegaPnlUsd + point.netDeltaPnlUsd);
+    close(point.totalPnlUsd, point.gammaThetaEntryIvPnlUsd + point.ivMtmPnlUsd + point.netDeltaEntryIvPnlUsd);
   }
-  assert.ok(points.some(point => point.gammaThetaPnlUsd < 0));
-  assert.ok(points.some(point => point.gammaThetaPnlUsd > 0));
+  assert.ok(points.some(point => point.gammaThetaEntryIvPnlUsd < 0));
+  assert.ok(points.some(point => point.gammaThetaEntryIvPnlUsd > 0));
   assert.deepEqual(rows, snapshot);
 });
 

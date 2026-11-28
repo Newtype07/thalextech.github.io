@@ -2,7 +2,7 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
-import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution } from "../lib/attributionChart.js";
+import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution, buildAttributionComposition } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 
 const props = defineProps({
@@ -21,97 +21,65 @@ const compactMoney = value => formatPnlUsd(value, { compact: true, signed: true 
 let resizeObserver;
 
 const GREEK_SERIES = [
-  { key: "gammaThetaPnlUsd", cumulativeKey: "cumulativeGammaThetaPnlUsd", label: "Gamma–theta", positive: "#69afff", negative: "#ed786d" },
-  { key: "netDeltaPnlUsd", cumulativeKey: "cumulativeNetDeltaPnlUsd", label: "Hedge drift", positive: "#a9d4f2", negative: "#eea28d" },
-  { key: "vegaPnlUsd", cumulativeKey: "cumulativeVegaPnlUsd", label: "Vega", positive: "#c2e1ee", negative: "#f2c3ae" },
+  { key: "gammaThetaEntryIvPnlUsd", cumulativeKey: "cumulativeGammaThetaEntryIvPnlUsd", label: "Gamma–theta", positive: "#929aa7", negative: "#bf817b" },
+  { key: "netDeltaEntryIvPnlUsd", cumulativeKey: "cumulativeNetDeltaEntryIvPnlUsd", label: "Hedge drift", positive: "#78b4ff", negative: "#ed8a7e" },
+  { key: "ivMtmPnlUsd", cumulativeKey: "cumulativeIvMtmPnlUsd", label: "IV mark-to-market", positive: "#c2e1ee", negative: "#f2c3ae" },
   { key: "totalPnlUsd", cumulativeKey: "cumulativeTotalPnlUsd", label: "Total", total: true },
 ];
 
-// Overlapping contributions on a shared dollar scale, with explicit value fields.
-function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, small, endpointSides = ["right"]) {
-  const series = seriesFields.filter(series => series.total || timeline.some(row => Number.isFinite(row[series.key]) && Math.abs(row[series.key]) > 1e-7));
-  const values = series.flatMap(series => timeline.map(row => row[series.key]).filter(Number.isFinite));
-  const [low, high] = d3.extent([0, ...values]);
-  const padding = (high - low || 1) * .04;
-  const y = d3.scaleLinear().domain([low - padding, high + padding]).range([height - 46, 14]);
+// Stepwise composition: every band spans its own cumulative contribution.
+function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, small) {
+  const layers = buildAttributionComposition(timeline).map(layer => ({ ...layer, ...seriesFields.find(series => series.key === layer.key) }));
+  const values = layers.filter(layer => layer.visible).flatMap(layer => layer.points.flatMap(point => [point.base, point.end]));
+  const [low, high] = d3.extent([0, ...values, ...timeline.map(row => row.cumulativeTotalPnlUsd).filter(Number.isFinite)]);
+  const padding = (high - low || 1) * .06;
+  const y = d3.scaleLinear().domain([low - padding, high + padding]).range([height - 46, 24]);
   const [left, right] = x.range();
-  const label = (text, px, py, color, size = 12) => svg.append("text")
-    .attr("x", px).attr("y", py).attr("fill", color).attr("font-size", size).text(text);
-  svg.append("line").attr("x1", left).attr("x2", right).attr("y1", y(0)).attr("y2", y(0))
-    .attr("stroke", "#777f8a").attr("stroke-opacity", .65).attr("stroke-dasharray", "2 4");
-  if (!endpointSides.includes("left")) label("$0", left - 12, y(0) + 4, "#777f8a", 11).attr("text-anchor", "end");
-  const defs = svg.append("defs");
-  for (const [sign, top, bottom] of [["positive", y(high + padding), y(0)], ["negative", y(0), y(low - padding)]]) {
-    defs.append("clipPath").attr("id", `${clipPrefix}-cumulative-${sign}`).append("rect")
-      .attr("x", left).attr("y", top).attr("width", right - left).attr("height", bottom - top);
-  }
-  // A shared dollar distance controls opacity on both sides of zero.
-  // Stops sample the convex ramp; shape size never changes its normalization.
-  const maxDistance = Math.max(Math.abs(low - padding), Math.abs(high + padding));
-  const areaSize = entry => d3.sum(timeline.slice(1), (row, index) => {
-    const previous = timeline[index];
-    if (!Number.isFinite(row[entry.key]) || !Number.isFinite(previous[entry.key])) return 0;
-    return (Math.abs(row[entry.key]) + Math.abs(previous[entry.key])) / 2
-      * Math.abs(pointX(row) - pointX(previous));
-  });
-  const fills = svg.append("g");
-  const areaSeries = series.filter(entry => !entry.total)
-    .map(entry => ({ ...entry, areaSize: areaSize(entry) }))
-    .sort((a, b) => b.areaSize - a.areaSize);
-  for (const { key, positive, negative } of areaSeries) {
-    for (const [sign, color, edge] of [[1, positive, high + padding], [-1, negative, low - padding]]) {
-      const gradientId = `${clipPrefix}-${key}-${sign}-fill`;
-      const gradient = defs.append("linearGradient").attr("id", gradientId)
-        .attr("gradientUnits", "userSpaceOnUse")
-        .attr("x1", 0).attr("x2", 0).attr("y1", y(0)).attr("y2", y(edge));
-      for (let step = 0; step <= 32; step++) {
-        const fraction = step / 32;
-        gradient.append("stop").attr("offset", fraction)
-          .attr("stop-color", color)
-          .attr("stop-opacity", .25 * Math.pow(Math.abs(edge) * fraction / maxDistance, 1.5));
-      }
-      const area = d3.area().curve(d3.curveMonotoneX).defined(row => Number.isFinite(row[key]))
-        .x(pointX).y0(y(0)).y1(row => y(row[key]));
-      fills.append("path").datum(timeline).attr("d", area).attr("fill", `url(#${gradientId})`)
-        .attr("clip-path", `url(#${clipPrefix}-cumulative-${sign > 0 ? "positive" : "negative"})`);
-    }
-  }
-  // All strokes sit above the fills, with the total last for clear hierarchy.
+  const width = Number(svg.attr('viewBox').split(' ')[2]);
+  const label = (value, px, py, color, size = 12) => svg.append('text')
+    .attr('x', px).attr('y', py).attr('fill', color).attr('font-size', size).text(value);
+  svg.append('line').attr('x1', left).attr('x2', right).attr('y1', y(0)).attr('y2', y(0))
+    .attr('stroke', '#777f8a').attr('stroke-opacity', .45).attr('stroke-dasharray', '2 4');
+  label('$0', left - 12, y(0) + 4, '#777f8a', 11).attr('text-anchor', 'end');
+  const defs = svg.append('defs');
   const endpoints = [];
-  for (const seriesEntry of series) {
-    const { key, total, positive, negative, lineColor } = seriesEntry;
-    const valid = timeline.filter(row => Number.isFinite(row[key]));
-    if (!valid.length) continue;
-    const line = d3.line().curve(d3.curveMonotoneX).defined(row => Number.isFinite(row[key])).x(pointX).y(row => y(row[key]));
-    // Split by the shared zero axis so color always represents the sign of P&L.
-    const path = line(timeline);
-    if (total || lineColor) {
-      svg.append("path").attr("d", path).attr("fill", "none").attr("stroke", lineColor || "#f0f1f3").attr("stroke-width", total ? 1.15 : .85);
-    } else {
-      for (const [sign, color] of [["positive", positive], ["negative", negative]]) {
-        svg.append("path").attr("d", path).attr("fill", "none").attr("stroke", color).attr("stroke-width", .85)
-          .attr("clip-path", `url(#${clipPrefix}-cumulative-${sign})`);
-      }
+  for (const layer of layers.filter(layer => layer.visible)) {
+    for (const [sign, color] of [[1, layer.positive], [-1, layer.negative]]) {
+      const id = `${clipPrefix}-${layer.key}-${sign}-composition`;
+      const gradient = defs.append('linearGradient').attr('id', id).attr('gradientUnits', 'userSpaceOnUse')
+        .attr('x1', 0).attr('x2', 0).attr('y1', y(low - padding)).attr('y2', y(high + padding));
+      gradient.append('stop').attr('offset', 0).attr('stop-color', color).attr('stop-opacity', sign > 0 ? .025 : .25);
+      gradient.append('stop').attr('offset', 1).attr('stop-color', color).attr('stop-opacity', sign > 0 ? .25 : .025);
+      svg.append('path').datum(layer.points).attr('d', d3.area().curve(d3.curveStepAfter)
+        .x(point => pointX(point.row)).y0(point => y(point.base))
+        .y1(point => y(point.base + (sign > 0 ? Math.max(0, point.value) : Math.min(0, point.value)))))
+        .attr('fill', `url(#${id})`);
     }
-    for (const side of endpointSides) {
-      const point = side === "left" ? valid[0] : valid.at(-1);
-      endpoints.push({ ...seriesEntry, side, value: point[key], y: y(point[key]) });
-    }
+    svg.append('path').datum(layer.points).attr('d', d3.line().curve(d3.curveStepAfter)
+      .x(point => pointX(point.row)).y(point => y(point.end)))
+      .attr('fill', 'none').attr('stroke', '#a1a8b3').attr('stroke-opacity', .7).attr('stroke-width', .8);
+    const last = layer.points.at(-1);
+    endpoints.push({ label: layer.label, value: last.value,
+      y: y(layer === layers[0] ? last.end : (last.base + last.end) / 2),
+      color: last.value >= 0 ? layer.positive : layer.negative });
   }
-  for (const side of endpointSides) {
-    const labels = endpoints.filter(point => point.side === side).sort((a, b) => a.y - b.y);
-    labels.forEach((point, index) => { point.labelY = Math.max(point.y, index ? labels[index - 1].labelY + 32 : 20); });
-    const overflow = Math.max(0, (labels.at(-1)?.labelY ?? 0) - (height - 56));
-    labels.forEach(point => {
-      const py = point.labelY - overflow;
-      const px = side === "left" ? left - 12 : right + 10;
-      const anchor = side === "left" ? "end" : "start";
-      label(point.label, px, py - 3, point.total ? "#f0f1f3" : point.lineColor || (point.value >= 0 ? point.positive : point.negative), small ? 10 : 12)
-        .attr("text-anchor", anchor);
-      label(compactMoney(point.value), px, py + 12, "#777f8a", small ? 10 : 11).attr("text-anchor", anchor);
-    });
-  }
-  return { y, series };
+  const totalLine = d3.line().curve(d3.curveStepAfter).defined(row => Number.isFinite(row.cumulativeTotalPnlUsd))
+    .x(pointX).y(row => y(row.cumulativeTotalPnlUsd));
+  svg.append('path').datum(timeline).attr('d', totalLine).attr('fill', 'none').attr('stroke', '#f0f1f3').attr('stroke-width', 1.5);
+  const last = timeline.at(-1);
+  svg.append('circle').attr('cx', pointX(last)).attr('cy', y(last.cumulativeTotalPnlUsd)).attr('r', 2.5).attr('fill', '#f0f1f3');
+  endpoints.push({ label: 'Total', value: last.cumulativeTotalPnlUsd, y: y(last.cumulativeTotalPnlUsd), color: '#f0f1f3' });
+  endpoints.sort((a, b) => a.y - b.y);
+  endpoints.forEach((point, index) => { point.labelY = Math.max(point.y, index ? endpoints[index - 1].labelY + (small ? 34 : 28) : 24); });
+  const overflow = Math.max(0, endpoints.at(-1).labelY - (height - 60));
+  endpoints.forEach(point => {
+    const py = point.labelY - overflow;
+    const labelX = right + (small ? 18 : 64);
+    label(point.label, labelX, py + 4, point.color, small ? 10 : 12);
+    label(compactMoney(point.value), small ? labelX : width - 18, py + (small ? 17 : 4), point.color, small ? 10 : 12)
+      .attr('text-anchor', small ? 'start' : 'end');
+  });
+  return { y };
 }
 
 function draw() {
@@ -125,12 +93,12 @@ function draw() {
   const width = Math.max(320, bounds.width);
   const height = Math.max(500, bounds.height);
   const small = width < 700;
-  const left = small ? 38 : Math.min(234, width * .18);
-  const right = width - (small ? 98 : 128);
+  const left = small ? 38 : Math.max(64, width * .07);
+  const right = width - (small ? 130 : 300);
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${width} ${height}`)
     .attr("width", "100%").attr("height", "100%").attr("font-family", FONT)
     .attr("role", "img")
-    .attr("aria-label", `Cumulative weekly P&L attribution ordered by ${ordering.label}, in USD. Gamma–theta, hedge drift and vega overlap on one shared dollar axis. Each Greek has its own blue shade for gains and red shade for losses. The white line is total strategy P&L.`);
+    .attr("aria-label", `Cumulative weekly P&L attribution ordered by ${ordering.label}, in USD. Stepwise bands compose gamma–theta, hedge drift and material IV mark-to-market contributions. Right-side labels show each contribution, with blue and red for positive and negative hedge drift. The white line is total strategy P&L.`);
   if (!chronological.length) {
     svg.append("text").attr("x", width / 2).attr("y", height / 2).attr("text-anchor", "middle")
       .attr("fill", muted).attr("font-size", 12).text("No attribution data");

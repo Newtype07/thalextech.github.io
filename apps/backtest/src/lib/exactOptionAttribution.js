@@ -1,11 +1,11 @@
 import { blackScholesPrice } from "./optionPricing.js";
-import { normalizeVol } from "./optionRisk.js";
+import { blackScholesDelta, normalizeVol, OPTION_PRICING_DAYS_PER_YEAR } from "./optionRisk.js";
 
 const price = (leg, spot, ts, sigma) => blackScholesPrice(leg, spot, ts, sigma > 3 ? sigma * 100 : sigma);
 
 // Calibrate to the actual accounting mark, rather than assume the provider's
 // rounded IV exactly reproduces it under our pricing convention.
-function markState(leg, spot, ts, mark, quotedVol) {
+export function markState(leg, spot, ts, mark, quotedVol) {
   const fallback = Number.isFinite(quotedVol) ? normalizeVol(quotedVol) : 0;
   const intrinsic = leg.optionType === "C" ? Math.max(spot - leg.strike, 0) : Math.max(leg.strike - spot, 0);
   const tolerance = Math.max(1, spot) * 1e-12;
@@ -39,4 +39,33 @@ export function exactOptionAttribution({ leg, previous, current }) {
   const gamma = leg.quantity * (after.modelMark - volMark) - delta;
   const adjustment = leg.quantity * (current.mark - previous.mark) - theta - vega - gamma - delta;
   return { theta, vega, gamma, delta, adjustment };
+}
+
+// Entry-IV waterfall: holds σ fixed at its entry value for the whole cycle
+// (sticky strike). Time → spot only; the gap between the quoted mark and the
+// σ_entry model price is booked separately as IV mark-to-market and vanishes
+// at expiry for every completed cycle. Hedge drift (added by the caller) uses
+// the σ_entry linear delta here, so the vol-mismatch between the hedge sized
+// off the quoted delta and the σ_entry delta lands in drift by design.
+export function entryIvOptionAttribution({ leg, sigma, previous, current }) {
+  const modelPrev = price(leg, previous.spot, previous.ts, sigma);
+  const modelCurr = price(leg, current.spot, current.ts, sigma);
+  const timeMark = price(leg, previous.spot, current.ts, sigma);
+  const yearsToExpiry = (leg.expirationTs - previous.ts) / (OPTION_PRICING_DAYS_PER_YEAR * 86400);
+  const entryDelta = blackScholesDelta({
+    spot: previous.spot,
+    strike: leg.strike,
+    yearsToExpiry,
+    impliedVol: sigma,
+    optionType: leg.optionType,
+  });
+  const delta = Number.isFinite(entryDelta)
+    ? leg.quantity * entryDelta * (current.spot - previous.spot)
+    : 0;
+  const theta = leg.quantity * (timeMark - modelPrev);
+  const gamma = leg.quantity * (modelCurr - timeMark) - delta;
+  const markChange = leg.quantity * (current.mark - previous.mark);
+  const modelChange = leg.quantity * (modelCurr - modelPrev);
+  const ivMtm = markChange - modelChange;
+  return { theta, gamma, delta, ivMtm };
 }

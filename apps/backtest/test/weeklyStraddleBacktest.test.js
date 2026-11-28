@@ -715,6 +715,12 @@ test("cycle attribution rows expose compact reconciled component outcomes", () =
     vannaPnlUsd: -1,
     volgaPnlUsd: 2,
     residualPnlUsd: 4,
+    gammaThetaEntryIvPnlUsd: 0,
+    gammaEntryIvPnlUsd: 0,
+    thetaEntryIvPnlUsd: 0,
+    netDeltaEntryIvPnlUsd: 0,
+    ivMtmPnlUsd: 0,
+    residualEntryIvPnlUsd: 15,
     attributionSteps: 10,
     meanAttributionIntervalHours: 6,
   }]);
@@ -902,12 +908,19 @@ test("batch runs match independent runs across entry hours", () => {
   });
   const attributedCycle = attributed.cycleSummary[0];
   assert.deepEqual(Object.keys(attributedCycle.greekPnl), [
-    "netDelta", "theta", "gamma", "vega", "vanna", "volga", "residual",
+    "netDelta", "theta", "gamma", "vega", "vanna", "volga",
+    "thetaEntryIv", "gammaEntryIv", "netDeltaEntryIv", "ivMtm",
+    "residual", "residualEntryIv",
   ]);
   assert.ok(attributedCycle.attributionSteps > 0);
-  const attributedTotal = Object.values(attributedCycle.greekPnl)
-    .reduce((sum, value) => sum + value, 0);
-  assert.ok(Math.abs(attributedTotal - attributedCycle.cyclePnlUsd) < 1e-9);
+  const prevailingKeys = ["netDelta", "theta", "gamma", "vega", "vanna", "volga", "residual"];
+  const prevailingTotal = prevailingKeys.reduce(
+    (sum, key) => sum + attributedCycle.greekPnl[key], 0);
+  assert.ok(Math.abs(prevailingTotal - attributedCycle.cyclePnlUsd) < 1e-9);
+  const entryIvKeys = ["thetaEntryIv", "gammaEntryIv", "netDeltaEntryIv", "ivMtm", "residualEntryIv"];
+  const entryIvTotal = entryIvKeys.reduce(
+    (sum, key) => sum + attributedCycle.greekPnl[key], 0);
+  assert.ok(Math.abs(entryIvTotal - attributedCycle.cyclePnlUsd) < 1e-9);
   assert.ok(attributedCycle.greekPnlTimeline.length > 1);
   assert.equal(attributedCycle.greekPnlTimeline[0].intervalPnlUsd, 0);
   const timelineTotal = attributedCycle.greekPnlTimeline
@@ -1164,8 +1177,14 @@ test("tolerance summary, detail, execution ledger and attribution agree on hourl
   const attributed = runWeeklyStraddleBacktest({ preparedData,
     config: { ...fixture.config, includeGreekAttribution: true } }).cycleSummary[0];
   assert.ok(Math.abs(attributed.hedgePnlUsd - cycle.hedgePnlUsd) < 1e-9);
-  assert.ok(Math.abs(Object.values(attributed.greekPnl).reduce((sum, value) => sum + value, 0)
-    - cycle.cyclePnlUsd) < 1e-8);
+  const prevailingKeys = ["netDelta", "theta", "gamma", "vega", "vanna", "volga", "residual"];
+  const prevailingTotal = prevailingKeys.reduce(
+    (sum, key) => sum + attributed.greekPnl[key], 0);
+  assert.ok(Math.abs(prevailingTotal - cycle.cyclePnlUsd) < 1e-8);
+  const entryIvKeys = ["thetaEntryIv", "gammaEntryIv", "netDeltaEntryIv", "ivMtm", "residualEntryIv"];
+  const entryIvTotal = entryIvKeys.reduce(
+    (sum, key) => sum + attributed.greekPnl[key], 0);
+  assert.ok(Math.abs(entryIvTotal - cycle.cyclePnlUsd) < 1e-8);
 });
 
 test("tolerance runs ignore the time interval and a cached dataset respects the selected mode", () => {

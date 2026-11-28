@@ -1,13 +1,26 @@
+// Default attribution series: entry-IV. Gamma–theta and hedge drift use σ_entry
+// (sticky strike, per leg) for the whole cycle, and the gap between the quoted
+// mark and the entry-IV model price is booked as IV mark-to-market. For every
+// completed cycle held to expiry the IV MtM bucket collapses to zero, so a
+// non-zero cumulative IV MtM is a leak check, not a risk line.
 const CUMULATIVE_ATTRIBUTION_FIELDS = [
-  ["gammaThetaPnlUsd", "cumulativeGammaThetaPnlUsd"],
-  ["netDeltaPnlUsd", "cumulativeNetDeltaPnlUsd"],
-  ["vegaPnlUsd", "cumulativeVegaPnlUsd"],
+  ["gammaThetaEntryIvPnlUsd", "cumulativeGammaThetaEntryIvPnlUsd"],
+  ["netDeltaEntryIvPnlUsd", "cumulativeNetDeltaEntryIvPnlUsd"],
+  ["ivMtmPnlUsd", "cumulativeIvMtmPnlUsd"],
   ["totalPnlUsd", "cumulativeTotalPnlUsd"],
 ];
 
 export const ATTRIBUTION_PANELS = [
-  { key: "gammaThetaPnlUsd", label: "Gamma–theta" },
-  { key: "netDeltaPnlUsd", label: "Hedge drift" },
+  { key: "gammaThetaEntryIvPnlUsd", label: "Gamma–theta" },
+  { key: "netDeltaEntryIvPnlUsd", label: "Hedge drift" },
+  { key: "ivMtmPnlUsd", label: "IV mark-to-market" },
+];
+
+// The prevailing-IV waterfall remains available for the mark-to-market view
+// on open cycles; completed cycles share the same total P&L.
+export const PREVAILING_ATTRIBUTION_PANELS = [
+  { key: "gammaThetaPnlUsd", label: "Gamma–theta (prevailing IV)" },
+  { key: "netDeltaPnlUsd", label: "Hedge drift (prevailing IV)" },
   { key: "vegaPnlUsd", label: "Vega" },
 ];
 
@@ -84,4 +97,22 @@ export function buildOrderedCumulativeAttribution(cycles, order) {
     points.push({ rank: index + 1, ts: row.exitTs, axisValue: row[key], ...sums });
   });
   return points;
+}
+
+// Composition bands add algebraically, including negative contributions.
+// Hidden buckets retain their place in the sum rather than being reassigned.
+export function buildAttributionComposition(timeline) {
+  const total = timeline.at(-1)?.cumulativeTotalPnlUsd;
+  const bases = timeline.map(() => 0);
+  return CUMULATIVE_ATTRIBUTION_FIELDS.filter(([key]) => key !== 'totalPnlUsd').map(([, key]) => {
+    const points = timeline.map((row, index) => {
+      const value = Number.isFinite(row[key]) ? row[key] : 0;
+      const base = bases[index];
+      bases[index] += value;
+      return { row, base, end: bases[index], value };
+    });
+    const visible = points.some(point => Math.abs(point.value) > 1e-7)
+      && !(key === 'cumulativeIvMtmPnlUsd' && Math.abs(points.at(-1)?.value) < .01 * Math.abs(total));
+    return { key, points, visible };
+  });
 }

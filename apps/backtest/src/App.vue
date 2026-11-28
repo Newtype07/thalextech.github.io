@@ -4,11 +4,15 @@ import CycleHoverPanel from "./components/CycleHoverPanel.vue";
 import { computeZeroMtmContours } from "./lib/zeroMtmContours.js";
 import { blackScholesPrice } from "./lib/optionPricing.js";
 import GreekPnlChart from "./components/GreekPnlChart.vue";
+import BootstrapChart from "./components/BootstrapChart.vue";
 import IvRvChart from "./components/IvRvChart.vue";
 import StyledSelectMenu from "./components/StyledSelectMenu.vue";
 import WeekdayHourHeatmap from "./components/WeekdayHourHeatmap.vue";
 import WeekdayRvBoxplot from "./components/WeekdayRvBoxplot.vue";
 import SweepResultsChart from "./components/SweepResultsChart.vue";
+import MaturityRollSweepChart from "./components/MaturityRollSweepChart.vue";
+import { maturityRollSweepConfigs } from "./lib/maturityRollSweep.js";
+import HedgeSweepChart from "./components/HedgeSweepChart.vue";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
 import StrikeDeltaSweepChart from "./components/StrikeDeltaSweepChart.vue";
@@ -528,8 +532,7 @@ let currentRunSequence = 0;
 const SWEEP_DIMENSIONS = [
   { value: "entry_hour", label: "Entry hour" },
   { value: "entry_weekday", label: "Day of week" },
-  { value: "maturity", label: "Maturity" },
-  { value: "roll_frequency", label: "Roll frequency" },
+  { value: "maturity", label: "Maturity × roll" },
   { value: "hedge_frequency", label: "Hedge frequency" },
   { value: "hedge_tolerance", label: "Delta tolerance" },
   { value: "delta_band", label: "Strike delta" },
@@ -545,6 +548,9 @@ const availableSweepDimensions = computed(() =>
   ),
 );
 const sweepChartComponent = computed(() => ({
+  hedge_frequency: HedgeSweepChart,
+  hedge_tolerance: HedgeSweepChart,
+  maturity: MaturityRollSweepChart,
   entry_hour: EntryHourSweepChart,
   entry_weekday: WeekdayHourSweepChart,
   delta_band: StrikeDeltaSweepChart,
@@ -592,25 +598,13 @@ const sweepConfigs = computed(() => {
     return weekdayHourSweepConfigs(Number(currentMaturity.value.value));
   }
   if (sweepDimension.value === "maturity") {
-    return maturityOptions.value.map((maturity) => ({
-      key: `maturity-${maturity.value}`,
-      label: maturity.label,
-      maturityValue: maturity.value,
-      overrides: maturityConfigOverrides(maturity),
-    }));
+    return maturityRollSweepConfigs(maturityOptions.value);
   }
   if (sweepDimension.value === "hedge_frequency") {
     return HEDGE_FREQUENCY_OPTIONS.map((frequency) => ({
       key: `hedge-${frequency.value}`,
       label: frequency.label,
       overrides: { hedgeEnabled: true, hedgeMode: "time", hedgeIntervalHours: frequency.value },
-    }));
-  }
-  if (sweepDimension.value === "roll_frequency") {
-    return rollDayOptions.value.map((days) => ({
-      key: `roll-${days}`,
-      label: `${days}D`,
-      overrides: { exitMode: "after_days", exitHoldDays: days },
     }));
   }
   if (sweepDimension.value === "hedge_tolerance") {
@@ -775,6 +769,7 @@ const maxDdValue = computed(() => {
 const chartRef = ref(null);
 const sweepChartRef = ref(null);
 const chartMode = ref("weekly");
+const bootstrapBusy = ref(false);
 const attributionOrder = ref("time");
 const attributionRows = ref([]);
 const attributionCycleRows = ref([]);
@@ -977,6 +972,7 @@ const runSweep = async () => {
         hedgePnl: run.summary.cumulativeHedgePnlUsd,
         averageEntryDteDays: run.summary.meanEntryDteDays,
         averageHoldingPeriodDays: run.summary.meanHoldingPeriodDays,
+        annualizedCyclesPerYear: run.summary.annualizedCyclesPerYear,
         averageEntryIv: run.summary.meanEntryImpliedVol,
         maxDrawdown: computeMaxDrawdown(run.cycleSummary),
         cycles: run.counts.closedCycles,
@@ -1002,7 +998,7 @@ const runSweep = async () => {
       onResult: ({ index, result: run }) => {
         if (requestedUnderlying !== underlying.value) return;
         const row = buildSweepResult(run, index);
-        if (row.cycles > 0) {
+        if (row.cycles > 0 || row.rollDays != null) {
           progressiveResults[index] = row;
         }
         sweepResults.value = progressiveResults.filter(Boolean);
@@ -1060,13 +1056,12 @@ const applySweepResult = (cell) => {
     };
   } else if (sweepDimension.value === "maturity") {
     ui.maturityDays = cell.maturityValue;
+    ui.exitMode = "after_days";
+    ui.exitHoldDays = cell.rollDays;
   } else if (sweepDimension.value === "hedge_frequency") {
     ui.hedgeEnabled = true;
     ui.hedgeMode = "time";
     ui.hedgeIntervalHours = cell.config.hedgeIntervalHours;
-  } else if (sweepDimension.value === "roll_frequency") {
-    ui.exitMode = "after_days";
-    ui.exitHoldDays = cell.config.exitHoldDays;
   } else if (sweepDimension.value === "hedge_tolerance") {
     ui.hedgeEnabled = true;
     ui.hedgeMode = "tolerance";
@@ -1114,7 +1109,7 @@ const selectSingleView = (nextChartMode) => {
   });
 };
 
-const STUDY_MODES = ["rv", "iv-rv"];
+const STUDY_MODES = ["iv-rv", "rv"];
 const selectStudy = (nextMode) => {
   switchMode(nextMode);
   requestAnimationFrame(() => {
@@ -1567,9 +1562,7 @@ function handleSavePng(options = {}) {
 
   if (!chartRef.value) return options.onError?.(new Error("No chart is available to copy."));
 
-  const filename = chartMode.value === "greeks"
-    ? `pnl-attribution-${date}.png`
-    : `backtest-${date}.png`;
+  const filename = `${({ bootstrap: "bootstrap", greeks: "pnl-attribution" })[chartMode.value] || "backtest"}-${date}.png`;
   return chartRef.value.exportPng({
     ...options,
     filename,
@@ -1636,7 +1629,7 @@ const highlightDrawdown = ref(false);
 const runDisplay = ref(null);
 const mainRunUpdating = computed(() => Boolean(state.progress || (showDailyPnl.value && attributionLoading.value)));
 const chartExportDisabled = computed(() => mode.value === "single"
-  ? mainRunUpdating.value || attributionLoading.value || !result.value
+  ? mainRunUpdating.value || attributionLoading.value || !result.value || (chartMode.value === "bootstrap" && bootstrapBusy.value)
   : mode.value === "sweep" ? sweepRunning.value || !sweepResults.value.length
   : mode.value === "rv" ? ivRvLoading.value || !rvWeekdayInsights.value
   : ivRvLoading.value || !ivRvRows.value.length);
@@ -1674,7 +1667,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', studyView: STUDY_MODES.includes(mode), attributionView: mode === 'single' && chartMode === 'greeks', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
+  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', studyView: STUDY_MODES.includes(mode), attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
@@ -2169,6 +2162,14 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
               >
                 PnL attribution
               </button>
+              <button
+                type="button"
+                role="menuitem"
+                :class="{ active: mode === 'single' && chartMode === 'bootstrap' }"
+                @click="selectSingleView('bootstrap')"
+              >
+                Bootstrap
+              </button>
             </div>
           </div>
         </div>
@@ -2189,7 +2190,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             ]"
             aria-haspopup="menu"
             :aria-expanded="openMenu === 'study-view'"
-            @click="STUDY_MODES.includes(mode) ? toggleMenu('study-view') : switchMode('rv')"
+            @click="STUDY_MODES.includes(mode) ? toggleMenu('study-view') : switchMode(STUDY_MODES[0])"
           >
             <span>Study</span>
           </button>
@@ -2198,18 +2199,18 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
               <button
                 type="button"
                 role="menuitem"
-                :class="{ active: mode === 'rv' }"
-                @click="selectStudy('rv')"
-              >
-                RV
-              </button>
-              <button
-                type="button"
-                role="menuitem"
                 :class="{ active: mode === 'iv-rv' }"
                 @click="selectStudy('iv-rv')"
               >
                 IV-RV
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                :class="{ active: mode === 'rv' }"
+                @click="selectStudy('rv')"
+              >
+                RV
               </button>
             </div>
           </div>
@@ -2250,7 +2251,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
       <RunHeadlineMetrics v-if="isMainRun" :summary="runDisplay?.summary" :drawdown="runDisplay?.drawdown"
         @highlight-drawdown="highlightDrawdown = $event" />
       <!-- Left metrics column -->
-      <div v-if="mode === 'single' && chartMode !== 'greeks'" class="metricsColumn">
+      <div v-if="mode === 'single' && chartMode === 'weekly'" class="metricsColumn">
         <template v-if="mode === 'single'">
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-1">
             <span id="metric-tooltip-1" class="metricTooltip" role="tooltip">Total cumulative strategy PnL in USD, including option and hedge PnL. This is profit or loss, not the account balance.</span>
@@ -2454,6 +2455,13 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
         >
           {{ attributionError }}
         </div>
+        <BootstrapChart
+          v-else-if="mode === 'single' && chartMode === 'bootstrap'"
+          ref="chartRef"
+          :cycles="result?.cycleSummary || []"
+          :updating="Boolean(state.progress)"
+          @busy="bootstrapBusy = $event"
+        />
         <GreekPnlChart
           v-model:order="attributionOrder"
           v-else-if="
@@ -2476,6 +2484,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             ref="sweepChartRef"
             class="sweepHistogram"
             :rows="sweepResults"
+            v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs } : {}"
             @select="applySweepResult"
           />
           <div v-else class="sweepEmpty">
@@ -4539,6 +4548,10 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   .attributionView .chartColumn { height: max(600px, calc(100dvh - 160px)); }
 }
 /* Study charts share a centered canvas without a metrics sidebar. */
+.app.bootstrapView { height: auto; min-height: 100dvh; }
+.bootstrapView .main { height: auto; padding: 24px 36px 36px; }
+.bootstrapView .chartColumn { width: 100%; max-width: 1480px; margin-inline: auto; gap: 0; }
+@media(max-width: 960px) { .bootstrapView .main { padding: 20px 16px; } }
 .studyView .main { padding: 24px 36px 18px; gap: 0; }
 .studyView .chartColumn { width: 100%; max-width: 1480px; margin-inline: auto; }
 .studyView .sweepHeader { flex-wrap: wrap; gap: 12px 24px; }

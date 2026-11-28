@@ -93,6 +93,9 @@ export const buildWeeklyPnlExportRows = (
     const gammaPnl = greekValue(attribution, cycle, "gammaPnlUsd", "gamma");
     const thetaPnl = greekValue(attribution, cycle, "thetaPnlUsd", "theta");
     const directGammaThetaPnl = Number(attribution?.gammaThetaPnlUsd);
+    const gammaEntryIvPnl = greekValue(attribution, cycle, "gammaEntryIvPnlUsd", "gammaEntryIv");
+    const thetaEntryIvPnl = greekValue(attribution, cycle, "thetaEntryIvPnlUsd", "thetaEntryIv");
+    const directGammaThetaEntryIvPnl = Number(attribution?.gammaThetaEntryIvPnlUsd);
     const row = {
       cycle: finiteOrBlank(cycle.cycle),
       structure: cycle.structure || "",
@@ -185,6 +188,14 @@ export const buildWeeklyPnlExportRows = (
       vanna_pnl_usd: greekValue(attribution, cycle, "vannaPnlUsd", "vanna"),
       volga_pnl_usd: greekValue(attribution, cycle, "volgaPnlUsd", "volga"),
       residual_pnl_usd: greekValue(attribution, cycle, "residualPnlUsd", "residual"),
+      gamma_entry_iv_pnl_usd: gammaEntryIvPnl,
+      theta_entry_iv_pnl_usd: thetaEntryIvPnl,
+      gamma_theta_entry_iv_pnl_usd: Number.isFinite(directGammaThetaEntryIvPnl)
+        ? directGammaThetaEntryIvPnl
+        : gammaEntryIvPnl !== "" && thetaEntryIvPnl !== "" ? gammaEntryIvPnl + thetaEntryIvPnl : "",
+      net_delta_entry_iv_pnl_usd: greekValue(attribution, cycle, "netDeltaEntryIvPnlUsd", "netDeltaEntryIv"),
+      iv_mark_to_market_pnl_usd: greekValue(attribution, cycle, "ivMtmPnlUsd", "ivMtm"),
+      residual_entry_iv_pnl_usd: greekValue(attribution, cycle, "residualEntryIvPnlUsd", "residualEntryIv"),
     };
     for (let index = 0; index < maxLegs; index += 1) {
       Object.assign(row, legColumns(legs[index], index + 1, unit));

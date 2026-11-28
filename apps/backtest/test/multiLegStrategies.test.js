@@ -75,7 +75,11 @@ for (const structure of ['butterfly', 'condor', 'collar']) {
     const detailPrepared = prepareCycleDetailData({ ...fixture, plan: cycle });
     const detail = buildCycleDetail({ plan: cycle, preparedData: detailPrepared, config: fixture.config });
     assert.ok(Math.abs(detail.at(-1).totalPnlUsd - cycle.cyclePnlUsd) < 1e-8);
-    assert.ok(Math.abs(Object.values(cycle.greekPnl).reduce((sum, pnl) => sum + pnl, 0)
+    const prevailingKeys = ["netDelta", "theta", "gamma", "vega", "vanna", "volga", "residual"];
+    assert.ok(Math.abs(prevailingKeys.reduce((sum, key) => sum + cycle.greekPnl[key], 0)
+      - cycle.cyclePnlUsd) < 1e-8);
+    const entryIvKeys = ["thetaEntryIv", "gammaEntryIv", "netDeltaEntryIv", "ivMtm", "residualEntryIv"];
+    assert.ok(Math.abs(entryIvKeys.reduce((sum, key) => sum + cycle.greekPnl[key], 0)
       - cycle.cyclePnlUsd) < 1e-8);
     const preparedData = prepareBacktestData(fixture);
     const batch = runWeeklyStraddleBacktestBatch({ preparedData, runs: [{ config: fixture.config }] });
