@@ -3,6 +3,7 @@ import * as d3 from "d3";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { cyclePreviewPosition } from "../lib/cyclePreviewPosition.js";
 import { cycleCardTitle, pairedContourBands } from "../lib/cycleCard.js";
+import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { buildContourPolylines } from "../lib/zeroMtmContours.js";
 
 const props = defineProps({
@@ -20,16 +21,17 @@ const viewport = reactive({ width: window.innerWidth, height: window.innerHeight
 const title = computed(() => cycleCardTitle(props.cycle, props.underlying));
 const date = d3.utcFormat("%d %b %Y");
 const period = computed(() => `${date(new Date(props.cycle.entryTime))} – ${date(new Date(props.cycle.exitTime))} UTC`);
-const money = value => Number.isFinite(value)
-  ? `${value < 0 ? "−" : value > 0 ? "+" : ""}${d3.format("$,.0f")(Math.abs(value))}` : "—";
+const money = value => formatPnlUsd(value, { signed: true });
 const attribution = computed(() => {
   const last = props.rows.at(-1);
-  return [
+  const metrics = [
     { label: "Total P&L", value: props.cycle.cyclePnlUsd, help: "Option plus hedge P&L for this cycle." },
-    { label: "Theta", value: last?.cumulativeThetaPnlUsd, help: "Cumulative theta attribution from hourly observations." },
-    { label: "Gamma", value: last?.cumulativeGammaPnlUsd, help: "Cumulative gamma attribution from hourly observations." },
-    { label: "Vega", value: last?.cumulativeVegaPnlUsd, help: "Cumulative vega attribution. These three Greeks do not include all P&L components." },
+    { label: "Theta", value: last?.cumulativeThetaPnlUsd, help: "Exact time revaluation from hourly observations, holding spot and IV fixed." },
+    { label: "Gamma", value: last?.cumulativeGammaPnlUsd, help: "Exact nonlinear spot revaluation after time and IV, excluding the opening delta contribution." },
+    { label: "Vega", value: last?.cumulativeVegaPnlUsd, help: "Exact volatility revaluation, including vanna and volga interactions." },
   ];
+  if (Math.abs(last?.cumulativeNetDeltaMtmUsd || 0) > 1e-7) metrics.push({ label: "Hedge drift", value: last.cumulativeNetDeltaMtmUsd, help: "Opening option delta times the spot move plus actual hedge P&L, attributed hourly." });
+  return metrics;
 });
 const panelBox = computed(() => cyclePreviewPosition(props.anchor, viewport));
 const panelStyle = computed(() => Object.fromEntries(

@@ -1,8 +1,9 @@
 <script setup>
 import { computed } from 'vue';
+import { formatPnlUsd } from '../lib/formatPnlUsd.js';
 const props = defineProps({ summary: Object, drawdown: Number });
 const emit = defineEmits(['highlight-drawdown']);
-const usd = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
+const usd = formatPnlUsd;
 const drawdownReturn = computed(() => {
   const notional = props.summary?.initialInvestmentUsd;
   return Number.isFinite(props.drawdown) && Number.isFinite(notional) && notional > 0

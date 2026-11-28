@@ -22,6 +22,8 @@ import {
 } from "./lib/backtestWorkerClient.js";
 import { loadThalexHistory } from "./lib/thalexParquet.js";
 import { isUnderlyingHoldingStructure } from "./lib/underlyingHolding.js";
+import { enrichAttributionCycles } from "./lib/attributionChart.js";
+import { formatPnlUsd } from "./lib/formatPnlUsd.js";
 import { getUnderlying, UNDERLYING_OPTIONS } from "./lib/underlyings.js";
 import { buildDailyPnlRows } from "./lib/dailyPnl.js";
 import {
@@ -688,11 +690,7 @@ const sweepDimensionLabel = computed(
     )?.label || sweepDimension.value,
 );
 
-const formatUsd = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 0,
-});
+const formatUsd = { format: formatPnlUsd };
 
 const formatNumber = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,
@@ -913,6 +911,7 @@ const maxDdValue = computed(() => {
 const chartRef = ref(null);
 const sweepChartRef = ref(null);
 const chartMode = ref("weekly");
+const attributionOrder = ref("time");
 const attributionRows = ref([]);
 const attributionCycleRows = ref([]);
 const attributionLoading = ref(false);
@@ -1306,7 +1305,7 @@ const runCurrent = async () => {
   }
 };
 
-const loadAttribution = ({ resolution = "strategy" } = {}) => {
+const loadAttribution = ({ resolution = "hourly" } = {}) => {
   const sourceResult = result.value;
   if (!sourceResult) return Promise.resolve();
   const hasRequiredResolution =
@@ -1359,7 +1358,11 @@ const loadAttribution = ({ resolution = "strategy" } = {}) => {
               dataRoot: currentUnderlying.value.dataRoot,
             }
           : undefined,
-        config: buildConfig(),
+        config: buildConfig({
+          start: sourceResult.cycleSummary?.[0]?.holdingStartTs != null
+            ? new Date(sourceResult.cycleSummary[0].holdingStartTs * 1000) : range.start,
+          end: sourceResult.dataEnd || range.end,
+        }),
       });
       if (
         attributionSequence !== currentAttributionSequence ||
@@ -1367,7 +1370,7 @@ const loadAttribution = ({ resolution = "strategy" } = {}) => {
       )
         return;
       attributionRows.value = response.result?.timeline || [];
-      attributionCycleRows.value = response.result?.cycles || [];
+      attributionCycleRows.value = enrichAttributionCycles(response.result?.cycles || [], sourceResult.cycleSummary || []);
       attributionResult = sourceResult;
       attributionDataResolution = resolution;
     } catch (error) {
@@ -1851,7 +1854,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
+  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
@@ -2471,7 +2474,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
       <RunHeadlineMetrics v-if="isMainRun" :summary="runDisplay?.summary" :drawdown="runDisplay?.drawdown"
         @highlight-drawdown="highlightDrawdown = $event" />
       <!-- Left metrics column -->
-      <div v-if="mode !== 'sweep'" class="metricsColumn">
+      <div v-if="mode !== 'sweep' && !(mode === 'single' && chartMode === 'greeks')" class="metricsColumn">
         <template v-if="mode === 'single'">
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-1">
             <span id="metric-tooltip-1" class="metricTooltip" role="tooltip">Total cumulative strategy PnL in USD, including option and hedge PnL. This is profit or loss, not the account balance.</span>
@@ -2576,17 +2579,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 
       <!-- Chart area -->
       <div class="chartColumn" :aria-busy="isMainRun && mainRunUpdating">
-        <div v-if="mode === 'single' && !isMainRun" class="chartHeader">
-          <div class="chartTitleRow">
-            <div class="chartTitle">
-              <span>{{ chartTitle }}</span>
-            </div>
-          </div>
-          <div class="chartSubtitle">{{ chartSubtitle }}</div>
-          <div class="chartSourceSubtitle">{{ chartSourceSubtitle }}</div>
-        </div>
-
-        <div v-else-if="mode === 'sweep'" class="sweepHeader">
+        <div v-if="mode === 'sweep'" class="sweepHeader">
           <div>
             <div class="chartTitle">Parameter sweep</div>
             <div
@@ -2774,12 +2767,14 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           {{ attributionError }}
         </div>
         <GreekPnlChart
+          v-model:order="attributionOrder"
           v-else-if="
             mode === 'single' && chartMode === 'greeks'
           "
           ref="chartRef"
           :rows="attributionRows"
           :cycle-rows="attributionCycleRows"
+          :notional-usd="result?.summary?.initialInvestmentUsd"
           :underlying="underlying"
         />
         <div v-else-if="mode === 'sweep'" class="sweepPanel">
@@ -5234,5 +5229,15 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 .sweepView .sweepHeader { flex-wrap: wrap; gap: 16px 24px; }
 .sweepView .sweepControls, .sweepView .sweepDimensionControl { flex-wrap: wrap; height: auto; }
 .sweepView .sweepPanel { flex: auto; overflow: visible; border: 0; border-radius: 0; background: transparent; }
+.sweepView .sweepHistogram { height: auto; max-height: none; overflow-x: auto; overflow-y: hidden; }
+.sweepView .sweepEmpty { min-height: 320px; }
+.sweepView .sweepPerformance { position: static; width: fit-content; margin: 20px 0 0 auto; padding: 0; background: transparent; }
 @media(max-width: 700px) { .sweepView .main { padding: 20px 16px 32px; } }
+.attributionView .main { padding: 24px 36px 18px; gap: 0; }
+.attributionView .chartColumn { gap: 0; }
+@media(max-width: 960px) {
+  .app.attributionView { height: auto; min-height: 100dvh; }
+  .attributionView .main { padding: 20px 16px; }
+  .attributionView .chartColumn { height: max(600px, calc(100dvh - 160px)); }
+}
 </style>

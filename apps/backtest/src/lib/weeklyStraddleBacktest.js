@@ -4,6 +4,7 @@ import {
   OPTION_PRICING_DAYS_PER_YEAR,
   PRECOMPUTED_DELTA_SCALE,
 } from "./optionRisk.js";
+import { exactOptionAttribution } from "./exactOptionAttribution.js";
 import { createHedgeReplay, buildDecisionTimes } from "./hedgeLifecycle.js";
 import { assignUnderlyingHolding, extendUnderlyingHoldingDetail, isUnderlyingHoldingStructure } from "./underlyingHolding.js";
 import { mean, sampleStdDev } from "./statistics.js";
@@ -773,56 +774,36 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
     let thetaPnlIncrementUsd = 0;
     let gammaPnlIncrementUsd = 0;
     let vegaPnlIncrementUsd = 0;
-    let vannaPnlIncrementUsd = 0;
-    let volgaPnlIncrementUsd = 0;
     let deltaPnlIncrementUsd = 0;
     if (
       previousIndexPrice != null &&
       previousTs != null &&
       previousLegQuotes?.length === plan.legs.length
     ) {
-      const dS = indexRow.indexPrice - previousIndexPrice;
-      const dtYears =
-        (indexRow.ts - previousTs) /
-        (OPTION_PRICING_DAYS_PER_YEAR * 86_400);
-      const hasPreviousDeltas = previousLegQuotes.every((quote) => Number.isFinite(quote?.delta));
-      if (hasPreviousDeltas) {
-        const previousOptionDeltaBtc = plan.legs.reduce(
-          (delta, leg, index) => delta + leg.quantity * previousLegQuotes[index].delta,
-          0,
-        );
-        deltaPnlIncrementUsd = previousOptionDeltaBtc * dS
-          + hedgePnlUsd - previousHedgePnlUsd;
-      }
+      // Hedge execution is unchanged. Attribute every observed interval with an
+      // exact time -> IV -> spot waterfall, then combine opening delta with the
+      // actual hedge ledger increment (including any intrabar executions).
+      deltaPnlIncrementUsd = hedgePnlUsd - previousHedgePnlUsd;
       plan.legs.forEach((leg, index) => {
         const previousQuote = previousLegQuotes[index];
         const currentQuote = legQuotes[index]?.quote;
-        if (Number.isFinite(previousQuote?.theta)) {
-          thetaPnlIncrementUsd += leg.quantity * previousQuote.theta * dtYears;
-        }
-        if (Number.isFinite(previousQuote?.gamma)) {
-          gammaPnlIncrementUsd += leg.quantity * 0.5 * previousQuote.gamma * dS ** 2;
-        }
-        const previousVol = previousQuote?.impliedVol;
-        const currentVol = currentQuote?.impliedVol;
-        if (Number.isFinite(previousVol) && Number.isFinite(currentVol)) {
-          const dVol = currentVol - previousVol;
-          if (Number.isFinite(previousQuote?.vega)) {
-            vegaPnlIncrementUsd += leg.quantity * previousQuote.vega * dVol;
-          }
-          if (Number.isFinite(previousQuote?.vanna)) {
-            vannaPnlIncrementUsd += leg.quantity * previousQuote.vanna * dS * dVol;
-          }
-          if (Number.isFinite(previousQuote?.volga)) {
-            volgaPnlIncrementUsd += leg.quantity * 0.5 * previousQuote.volga * dVol ** 2;
-          }
-        }
+        const currentMark = legMarks[index].mark;
+        if (![previousQuote?.markPrice, previousQuote?.delta, currentMark].every(Number.isFinite)) return;
+        const parts = exactOptionAttribution({
+          leg,
+          previous: { spot: previousIndexPrice, ts: previousTs, mark: previousQuote.markPrice,
+            impliedVol: previousQuote.impliedVol, delta: previousQuote.delta },
+          current: { spot: indexRow.indexPrice, ts: indexRow.ts, mark: currentMark,
+            impliedVol: currentQuote?.impliedVol ?? previousQuote.impliedVol },
+        });
+        thetaPnlIncrementUsd += parts.theta;
+        vegaPnlIncrementUsd += parts.vega;
+        gammaPnlIncrementUsd += parts.gamma;
+        deltaPnlIncrementUsd += parts.delta;
       });
       cumulativeThetaPnlUsd += thetaPnlIncrementUsd;
       cumulativeGammaPnlUsd += gammaPnlIncrementUsd;
       cumulativeVegaPnlUsd += vegaPnlIncrementUsd;
-      cumulativeVannaPnlUsd += vannaPnlIncrementUsd;
-      cumulativeVolgaPnlUsd += volgaPnlIncrementUsd;
       cumulativeNetDeltaMtmUsd += deltaPnlIncrementUsd;
       if (Number.isFinite(previousTotalPnlUsd) && Number.isFinite(totalPnlUsd)) {
         cumulativeResidualPnlUsd +=

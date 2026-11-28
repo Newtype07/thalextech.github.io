@@ -2,6 +2,7 @@
 import * as d3 from "d3";
 import { onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
+import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { pnlBarSlots } from "../lib/pnlBarSlots.js";
 import { equityDrawdown } from "../lib/equityDrawdown.js";
 
@@ -17,8 +18,8 @@ const emit = defineEmits(["preview", "preview-end"]);
 const chartRef = ref(null);
 const barClipPrefix = useId();
 const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
-const usd = d3.format("$,.0f");
-const compactUsd = value => `${value < 0 ? "−" : ""}$${d3.format(".3~s")(Math.abs(value)).replace("G", "bn")}`;
+const usd = formatPnlUsd;
+const compactUsd = value => formatPnlUsd(value, { compact: true });
 const date = d3.utcFormat("%d %b %Y");
 const entryDate = row => new Date(row.entryTime);
 const pointDate = row => new Date(row.exitTime || row.entryTime);

@@ -1,0 +1,64 @@
+export const ATTRIBUTION_PANELS = [
+  { key: "gammaThetaPnlUsd", label: "Gamma–theta" },
+  { key: "netDeltaPnlUsd", label: "Hedge drift" },
+  { key: "vegaPnlUsd", label: "Vega" },
+];
+
+export function buildAttributionChart(rows, cycles, notionalUsd) {
+  const timeline = rows.filter(row => Number.isFinite(row.ts) && Number.isFinite(row.indexPrice) && row.indexPrice > 0)
+    .slice().sort((a, b) => a.ts - b.ts);
+  const initialSpot = timeline[0]?.indexPrice;
+  const validNotional = Number.isFinite(notionalUsd) && notionalUsd > 0;
+  return {
+    timeline: timeline.map(row => ({
+      ...row,
+      underlyingIndex: row.indexPrice / initialSpot * 100,
+      strategyIndex: validNotional && Number.isFinite(row.cumulativeTotalPnlUsd)
+        ? 100 + row.cumulativeTotalPnlUsd / notionalUsd * 100 : NaN,
+    })),
+    cycles: cycles.filter(row => Number.isFinite(row.entryTs) && Number.isFinite(row.exitTs) && Number.isFinite(row.totalPnlUsd))
+      .slice().sort((a, b) => a.entryTs - b.entryTs).map(row => ({
+        ...row, entryTime: new Date(row.entryTs * 1000), exitTime: new Date(row.exitTs * 1000),
+      })),
+  };
+}
+
+export function visibleAttributionPanels(cycles) {
+  const panels = ATTRIBUTION_PANELS;
+  return panels.filter(panel => cycles.some(row => Number.isFinite(row[panel.key]) && Math.abs(row[panel.key]) > 1e-7));
+}
+
+export const ATTRIBUTION_ORDERS = [
+  { value: "time", label: "Time" },
+  { value: "total", label: "P&L", key: "totalPnlUsd", extremes: ["Lowest P&L", "Highest P&L"] },
+  { value: "underlying", label: "Move", key: "underlyingMove", extremes: ["Biggest fall", "Biggest rise"] },
+  { value: "iv_rv", label: "IV − RV", key: "ivRvSpread", extremes: ["Lowest IV − RV", "Highest IV − RV"] },
+];
+
+export function enrichAttributionCycles(cycles, sourceCycles) {
+  const source = new Map(sourceCycles.map(row => [`${row.entryTs}|${row.exitTs}`, row]));
+  return cycles.map(row => {
+    const market = source.get(`${row.entryTs}|${row.exitTs}`);
+    const vols = (market?.legs || []).map(leg => leg.entryImpliedVol).filter(Number.isFinite);
+    const averageIv = vols.length && vols.length === market.legs.length ? vols.reduce((sum, v) => sum + (v > 3 ? v / 100 : v), 0) / vols.length : NaN;
+    return {
+      ...row,
+      underlyingMove: Number.isFinite(market?.entryIndexPrice) && market.entryIndexPrice > 0 && Number.isFinite(market.exitIndexPrice)
+        ? market.exitIndexPrice / market.entryIndexPrice - 1 : NaN,
+      ivRvSpread: Number.isFinite(averageIv) && Number.isFinite(market?.sampledRealizedVol)
+        ? averageIv - market.sampledRealizedVol : NaN,
+    };
+  });
+}
+
+export function orderAttributionCycles(cycles, order) {
+  const key = ATTRIBUTION_ORDERS.find(option => option.value === order)?.key;
+  return cycles.slice().sort((a, b) => {
+    if (key) {
+      const aValid = Number.isFinite(a[key]), bValid = Number.isFinite(b[key]);
+      if (aValid !== bValid) return aValid ? -1 : 1;
+      if (aValid && a[key] !== b[key]) return a[key] - b[key];
+    }
+    return a.entryTs - b.entryTs || a.exitTs - b.exitTs;
+  });
+}

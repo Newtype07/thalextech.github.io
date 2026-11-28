@@ -269,3 +269,32 @@ not apply; option premiums remain cash.
 Total P&L includes both option legs and final spot minus initial spot.
 
 CLI example: `--structure collar --target-delta 0.25`.
+
+## P&L attribution
+
+The attribution view loads hourly observations while preserving the strategy's
+hedge schedule and original holding window. A daily 08:00 hedge still trades
+only at 08:00. Each interval fully reprices the options in this fixed order:
+time (theta), implied volatility (vega), then spot. The opening option delta
+contribution plus actual hedge P&L is **Hedge drift**; the remaining spot
+revaluation is gamma. Gamma and theta share one chart row. All three rows use
+the same dollar scale, and a week's total P&L determines its color in every row.
+
+IV is calibrated to the observed option marks under the app's pricing model.
+Vega therefore includes volatility interactions, including vanna and volga;
+those legacy export fields are zero. The components reconcile to quoted-mark
+P&L without a Taylor residual for priceable observations. If a mark violates
+model price bounds or pricing inputs are missing, the legacy residual export field retains this adjustment and numerical roundoff
+for audit. It is not displayed as an attribution row.
+
+Rows zero throughout the period (within $0.0000001 numerical tolerance) are
+hidden. Display amounts smaller than $0.50 are shown as $0; raw exported numbers
+retain their precision. Component totals are rounded independently for display.
+
+Attribution's centered **Order** control switches between chronological Time,
+ascending total cycle P&L, underlying entry-to-exit price return, and entry IV
+minus hedge-sampled realized volatility (both annualized). Time shows the underlying price index in USD, with the area anchored to its
+starting price. Sorted views show the ordering metric in the overview, not a
+reordered cumulative return curve. All views use the same single-line area style. Every
+Greek row follows the same cycle permutation. Missing ordering metrics remain at
+the end and are counted explicitly; those cycles' P&L bars remain visible.
