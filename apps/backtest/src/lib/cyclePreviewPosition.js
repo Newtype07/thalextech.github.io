@@ -2,8 +2,8 @@
 // hovered bar exposed so the user can continue scrubbing without obstruction.
 export function cyclePreviewPosition(anchor, viewport) {
   const gap = 16;
-  let width = Math.min(1020, viewport.width - gap * 2);
-  const height = Math.min(470, viewport.height - gap * 2, Math.max(340, width * 470 / 1020));
+  let width = Math.min(984, viewport.width - gap * 2);
+  const height = Math.min(432, viewport.height - gap * 2, Math.max(300, width * 432 / 984));
   let left = Math.max(gap, Math.min(viewport.width - width - gap, anchor.x - width / 2));
   let top = anchor.y - height - gap;
   if (top < gap) {

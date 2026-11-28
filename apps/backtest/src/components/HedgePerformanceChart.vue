@@ -364,7 +364,7 @@ defineExpose({ exportPng });
 }
 .chart :deep(.cycle-bar) { outline: none; }
 .chart :deep(.pnl-bar) { transition: opacity 140ms ease, filter 140ms ease; }
-.chart :deep(.is-inspecting .cycle-bar:not(.is-active) .pnl-bar) { opacity: .5; filter: blur(.65px); }
+.chart :deep(.is-inspecting .cycle-bar:not(.is-active) .pnl-bar) { opacity: .6; }
 .chart :deep(.cycle-bar.is-active .pnl-bar) { stroke: #eff0f2; stroke-width: 1.6; paint-order: stroke fill; opacity: 1; filter: none; }
 @media(prefers-reduced-motion: reduce) { .chart :deep(.pnl-bar) { transition: none; } }
 </style>

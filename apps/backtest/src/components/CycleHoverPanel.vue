@@ -47,7 +47,7 @@ function draw() {
   const { width, height } = element.getBoundingClientRect();
   if (!width || !height) return;
   const small = width < 500;
-  const left = small ? 8 : 42;
+  const left = small ? 8 : 32;
   const right = width - (small ? 46 : 88);
   const top = 16;
   const bottom = height - 36;
@@ -88,10 +88,10 @@ function draw() {
   const priceLine = d3.line().x(row => x(new Date(row.ts * 1000))).y(row => y(row.indexPrice)).curve(d3.curveStepAfter);
   svg.append("path").datum(rows).attr("d", priceLine).attr("fill", "none")
     .attr("class", "cycle-price-path").attr("stroke", "#eff0f2").attr("stroke-width", 1.25);
-  const radius = d3.scaleSqrt().domain([0, d3.max(trades, trade => Math.abs(trade.quantity)) || 1]).range([0, small ? 7 : 10]);
+  const radius = d3.scaleSqrt().domain([0, d3.max(trades, trade => Math.abs(trade.quantity)) || 1]).range([0, small ? 6 : 7]);
   svg.append("g").selectAll("circle").data(trades).join("circle")
     .attr("cx", trade => x(new Date(trade.ts * 1000))).attr("cy", trade => y(trade.price))
-    .attr("r", trade => Math.max(3.5, radius(Math.abs(trade.quantity))))
+    .attr("r", trade => Math.max(2.5, radius(Math.abs(trade.quantity))))
     .attr("fill", trade => trade.side === "buy" ? "#32d58c" : "#fa5360");
 
   const lastPair = bands.at(-1)?.at(-1);
@@ -107,14 +107,14 @@ function draw() {
     const labelY = Math.max(y(label.value) + 4, previousY + 15);
     previousY = labelY;
     svg.append("text").attr("x", right + (small ? 8 : 10)).attr("y", labelY)
-      .attr("fill", label.primary ? "#eff0f2" : "#898e97").attr("font-size", small ? 11 : 12)
+      .attr("fill", label.primary ? "#eff0f2" : "#898e97").attr("font-size", small ? 9 : 10)
       .text(priceLabel(label.value));
   });
   const ticks = end - start <= 8 * 86400 ? d3.utcDay.range(new Date(start * 1000), new Date((end + 1) * 1000)) : x.ticks(small ? 3 : 6);
   const stride = Math.max(1, Math.ceil(ticks.length / (small ? 3 : 7)));
   ticks.filter((_, index) => index % stride === 0).forEach(time => svg.append("text")
     .attr("x", x(time)).attr("y", height - 5).attr("text-anchor", "middle")
-    .attr("fill", "#898e97").attr("font-size", small ? 10 : 12).text(d3.utcFormat("%d %b")(time)));
+    .attr("fill", "#898e97").attr("font-size", small ? 9 : 10).text(d3.utcFormat("%d %b")(time)));
 }
 function resize() { viewport.width = window.innerWidth; viewport.height = window.innerHeight; }
 function leaveFocus(event) { if (!event.currentTarget.contains(event.relatedTarget)) emit("leave"); }
@@ -145,12 +145,12 @@ watch(() => [props.rows, props.contours, props.loading, props.error], draw, { fl
 </template>
 
 <style scoped>
-.cyclePreview { position: fixed; z-index: 100; display: flex; flex-direction: column; padding: 34px 36px 80px; background: #090b0e; border: 0; border-radius: 12px; color: #eff0f2; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; overflow: auto; }
+.cyclePreview { position: fixed; z-index: 100; display: flex; flex-direction: column; padding: 24px 24px 44px; background: #111418; border: 0; border-radius: 12px; color: #eff0f2; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; overflow: auto; }
 .previewHeader { text-align: center; flex: none; padding: 0 20px; }
-h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.25px; line-height: 1.25; overflow-wrap: anywhere; }
-.previewAttribution { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 24px; row-gap: 6px; margin-top: 10px; color: #898e97; font-size: 14px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+h2 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.25px; line-height: 1.25; overflow-wrap: anywhere; }
+.previewAttribution { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 24px; row-gap: 6px; margin-top: 10px; color: #898e97; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .previewAttribution > span { white-space: nowrap; }
-.previewPlot { flex: 1; min-height: 130px; position: relative; display: flex; margin-top: 44px; }
+.previewPlot { flex: 1; min-height: 130px; position: relative; display: flex; margin-top: 36px; }
 .previewCanvas { flex: 1; min-width: 0; }
 .previewCanvas :deep(svg) { display: block; font-family: inherit; }
 .previewStatus { position: absolute; inset: 0; display: grid; place-content: center; color: #898e97; font-size: 12px; text-align: center; }

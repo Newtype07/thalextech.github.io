@@ -1897,7 +1897,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
+  <main class="app" :class="{ liveRun: isMainRun, cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
@@ -5342,4 +5342,8 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 }
 @media(prefers-reduced-motion: reduce) { .pill, .segment { transition: none; } }
 
+/* The card is teleported outside these layers and remains sharp and bright. */
+.topBar, .main { transition: filter 160ms ease; }
+.cycleCardOpen > .topBar, .cycleCardOpen > .main { filter: blur(1px) brightness(.6); }
+@media(prefers-reduced-motion: reduce) { .topBar, .main { transition: none; } }
 </style>

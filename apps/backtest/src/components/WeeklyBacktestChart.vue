@@ -208,7 +208,7 @@ defineExpose({ exportPng });
 .chart :deep(svg) { display: block; width: 100%; height: 100%; overflow: visible; }
 .chart :deep(rect[tabindex]) { outline: none; }
 .chart :deep(.pnl-bar) { stroke: #000; stroke-width: .5; paint-order: fill stroke; transition: opacity 140ms ease, filter 140ms ease; }
-.chart :deep(.is-inspecting .pnl-bar:not(.is-active)) { opacity: .5; filter: blur(.65px); }
+.chart :deep(.is-inspecting .pnl-bar:not(.is-active)) { opacity: .6; }
 .chart :deep(.pnl-bar.is-active) { stroke: #eff0f2; stroke-width: 3.2; paint-order: fill stroke; opacity: 1; filter: none; }
 @media(prefers-reduced-motion: reduce) { .chart :deep(.pnl-bar) { transition: none; } }
 </style>
