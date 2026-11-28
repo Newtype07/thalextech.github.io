@@ -11,6 +11,9 @@ import VarianceRatioDashboard from "./components/VarianceRatioDashboard.vue";
 import WeekdayHourHeatmap from "./components/WeekdayHourHeatmap.vue";
 import WeekdayRvBoxplot from "./components/WeekdayRvBoxplot.vue";
 import SweepResultsChart from "./components/SweepResultsChart.vue";
+import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
+import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
+import { weekdayHourSweepConfigs } from "./lib/weekdayHourSweep.js";
 import RunHeadlineMetrics from "./components/RunHeadlineMetrics.vue";
 import { equityDrawdown } from "./lib/equityDrawdown.js";
 import WeeklyBacktestChart from "./components/WeeklyBacktestChart.vue";
@@ -605,11 +608,7 @@ const sweepConfigs = computed(() => {
     }));
   }
   if (sweepDimension.value === "entry_weekday") {
-    return WEEKDAY_OPTIONS.map((weekday) => ({
-      key: `weekday-${weekday.value}`,
-      label: weekday.label,
-      overrides: { entryWeekday: weekday.value },
-    }));
+    return weekdayHourSweepConfigs();
   }
   if (sweepDimension.value === "maturity") {
     return maturityOptions.value.map((maturity) => ({
@@ -1021,7 +1020,7 @@ const runSweep = async () => {
       onResult: ({ index, result: run }) => {
         if (requestedUnderlying !== underlying.value) return;
         const row = buildSweepResult(run, index);
-        if (row.weeklyReturns.some(({ pnl }) => pnl !== 0)) {
+        if (row.cycles > 0) {
           progressiveResults[index] = row;
         }
         sweepResults.value = progressiveResults.filter(Boolean);
@@ -1071,6 +1070,7 @@ const applySweepResult = (cell) => {
     ui.entryHourUtc = cell.config.entryHourUtc;
   } else if (sweepDimension.value === "entry_weekday") {
     ui.entryWeekday = cell.config.entryWeekday;
+    ui.entryHourUtc = cell.config.entryHourUtc;
   } else if (sweepDimension.value === "maturity") {
     ui.maturityDays = cell.maturityValue;
   } else if (sweepDimension.value === "hedge_frequency") {
@@ -1698,6 +1698,9 @@ watch([result, pnlChartRows, () => state.progress, attributionLoading], () => {
     rows: pnlChartRows.value,
     granularity: showDailyPnl.value ? "daily" : "cycle",
     summary: result.value.summary,
+    startingNotionalLabel: result.value.summary.sizingMode === "btc"
+      ? `${result.value.summary.btcQuantity} ${underlying.value} notional`
+      : `${formatPnlUsd(result.value.summary.initialInvestmentUsd, { compact: true })} notional`,
     drawdown: drawdown.amount,
     source: chartSourceSubtitle.value,
   };
@@ -2359,35 +2362,18 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 
       <!-- Chart area -->
       <div class="chartColumn" :aria-busy="isMainRun && mainRunUpdating">
-        <div v-if="mode === 'sweep'" class="sweepHeader">
-          <div>
-            <div class="chartTitle">Parameter sweep</div>
-            <div
-              v-if="!sweepResults.length && !sweepRunning"
-              class="chartSubtitle"
-            >
-              Compare one dimension while holding the current strategy settings
-              fixed.
-            </div>
-          </div>
-          <div class="sweepControls">
-            <div
-              class="sweepDimensionControl"
-              role="group"
-              aria-label="Sweep dimension"
-            >
-              <button
-                v-for="dimension in availableSweepDimensions"
-                :key="dimension.value"
-                type="button"
-                :class="{ active: sweepDimension === dimension.value }"
-                :disabled="sweepRunning"
-                @click="sweepDimension = dimension.value"
-              >
-                {{ dimension.label }}
-              </button>
-            </div>
-          </div>
+        <div v-if="mode === 'sweep'" class="sweepVariableToolbar" role="group" aria-label="Sweep dimension">
+          <button
+            v-for="dimension in availableSweepDimensions"
+            :key="dimension.value"
+            type="button"
+            :class="{ active: sweepDimension === dimension.value }"
+            :aria-pressed="sweepDimension === dimension.value"
+            :disabled="sweepRunning"
+            @click="sweepDimension = dimension.value"
+          >
+            {{ dimension.label }}
+          </button>
         </div>
         <div v-else-if="mode === 'iv-rv'" class="sweepHeader">
           <div>
@@ -2519,6 +2505,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           ref="chartRef"
           :rows="runDisplay?.rows || []"
           :granularity="runDisplay?.granularity || 'cycle'"
+          :starting-notional-label="runDisplay?.startingNotionalLabel"
           :highlight-drawdown="highlightDrawdown"
           :drawdown-interval="runDisplay?.drawdownInterval"
           :updating="mainRunUpdating"
@@ -2562,7 +2549,8 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             {{ sweepProgress || "Preparing sweep…" }}
           </div>
 
-          <SweepResultsChart
+          <component
+            :is="sweepDimension === 'entry_hour' ? EntryHourSweepChart : sweepDimension === 'entry_weekday' ? WeekdayHourSweepChart : SweepResultsChart"
             v-else-if="sweepResults.length"
             ref="sweepChartRef"
             class="sweepHistogram"
@@ -4805,8 +4793,13 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 .app.sweepView { height: auto; min-height: 100dvh; }
 .sweepView .main { height: auto; flex: auto; padding: 24px 36px 40px; }
 .sweepView .chartColumn { flex: auto; gap: 24px; }
-.sweepView .sweepHeader { flex-wrap: wrap; gap: 16px 24px; }
-.sweepView .sweepControls, .sweepView .sweepDimensionControl { flex-wrap: wrap; height: auto; }
+.sweepVariableToolbar { display: flex; flex: none; justify-content: center; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 32px; }
+.sweepVariableToolbar button { font: inherit; font-size: 12px; color: #989da7; border: 0; background: transparent; padding: 6px 8px; cursor: pointer; border-radius: 4px; transition: color 120ms ease; }
+.sweepVariableToolbar button.active, .sweepVariableToolbar button:hover:not(:disabled) { color: #f1f2f5; }
+.sweepVariableToolbar button:focus-visible { outline: none; background: #ffffff0d; color: #f1f2f5; }
+.sweepVariableToolbar button:disabled { cursor: default; opacity: .5; }
+@media(max-width: 600px) { .sweepVariableToolbar { gap: 4px; } .sweepVariableToolbar button { font-size: 11px; padding-inline: 6px; } }
+@media(prefers-reduced-motion: reduce) { .sweepVariableToolbar button { transition: none; } }
 .sweepView .sweepPanel { flex: auto; overflow: visible; border: 0; border-radius: 0; background: transparent; }
 .sweepView .sweepHistogram { height: auto; max-height: none; overflow-x: auto; overflow-y: hidden; }
 .sweepView .sweepEmpty { min-height: 320px; }

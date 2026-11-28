@@ -1,8 +1,8 @@
 <script setup>
 import * as d3 from "d3";
-import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
-import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution } from "../lib/attributionChart.js";
+import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution, buildNeutralIvRvAttribution } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 
 const props = defineProps({
@@ -13,6 +13,8 @@ const props = defineProps({
 });
 const chartRef = ref(null);
 const order = defineModel("order", { type: String, default: "time" });
+const ivRvView = ref("cumulative");
+const runTotal = computed(() => props.cycleRows.length ? d3.sum(props.cycleRows, row => Number.isFinite(row.totalPnlUsd) ? row.totalPnlUsd : 0) : NaN);
 const clipPrefix = useId();
 const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
 const muted = "#989da7";
@@ -27,7 +29,7 @@ const GREEK_SERIES = [
 ];
 
 // Overlapping contributions on a shared dollar scale, with explicit value fields.
-function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, small) {
+function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, small, endpointSides = ["right"]) {
   const series = seriesFields.filter(series => series.total || timeline.some(row => Number.isFinite(row[series.key]) && Math.abs(row[series.key]) > 1e-7));
   const values = series.flatMap(series => timeline.map(row => row[series.key]).filter(Number.isFinite));
   const [low, high] = d3.extent([0, ...values]);
@@ -38,7 +40,7 @@ function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, s
     .attr("x", px).attr("y", py).attr("fill", color).attr("font-size", size).text(text);
   svg.append("line").attr("x1", left).attr("x2", right).attr("y1", y(0)).attr("y2", y(0))
     .attr("stroke", "#777f8a").attr("stroke-opacity", .65).attr("stroke-dasharray", "2 4");
-  label("$0", left - 12, y(0) + 4, "#777f8a", 11).attr("text-anchor", "end");
+  if (!endpointSides.includes("left")) label("$0", left - 12, y(0) + 4, "#777f8a", 11).attr("text-anchor", "end");
   const defs = svg.append("defs");
   for (const [sign, top, bottom] of [["positive", y(high + padding), y(0)], ["negative", y(0), y(low - padding)]]) {
     defs.append("clipPath").attr("id", `${clipPrefix}-cumulative-${sign}`).append("rect")
@@ -78,32 +80,38 @@ function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, s
   // All strokes sit above the fills, with the total last for clear hierarchy.
   const endpoints = [];
   for (const seriesEntry of series) {
-    const { key, total, positive, negative } = seriesEntry;
+    const { key, total, positive, negative, lineColor } = seriesEntry;
     const valid = timeline.filter(row => Number.isFinite(row[key]));
     if (!valid.length) continue;
     const line = d3.line().curve(d3.curveMonotoneX).defined(row => Number.isFinite(row[key])).x(pointX).y(row => y(row[key]));
     // Split by the shared zero axis so color always represents the sign of P&L.
     const path = line(timeline);
-    if (total) {
-      svg.append("path").attr("d", path).attr("fill", "none").attr("stroke", "#f0f1f3").attr("stroke-width", 1.15);
+    if (total || lineColor) {
+      svg.append("path").attr("d", path).attr("fill", "none").attr("stroke", lineColor || "#f0f1f3").attr("stroke-width", total ? 1.15 : .85);
     } else {
       for (const [sign, color] of [["positive", positive], ["negative", negative]]) {
         svg.append("path").attr("d", path).attr("fill", "none").attr("stroke", color).attr("stroke-width", .85)
           .attr("clip-path", `url(#${clipPrefix}-cumulative-${sign})`);
       }
     }
-    const last = valid.at(-1);
-    endpoints.push({ ...seriesEntry, value: last[key], y: y(last[key]) });
+    for (const side of endpointSides) {
+      const point = side === "left" ? valid[0] : valid.at(-1);
+      endpoints.push({ ...seriesEntry, side, value: point[key], y: y(point[key]) });
+    }
   }
-  endpoints.sort((a, b) => a.y - b.y);
-  const spacing = 32;
-  endpoints.forEach((point, index) => { point.labelY = Math.max(point.y, index ? endpoints[index - 1].labelY + spacing : 20); });
-  const overflow = Math.max(0, (endpoints.at(-1)?.labelY ?? 0) - (height - 56));
-  endpoints.forEach(point => {
-    const py = point.labelY - overflow;
-    label(point.label, right + 10, py - 3, point.total ? "#f0f1f3" : point.value >= 0 ? point.positive : point.negative, small ? 10 : 12);
-    label(compactMoney(point.value), right + 10, py + 12, "#777f8a", small ? 10 : 11);
-  });
+  for (const side of endpointSides) {
+    const labels = endpoints.filter(point => point.side === side).sort((a, b) => a.y - b.y);
+    labels.forEach((point, index) => { point.labelY = Math.max(point.y, index ? labels[index - 1].labelY + 32 : 20); });
+    const overflow = Math.max(0, (labels.at(-1)?.labelY ?? 0) - (height - 56));
+    labels.forEach(point => {
+      const py = point.labelY - overflow;
+      const px = side === "left" ? left - 12 : right + 10;
+      const anchor = side === "left" ? "end" : "start";
+      label(point.label, px, py - 3, point.total ? "#f0f1f3" : point.lineColor || (point.value >= 0 ? point.positive : point.negative), small ? 10 : 12)
+        .attr("text-anchor", anchor);
+      label(compactMoney(point.value), px, py + 12, "#777f8a", small ? 10 : 11).attr("text-anchor", anchor);
+    });
+  }
   return { y, series };
 }
 
@@ -114,16 +122,18 @@ function draw() {
   const { cycles: chronological } = buildAttributionChart([], props.cycleRows, props.notionalUsd);
   const ordering = ATTRIBUTION_ORDERS.find(option => option.value === order.value) || ATTRIBUTION_ORDERS[0];
   const isTime = ordering.value === "time";
+  const isNeutral = ordering.value === "iv_rv";
+  const perWeek = isNeutral && ivRvView.value === "weekly";
   const bounds = host.getBoundingClientRect();
   const width = Math.max(320, bounds.width);
   const height = Math.max(500, bounds.height);
   const small = width < 700;
-  const left = small ? 38 : Math.min(234, width * .18);
+  const left = small ? (isNeutral ? 96 : 38) : Math.min(234, width * .18);
   const right = width - (small ? 98 : 128);
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${width} ${height}`)
     .attr("width", "100%").attr("height", "100%").attr("font-family", FONT)
     .attr("role", "img")
-    .attr("aria-label", `Cumulative weekly P&L attribution ordered by ${ordering.label}, in USD. Gamma–theta, hedge drift and vega overlap on one shared dollar axis. Each Greek has its own blue shade for gains and red shade for losses. The white line is total strategy P&L.`);
+    .attr("aria-label", `${perWeek ? "Per-week" : "Cumulative weekly"} P&L attribution ordered by ${ordering.label}, in USD. Gamma–theta, hedge drift and vega overlap on one shared dollar axis. Each Greek has its own blue shade for gains and red shade for losses. The white line is total strategy P&L.`);
   if (!chronological.length) {
     svg.append("text").attr("x", width / 2).attr("y", height / 2).attr("text-anchor", "middle")
       .attr("fill", muted).attr("font-size", 12).text("No attribution data");
@@ -131,7 +141,8 @@ function draw() {
   }
   const label = (text, px, py, color = muted, size = 12) => svg.append("text")
     .attr("x", px).attr("y", py).attr("fill", color).attr("font-size", size).text(text);
-  const points = buildOrderedCumulativeAttribution(chronological, ordering.value);
+  const neutral = isNeutral ? buildNeutralIvRvAttribution(chronological) : null;
+  const points = neutral ? neutral.points : buildOrderedCumulativeAttribution(chronological, ordering.value);
   if (isTime) {
     const startTs = points[0].ts;
     const endTs = points.at(-1).ts;
@@ -144,22 +155,47 @@ function draw() {
         .attr("text-anchor", "middle"));
     return;
   }
-  const x = d3.scaleLinear().domain([0, points.length - 1]).range([left, right]);
-  drawAttributionSeries(svg, points, GREEK_SERIES.map(series => ({ ...series, key: series.cumulativeKey })), x, row => x(row.rank), height, small);
+  if (neutral && !neutral.leftCount && !neutral.rightCount) {
+    label("No IV − RV observations available", width / 2, height / 2).attr("text-anchor", "middle");
+    return;
+  }
+  const x = d3.scaleLinear().domain([0, Math.max(1, points.length - 1)]).range([left, right]);
+  const seriesFields = GREEK_SERIES.map(series => ({ ...series,
+    key: perWeek ? series.key : series.cumulativeKey,
+    ...(isNeutral ? { lineColor: series.total ? "#f0f1f3" : series.key === "vegaPnlUsd" ? series.negative : series.positive } : {}),
+  }));
+  const observations = perWeek ? points.filter(point => !point.anchor) : points;
+  const sides = neutral ? [...(neutral.leftCount ? ["left"] : []), ...(neutral.rightCount ? ["right"] : [])] : ["right"];
+  const { y, series } = drawAttributionSeries(svg, observations, seriesFields, x, row => x(row.rank), height, small, sides);
+  if (perWeek) {
+    for (const entry of series) {
+      svg.append("g").selectAll("circle").data(observations.filter(point => Number.isFinite(point[entry.key])))
+        .join("circle").attr("cx", point => x(point.rank)).attr("cy", point => y(point[entry.key])).attr("r", 1.5)
+        .attr("fill", entry.lineColor).append("title")
+        .text(point => `${d3.utcFormat("%d %b %Y")(point.exitTime)} · ${entry.label} ${formatPnlUsd(point[entry.key])}`);
+    }
+  }
   const finite = points.filter(point => Number.isFinite(point.axisValue));
-  const missing = points.slice(1).filter(point => !Number.isFinite(point.axisValue)).length;
+  const missing = neutral ? neutral.unavailable.length : points.slice(1).filter(point => !Number.isFinite(point.axisValue)).length;
   const formatMetric = value => ordering.value === "total" ? compactMoney(value)
     : ordering.value === "iv_rv" ? `${d3.format("+.0f")(value * 100).replace("+0", "0")} vol pts`
     : d3.format("+.0%")(value).replace("+0%", "0%");
   const crossing = finite.findIndex(point => point.axisValue >= 0);
-  let zeroRank;
-  if (crossing >= 0 && finite[0].axisValue <= 0) {
-    const after = finite[crossing], before = finite[Math.max(0, crossing - 1)];
-    zeroRank = after.axisValue === before.axisValue ? after.rank
+  let zeroRank = neutral?.anchorRank;
+  if (neutral || (crossing >= 0 && finite[0].axisValue <= 0)) {
+    const after = finite[Math.max(0, crossing)], before = finite[Math.max(0, crossing - 1)];
+    if (!neutral) zeroRank = after.axisValue === before.axisValue ? after.rank
       : before.rank + (after.rank - before.rank) * -before.axisValue / (after.axisValue - before.axisValue);
     svg.append("line").attr("x1", x(zeroRank)).attr("x2", x(zeroRank)).attr("y1", 14).attr("y2", height - 46)
       .attr("stroke", "#777f8a").attr("stroke-opacity", .45).attr("stroke-dasharray", "2 4");
-    label(ordering.value === "underlying" ? `${props.underlying} move` : ordering.label, x(zeroRank) + 6, 25, "#777f8a", 11);
+    if (neutral) {
+      if (!small) {
+        label(`← RV > IV · ${neutral.leftCount} weeks`, left + 4, 12, "#777f8a", 10);
+        label(`IV ≥ RV · ${neutral.rightCount} weeks →`, right - 4, 12, "#777f8a", 10).attr("text-anchor", "end");
+      }
+      label(perWeek ? "IV = RV" : "IV = RV · all lines start here", x(zeroRank) + 7, 25, "#777f8a", small ? 9 : 10);
+      if (!perWeek) svg.append("circle").attr("cx", x(zeroRank)).attr("cy", y(0)).attr("r", 3).attr("fill", "#f0f1f3");
+    } else label(ordering.value === "underlying" ? `${props.underlying} move` : ordering.label, x(zeroRank) + 6, 25, "#777f8a", 11);
   }
   // Equal spacing represents sorted weeks; ticks name the observed metric at each rank.
   const ticks = [];
@@ -183,12 +219,16 @@ function draw() {
     seen.add(tick.rank);
     label(formatMetric(tick.value), x(tick.rank), height - 25, muted, 11).attr("text-anchor", "middle");
   });
-  label(missing ? `Sorted weeks · ${missing} unavailable at right (included in totals)` : "Sorted weeks · cumulative P&L", (left + right) / 2, height - 1, "#707782", 11)
+  const footer = neutral
+    ? missing ? `${missing} weeks unclassified · ${compactMoney(d3.sum(neutral.unavailable, row => row.totalPnlUsd))} excluded from arms`
+      : `IV − RV, vol points (ranked) · ${perWeek ? "weekly P&L" : "cumulative from neutral"}`
+    : missing ? `Sorted weeks · ${missing} unavailable at right (included in totals)` : "Sorted weeks · cumulative P&L";
+  label(footer, (left + right) / 2, height - 1, "#707782", 11)
     .attr("text-anchor", "middle");
 }
 onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(chartRef.value); });
 onBeforeUnmount(() => resizeObserver?.disconnect());
-watch(() => [props.rows, props.cycleRows, props.notionalUsd, props.underlying, order.value], draw, { flush: "post" });
+watch(() => [props.rows, props.cycleRows, props.notionalUsd, props.underlying, order.value, ivRvView.value], draw, { flush: "post" });
 function exportPng({ filename = "greek-pnl-attribution.png", scale = 4, padding = 24, title = "", subtitle = "", source = "", metrics = [] } = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
   if (svgEl) exportTitledChart({ svgEl, title, subtitle, source, metrics, filename, scale, padding, background: "#090b0e" });
@@ -203,13 +243,22 @@ defineExpose({ exportPng });
         :class="{ active: order === option.value }" :aria-pressed="order === option.value"
         :title="option.value === 'iv_rv' ? 'Entry IV minus hedge-sampled realized volatility, both annualized' : undefined"
         @click="order = option.value">{{ option.label }}</button>
+      <div v-if="order === 'iv_rv'" class="viewToolbar" role="group" aria-label="Attribution view">
+        <span class="orderLabel">View</span>
+        <button type="button" :class="{ active: ivRvView === 'cumulative' }" :aria-pressed="ivRvView === 'cumulative'" @click="ivRvView = 'cumulative'">Cumulative</button>
+        <button type="button" :class="{ active: ivRvView === 'weekly' }" :aria-pressed="ivRvView === 'weekly'" @click="ivRvView = 'weekly'">Per week</button>
+      </div>
     </div>
+    <div v-if="order === 'iv_rv'" class="runTotal">Run P&L <span>{{ compactMoney(runTotal) }}</span></div>
     <div ref="chartRef" class="greekChart"></div>
   </div>
 </template>
 <style scoped>
 .attributionLayout { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 540px; }
-.orderToolbar { display: flex; flex: none; justify-content: center; align-items: center; gap: 12px; min-height: 32px; margin-bottom: 12px; }
+.orderToolbar { display: flex; flex-wrap: wrap; flex: none; justify-content: center; align-items: center; gap: 12px; min-height: 32px; margin-bottom: 12px; }
+.viewToolbar { display: flex; align-items: center; gap: 8px; margin-left: 16px; }
+.runTotal { text-align: center; color: #777f8a; font-size: 11px; margin-bottom: 8px; }
+.runTotal span { color: #f0f1f3; margin-left: 6px; }
 .orderLabel { font-size: 12px; color: #6f7783; margin-right: 4px; }
 .orderToolbar button { font: inherit; font-size: 12px; color: #989da7; border: 0; background: transparent; padding: 6px 8px; cursor: pointer; border-radius: 4px; transition: color 120ms ease; }
 .orderToolbar button.active, .orderToolbar button:hover { color: #f1f2f5; }

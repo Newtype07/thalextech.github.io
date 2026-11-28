@@ -1,3 +1,10 @@
+const CUMULATIVE_ATTRIBUTION_FIELDS = [
+  ["gammaThetaPnlUsd", "cumulativeGammaThetaPnlUsd"],
+  ["netDeltaPnlUsd", "cumulativeNetDeltaPnlUsd"],
+  ["vegaPnlUsd", "cumulativeVegaPnlUsd"],
+  ["totalPnlUsd", "cumulativeTotalPnlUsd"],
+];
+
 export const ATTRIBUTION_PANELS = [
   { key: "gammaThetaPnlUsd", label: "Gamma–theta" },
   { key: "netDeltaPnlUsd", label: "Hedge drift" },
@@ -69,19 +76,44 @@ export function buildOrderedCumulativeAttribution(cycles, order) {
   const key = order === "time" ? "exitTs" : ATTRIBUTION_ORDERS.find(option => option.value === order)?.key;
   const ordered = orderAttributionCycles(cycles, order);
   if (!key || !ordered.length) return [];
-  const fields = [
-    ["gammaThetaPnlUsd", "cumulativeGammaThetaPnlUsd"],
-    ["netDeltaPnlUsd", "cumulativeNetDeltaPnlUsd"],
-    ["vegaPnlUsd", "cumulativeVegaPnlUsd"],
-    ["totalPnlUsd", "cumulativeTotalPnlUsd"],
-  ];
-  const sums = Object.fromEntries(fields.map(([, cumulative]) => [cumulative, 0]));
+  const sums = Object.fromEntries(CUMULATIVE_ATTRIBUTION_FIELDS.map(([, cumulative]) => [cumulative, 0]));
   const points = [{ rank: 0, ts: ordered[0].entryTs, axisValue: ordered[0][key], ...sums }];
   ordered.forEach((row, index) => {
-    for (const [field, cumulative] of fields) {
+    for (const [field, cumulative] of CUMULATIVE_ATTRIBUTION_FIELDS) {
       if (Number.isFinite(row[field])) sums[cumulative] += row[field];
     }
     points.push({ rank: index + 1, ts: row.exitTs, axisValue: row[key], ...sums });
   });
   return points;
+}
+
+// Start both arms at neutral and add whole weeks while moving away from IV = RV.
+// The left arm is a reverse cumulative sum, not a subtraction from the right.
+export function buildNeutralIvRvAttribution(cycles) {
+  const sorted = orderAttributionCycles(cycles, "iv_rv");
+  const valid = sorted.filter(row => Number.isFinite(row.ivRvSpread));
+  const unavailable = sorted.filter(row => !Number.isFinite(row.ivRvSpread));
+  const negative = valid.filter(row => row.ivRvSpread < 0);
+  const nonnegative = valid.filter(row => row.ivRvSpread >= 0);
+  const zero = Object.fromEntries(CUMULATIVE_ATTRIBUTION_FIELDS.map(([, cumulative]) => [cumulative, 0]));
+  const anchorRank = negative.length;
+  const anchor = { rank: anchorRank, axisValue: 0, anchor: true, ...zero,
+    ...Object.fromEntries(CUMULATIVE_ATTRIBUTION_FIELDS.map(([field]) => [field, 0])) };
+  const left = [];
+  const leftSums = { ...zero }, rightSums = { ...zero };
+  for (let index = negative.length - 1; index >= 0; index--) {
+    const row = negative[index];
+    for (const [field, cumulative] of CUMULATIVE_ATTRIBUTION_FIELDS) {
+      if (Number.isFinite(row[field])) leftSums[cumulative] += row[field];
+    }
+    left.push({ ...row, rank: index, axisValue: row.ivRvSpread, ...leftSums });
+  }
+  const right = nonnegative.map((row, index) => {
+    for (const [field, cumulative] of CUMULATIVE_ATTRIBUTION_FIELDS) {
+      if (Number.isFinite(row[field])) rightSums[cumulative] += row[field];
+    }
+    return { ...row, rank: anchorRank + index + 1, axisValue: row.ivRvSpread, ...rightSums };
+  });
+  return { points: [...left.reverse(), anchor, ...right], anchorRank,
+    leftCount: negative.length, rightCount: nonnegative.length, unavailable };
 }

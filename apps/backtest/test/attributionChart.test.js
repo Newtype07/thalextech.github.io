@@ -122,3 +122,55 @@ test('Time accumulates once per completed week at its exit timestamp with the sa
   }
   assert.deepEqual(buildOrderedCumulativeAttribution([], 'time'), []);
 });
+
+test('neutral IV-RV arms accumulate outward with original P&L signs and reconcile to the run', async () => {
+  const { buildNeutralIvRvAttribution } = await import('../src/lib/attributionChart.js');
+  const cycles = [
+    { entryTs: 3, exitTs: 4, ivRvSpread: -.1, totalPnlUsd: -5, gammaThetaPnlUsd: -4, netDeltaPnlUsd: 1, vegaPnlUsd: -2 },
+    { entryTs: 1, exitTs: 2, ivRvSpread: -.3, totalPnlUsd: -9, gammaThetaPnlUsd: -8, netDeltaPnlUsd: 2, vegaPnlUsd: -3 },
+    { entryTs: 7, exitTs: 8, ivRvSpread: .4, totalPnlUsd: 20, gammaThetaPnlUsd: 22, netDeltaPnlUsd: 2, vegaPnlUsd: -4 },
+    { entryTs: 5, exitTs: 6, ivRvSpread: .1, totalPnlUsd: 10, gammaThetaPnlUsd: 12, netDeltaPnlUsd: 1, vegaPnlUsd: -3 },
+  ];
+  const snapshot = structuredClone(cycles);
+  const { points, anchorRank, leftCount, rightCount, unavailable } = buildNeutralIvRvAttribution(cycles);
+  assert.equal(anchorRank, 2);
+  assert.equal(leftCount, 2);
+  assert.equal(rightCount, 2);
+  assert.equal(unavailable.length, 0);
+  assert.deepEqual(points.map(point => point.rank), [0, 1, 2, 3, 4]);
+  assert.deepEqual(points.map(point => point.axisValue), [-.3, -.1, 0, .1, .4]);
+  assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [-14, -5, 0, 10, 30]);
+  assert.deepEqual(points.map(point => point.cumulativeVegaPnlUsd), [-5, -2, 0, -3, -7]);
+  assert.equal(points[anchorRank].anchor, true);
+  for (const [field, cumulative] of [['totalPnlUsd', 'cumulativeTotalPnlUsd'], ['gammaThetaPnlUsd', 'cumulativeGammaThetaPnlUsd'], ['netDeltaPnlUsd', 'cumulativeNetDeltaPnlUsd'], ['vegaPnlUsd', 'cumulativeVegaPnlUsd']]) {
+    assert.equal(points[0][cumulative] + points.at(-1)[cumulative], cycles.reduce((sum, row) => sum + row[field], 0));
+  }
+  assert.equal(points[0].totalPnlUsd, -9); // Raw weekly values remain available for Per week.
+  assert.deepEqual(cycles, snapshot);
+});
+
+test('neutral split assigns zero-spread weeks once and reports unknown spreads separately', async () => {
+  const { buildNeutralIvRvAttribution } = await import('../src/lib/attributionChart.js');
+  const result = buildNeutralIvRvAttribution([
+    { entryTs: 1, exitTs: 2, ivRvSpread: NaN, totalPnlUsd: 50 },
+    { entryTs: 3, exitTs: 4, ivRvSpread: 0, totalPnlUsd: 10 },
+    { entryTs: 5, exitTs: 6, ivRvSpread: 0, totalPnlUsd: 20 },
+  ]);
+  assert.equal(result.leftCount, 0);
+  assert.equal(result.rightCount, 2);
+  assert.equal(result.anchorRank, 0);
+  assert.deepEqual(result.points.map(point => point.cumulativeTotalPnlUsd), [0, 10, 30]);
+  assert.equal(result.unavailable.length, 1);
+  assert.equal(result.points.at(-1).cumulativeTotalPnlUsd + result.unavailable[0].totalPnlUsd, 80);
+});
+
+test('neutral arms handle a single side and empty input without inventing weeks', async () => {
+  const { buildNeutralIvRvAttribution } = await import('../src/lib/attributionChart.js');
+  const left = buildNeutralIvRvAttribution([{ entryTs: 1, exitTs: 2, ivRvSpread: -.1, totalPnlUsd: -5 }]);
+  assert.deepEqual(left.points.map(point => point.cumulativeTotalPnlUsd), [-5, 0]);
+  assert.equal(left.rightCount, 0);
+  const empty = buildNeutralIvRvAttribution([]);
+  assert.equal(empty.leftCount + empty.rightCount, 0);
+  assert.equal(empty.points.length, 1);
+  assert.equal(empty.points[0].cumulativeTotalPnlUsd, 0);
+});

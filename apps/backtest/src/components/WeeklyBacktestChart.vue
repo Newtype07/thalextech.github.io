@@ -9,6 +9,7 @@ import { equityDrawdown } from "../lib/equityDrawdown.js";
 const props = defineProps({
   rows: { type: Array, default: () => [] },
   granularity: { type: String, default: "cycle" },
+  startingNotionalLabel: { type: String, default: "" },
   highlightDrawdown: Boolean,
   drawdownInterval: Object,
   updating: Boolean,
@@ -34,7 +35,7 @@ function draw() {
   const width = Math.max(280, measuredWidth);
   const height = Math.max(300, measuredHeight);
   const small = width < 600;
-  const left = small ? 28 : 74;
+  const left = small ? 62 : 74;
   const right = width - (small ? 68 : 105);
   const top = 22;
   const equityBottom = height * .72;
@@ -76,7 +77,12 @@ function draw() {
       .attr("stroke-width", props.highlightDrawdown ? 2.4 : 1.7);
   }
   const labels = svg.append("g").attr("font-size", small ? 11 : 13).attr("fill", "#898e97");
-  labels.append("text").attr("x", left - 12).attr("y", y(0) + 4).attr("text-anchor", "end").text("$0");
+  const notionalLabel = labels.append("text").attr("x", left - 12).attr("y", y(0) + 4)
+    .attr("text-anchor", "end").attr("fill", "#f0f1f3");
+  notionalLabel.append("tspan").text(props.startingNotionalLabel.replace(/\s+notional$/, ""));
+  if (props.startingNotionalLabel) notionalLabel.append("tspan")
+    .attr("x", left - 12).attr("dy", small ? 12 : 14)
+    .attr("font-size", small ? 8.5 : 9.5).text("notional");
   const last = points.at(-1);
   svg.append("circle").attr("cx", x(last.time)).attr("cy", y(last.value)).attr("r", 3).attr("fill", "#f0f1f3");
   svg.append("text").attr("x", right + 12).attr("y", y(last.value) + 5)
@@ -173,7 +179,7 @@ watch(() => props.activeCycle, highlightBar);
 let resizeObserver;
 onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(chartRef.value); });
 onUnmounted(() => resizeObserver?.disconnect());
-watch(() => [props.rows, props.granularity, props.highlightDrawdown, props.drawdownInterval, props.updating], draw);
+watch(() => [props.rows, props.granularity, props.startingNotionalLabel, props.highlightDrawdown, props.drawdownInterval, props.updating], draw);
 
 function exportPng({
   filename = "backtest.png",
