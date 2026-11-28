@@ -35,7 +35,6 @@ import {
   buildHourlyRvHeatmap,
   buildHourlyRvWeekdayGroups,
   loadIvRvHistory,
-  summarizeIvRvRows,
   summarizeRvWeekdayGroups,
 } from "./lib/ivRv.js";
 import { buildWeeklyPnlCsv, downloadCsv } from "./lib/weeklyPnlCsv.js";
@@ -448,9 +447,6 @@ const ivRvSourceLatestLabel = computed(() => {
     ? `${new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
     : "—";
 });
-const ivRvStats = computed(() => summarizeIvRvRows(ivRvRows.value));
-const formatVol = (value) =>
-  Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "—";
 const aggregateVol = (values, metric) => {
   const sorted = values
     .filter(Number.isFinite)
@@ -1854,7 +1850,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
+  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', studyView: STUDY_MODES.includes(mode), attributionView: mode === 'single' && chartMode === 'greeks', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
@@ -2474,7 +2470,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
       <RunHeadlineMetrics v-if="isMainRun" :summary="runDisplay?.summary" :drawdown="runDisplay?.drawdown"
         @highlight-drawdown="highlightDrawdown = $event" />
       <!-- Left metrics column -->
-      <div v-if="mode !== 'sweep' && !(mode === 'single' && chartMode === 'greeks')" class="metricsColumn">
+      <div v-if="mode === 'single' && chartMode !== 'greeks'" class="metricsColumn">
         <template v-if="mode === 'single'">
           <div class="metric" tabindex="0" aria-describedby="metric-tooltip-1">
             <span id="metric-tooltip-1" class="metricTooltip" role="tooltip">Total cumulative strategy PnL in USD, including option and hedge PnL. This is profit or loss, not the account balance.</span>
@@ -2502,79 +2498,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             <div class="metricLabel">MAX DRAWDOWN</div>
           </div>
         </template>
-        <template v-else-if="mode === 'iv-rv' && ivRvStats">
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-9">
-            <span id="metric-tooltip-9" class="metricTooltip" role="tooltip">Mean annualized at-the-money implied volatility for the selected tenor over the displayed observations.</span>
-            <div class="metricValue">{{ formatVol(ivRvStats.averageIv) }}</div>
-            <div class="metricLabel">AVERAGE ATM IV</div>
-          </div>
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-10">
-            <span id="metric-tooltip-10" class="metricTooltip" role="tooltip">Mean annualized Parkinson realized volatility, estimated from high-low price ranges, over the displayed observations.</span>
-            <div class="metricValue">{{ formatVol(ivRvStats.averageRv) }}</div>
-            <div class="metricLabel">AVERAGE PARKINSON RV</div>
-          </div>
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-11">
-            <span id="metric-tooltip-11" class="metricTooltip" role="tooltip">Mean implied volatility minus mean Parkinson realized volatility over the displayed observations. The difference is in percentage points.</span>
-            <div class="metricValue">{{ formatVol(ivRvStats.difference) }}</div>
-            <div class="metricLabel">AVERAGE IV MINUS RV</div>
-          </div>
-        </template>
-        <template v-else-if="mode === 'rv' && rvWeekdayInsights">
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-12">
-            <span id="metric-tooltip-12" class="metricTooltip" role="tooltip">Mean annualized hourly Parkinson realized volatility across the observations included in the weekday analysis.</span>
-            <div class="metricValue">
-              {{ formatVol(rvWeekdayInsights.average) }}
-            </div>
-            <div class="metricLabel">AVERAGE HOURLY RV</div>
-          </div>
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-13">
-            <span id="metric-tooltip-13" class="metricTooltip" role="tooltip">Weekday with the lowest median annualized hourly Parkinson realized volatility. The label below shows that median.</span>
-            <div class="metricValue">{{ rvWeekdayInsights.lowest.label }}</div>
-            <div class="metricLabel">
-              LOWEST MEDIAN · {{ formatVol(rvWeekdayInsights.lowest.median) }}
-            </div>
-          </div>
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-14">
-            <span id="metric-tooltip-14" class="metricTooltip" role="tooltip">Weekday with the highest median annualized hourly Parkinson realized volatility. The label below shows that median.</span>
-            <div class="metricValue">{{ rvWeekdayInsights.highest.label }}</div>
-            <div class="metricLabel">
-              HIGHEST MEDIAN · {{ formatVol(rvWeekdayInsights.highest.median) }}
-            </div>
-          </div>
-        </template>
-        <template v-else-if="mode === 'iv' && ivHeatmapInsights">
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-15">
-            <span id="metric-tooltip-15" class="metricTooltip" role="tooltip">{{ `${ivHeatmapMetric === 'median' ? 'Median' : 'Mean'} annualized ${ivMeasureLabel} across the filtered observations.` }}</span>
-            <div class="metricValue">
-              {{ formatVol(ivHeatmapInsights.average) }}
-            </div>
-            <div class="metricLabel">
-              {{ ivHeatmapMetric === "median" ? "MEDIAN" : "AVERAGE" }}
-              {{ ivMeasureLabel }}
-            </div>
-          </div>
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-16">
-            <span id="metric-tooltip-16" class="metricTooltip" role="tooltip">UTC weekday and hour bucket with the lowest selected mean or median constant-maturity implied volatility over the filtered observations.</span>
-            <div class="metricValue">
-              {{ ivHeatmapInsights.lowest.weekdayLabel }}
-              {{ String(ivHeatmapInsights.lowest.hour).padStart(2, "0") }}:00
-            </div>
-            <div class="metricLabel">
-              LOWEST BUCKET · {{ formatVol(ivHeatmapInsights.lowest.average) }}
-            </div>
-          </div>
-          <div class="metric" tabindex="0" aria-describedby="metric-tooltip-17">
-            <span id="metric-tooltip-17" class="metricTooltip" role="tooltip">UTC weekday and hour bucket with the highest selected mean or median constant-maturity implied volatility over the filtered observations.</span>
-            <div class="metricValue">
-              {{ ivHeatmapInsights.highest.weekdayLabel }}
-              {{ String(ivHeatmapInsights.highest.hour).padStart(2, "0") }}:00
-            </div>
-            <div class="metricLabel">
-              HIGHEST BUCKET ·
-              {{ formatVol(ivHeatmapInsights.highest.average) }}
-            </div>
-          </div>
-        </template>
+
       </div>
 
       <!-- Chart area -->
@@ -5239,5 +5163,12 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   .app.attributionView { height: auto; min-height: 100dvh; }
   .attributionView .main { padding: 20px 16px; }
   .attributionView .chartColumn { height: max(600px, calc(100dvh - 160px)); }
+}
+/* Study charts share a centered canvas without a metrics sidebar. */
+.studyView .main { padding: 24px 36px 18px; gap: 0; }
+.studyView .chartColumn { width: 100%; max-width: 1480px; margin-inline: auto; }
+.studyView .sweepHeader { flex-wrap: wrap; gap: 12px 24px; }
+@media(max-width: 960px) {
+  .studyView .main { padding: 20px 16px; }
 }
 </style>
