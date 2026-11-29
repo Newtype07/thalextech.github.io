@@ -160,14 +160,6 @@ function draw() {
       });
   });
   highlightBar(props.activeCycle);
-  if (props.highlightDrawdown && dd) {
-    const drawdownLabel = Number.isFinite(dd.notionalUsd) && dd.notionalUsd > 0
-      ? d3.format(".1%")(dd.amount / dd.notionalUsd)
-      : usd(dd.amount);
-    svg.append("text").attr("x", (left + right) / 2).attr("y", 14).attr("text-anchor", "middle")
-      .attr("fill", "#a7adb7").attr("font-size", small ? 10 : 12)
-      .text(`Max drawdown ${drawdownLabel} · ${date(new Date(dd.start))} – ${date(new Date(dd.end))}`);
-  }
 }
 // Highlight marks without rebuilding the SVG or moving keyboard focus.
 function highlightBar(active) {

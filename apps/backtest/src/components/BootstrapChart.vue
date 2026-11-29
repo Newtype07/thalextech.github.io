@@ -7,7 +7,7 @@ import { exportTitledChart } from '../lib/exportTitledChart.js';
 const props = defineProps({ cycles: { type: Array, default: () => [] }, updating: Boolean });
 const emit = defineEmits(['busy']);
 const view = ref('paths');
-const method = ref('resample');
+const method = defineModel('method', { type: String, default: 'resample' });
 const seed = ref(42);
 const simulation = ref(null);
 const running = ref(false);

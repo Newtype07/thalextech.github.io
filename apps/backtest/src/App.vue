@@ -769,6 +769,7 @@ const chartRef = ref(null);
 const sweepChartRef = ref(null);
 const chartMode = ref("weekly");
 const bootstrapBusy = ref(false);
+const bootstrapMethod = ref("resample");
 const attributionOrder = ref("time");
 const attributionRows = ref([]);
 const attributionCycleRows = ref([]);
@@ -1109,6 +1110,15 @@ const selectSingleView = (nextChartMode) => {
     if (document.activeElement instanceof HTMLElement)
       document.activeElement.blur();
   });
+};
+
+const exploreRun = (question) => {
+  if (question === "attribution") {
+    selectSingleView("greeks");
+  } else {
+    bootstrapMethod.value = question === "drawdown" ? "shuffle" : "resample";
+    selectSingleView("bootstrap");
+  }
 };
 
 const STUDY_MODES = ["iv-rv", "rv"];
@@ -2132,49 +2142,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
       <div class="spacer"></div>
 
       <div class="segmented">
-        <div class="viewMenu">
-          <button
-            type="button"
-            :class="[
-              'segment',
-              'viewMenuTrigger',
-              { active: mode === 'single' },
-            ]"
-            aria-haspopup="menu"
-            :aria-expanded="openMenu === 'single-view'"
-            @click="mode === 'single' ? toggleMenu('single-view') : switchMode('single')"
-          >
-            <span>Single run</span>
-          </button>
-          <div v-if="openMenu === 'single-view'" class="viewDropdown" role="menu" aria-label="Single run view">
-            <div class="viewDropdownSurface">
-              <button
-                type="button"
-                role="menuitem"
-                :class="{ active: mode === 'single' && chartMode === 'weekly' }"
-                @click="selectSingleView('weekly')"
-              >
-                {{ showDailyPnl ? "Daily PnL" : "PnL by cycle" }}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                :class="{ active: mode === 'single' && chartMode === 'greeks' }"
-                @click="selectSingleView('greeks')"
-              >
-                PnL attribution
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                :class="{ active: mode === 'single' && chartMode === 'bootstrap' }"
-                @click="selectSingleView('bootstrap')"
-              >
-                Bootstrap
-              </button>
-            </div>
-          </div>
-        </div>
         <button
           type="button"
           :class="['segment', { active: mode === 'sweep' }]"
@@ -2251,7 +2218,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 
     <div class="main">
       <RunHeadlineMetrics v-if="isMainRun" :summary="runDisplay?.summary" :drawdown="runDisplay?.drawdown"
-        @highlight-drawdown="highlightDrawdown = $event" />
+        @highlight-drawdown="highlightDrawdown = $event" @explore="exploreRun" />
       <!-- Left metrics column -->
       <div v-if="mode === 'single' && chartMode === 'weekly'" class="metricsColumn">
         <template v-if="mode === 'single'">
@@ -2286,6 +2253,9 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 
       <!-- Chart area -->
       <div class="chartColumn" :aria-busy="isMainRun && mainRunUpdating">
+        <div v-if="!isMainRun" class="backtestReturn">
+          <button type="button" @click="selectSingleView('weekly')">Back to backtest</button>
+        </div>
         <div v-if="mode === 'sweep'" class="sweepVariableToolbar" role="group" aria-label="Sweep dimension">
           <button
             v-for="dimension in availableSweepDimensions"
@@ -2455,6 +2425,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           {{ attributionError }}
         </div>
         <BootstrapChart
+          v-model:method="bootstrapMethod"
           v-else-if="mode === 'single' && chartMode === 'bootstrap'"
           ref="chartRef"
           :cycles="result?.cycleSummary || []"
@@ -4142,6 +4113,14 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   gap: 20px;
   min-height: 0;
 }
+
+.backtestReturn { display: flex; flex: none; justify-content: center; padding: 0 0 8px; }
+.backtestReturn button { border: 0; background: transparent; color: #898e97; font: inherit; font-size: 11px; padding: 8px 16px; cursor: pointer; opacity: 0; transition: opacity 180ms ease, color 120ms ease; }
+.backtestReturn:hover button, .backtestReturn:focus-within button { opacity: 1; }
+.backtestReturn button:hover, .backtestReturn button:focus-visible { color: #f1f2f5; }
+.backtestReturn button:focus-visible { outline: 1px solid #898e97; outline-offset: 2px; }
+@media(hover: none), (pointer: coarse) { .backtestReturn button { opacity: 1; } }
+@media(prefers-reduced-motion: reduce) { .backtestReturn button { transition: none; } }
 
 .chartHeader {
   display: flex;
