@@ -1,10 +1,10 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { cyclePnlSample } from '../lib/bootstrap.js';
+import { bootstrapCycleSample } from '../lib/bootstrap.js';
 import { drawBootstrapChart } from '../lib/bootstrapChart.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
 
-const props = defineProps({ cycles: { type: Array, default: () => [] }, updating: Boolean });
+const props = defineProps({ cycles: { type: Array, default: () => [] }, cyclesPerYear: Number, updating: Boolean });
 const emit = defineEmits(['busy']);
 const view = ref('paths');
 const method = defineModel('method', { type: String, default: 'resample' });
@@ -13,7 +13,7 @@ const simulation = ref(null);
 const running = ref(false);
 const error = ref('');
 const chartRef = ref(null);
-const values = computed(() => cyclePnlSample(props.cycles));
+const sample = computed(() => bootstrapCycleSample(props.cycles));
 const effectiveMethod = computed(() => view.value === 'timing' ? 'shuffle' : method.value);
 const views = [{ value: 'paths', label: 'PnL paths' }, { value: 'timing', label: 'Timing of edge' }];
 const methods = [{ value: 'shuffle', label: 'Shuffle order' }, { value: 'resample', label: 'Bootstrap with replacement' }];
@@ -34,7 +34,8 @@ function simulate() {
   chartRef.value?.replaceChildren();
   error.value = '';
   setBusy(false);
-  if (props.updating || values.value.length < 4) return;
+  const { values, cycleReturns } = sample.value;
+  if (props.updating || values.length < 4) return;
   setBusy(true);
   try {
     const current = new Worker(new URL('../lib/bootstrap.worker.js', import.meta.url), { type: 'module' });
@@ -53,10 +54,13 @@ function simulate() {
       error.value = 'Could not run the simulation. Try a new sample.';
       setBusy(false);
     };
-    current.postMessage({ values: values.value, options: { method: effectiveMethod.value, count: 10000, seed: seed.value } });
+    current.postMessage({
+      values,
+      options: { method: effectiveMethod.value, count: 10000, seed: seed.value, cycleReturns, cyclesPerYear: props.cyclesPerYear },
+    });
   } catch (cause) { error.value = cause.message; setBusy(false); }
 }
-watch([values, effectiveMethod, seed, () => props.updating], simulate, { immediate: true });
+watch([sample, effectiveMethod, seed, () => props.cyclesPerYear, () => props.updating], simulate, { immediate: true });
 watch([simulation, view], async () => {
   await nextTick();
   draw();
@@ -83,7 +87,7 @@ defineExpose({ exportPng });
     </div>
     <p v-if="updating || running" class="status" role="status">{{ updating ? 'Updating strategy returns…' : 'Simulating 10,000 paths…' }}</p>
     <p v-else-if="error" class="status" role="alert">{{ error }}</p>
-    <p v-else-if="values.length < 4" class="status">At least four completed cycles are needed.</p>
+    <p v-else-if="sample.values.length < 4" class="status">At least four completed cycles are needed.</p>
     <div ref="chartRef" class="canvas"></div>
 
   </section>
@@ -101,6 +105,7 @@ defineExpose({ exportPng });
 .secondary span { color: #858c97; padding: 7px 4px; }
 .canvas { width: 100%; overflow-x: auto; }
 .canvas :deep(svg) { display: block; width: 100%; min-width: 700px; height: auto; }
+.canvas :deep(.bootstrapResample) { min-width: 0; }
 @media (min-width: 961px) {
   .canvas { flex: 1; height: 0; min-height: 0; overflow: hidden; }
   .canvas :deep(svg) { width: 100%; height: 100%; min-width: 0; }

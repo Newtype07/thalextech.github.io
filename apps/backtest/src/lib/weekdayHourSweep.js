@@ -41,3 +41,9 @@ export function buildWeekdayHourSweep(rows) {
     result: results.get(`${day.value}-${hour}`) ?? null,
   })));
 }
+
+export const WEEKDAY_HOUR_GRID = {
+  label: 'Weekday and entry hour',
+  rings: SWEEP_WEEKDAYS,
+  buildCells: buildWeekdayHourSweep,
+};

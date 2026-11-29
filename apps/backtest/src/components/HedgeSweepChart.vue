@@ -1,16 +1,18 @@
 <script setup>
 import "./sweepChart.css";
-import { createSweepColors } from "../lib/sweepColors.js";
+import { createSweepColors, DEFAULT_SWEEP_COLOR } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
 import { buildHedgeSweep } from "../lib/hedgeSweep.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
+import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
-const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
+const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLOR }, rows: { type: Array, default: () => [] } });
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
+const fitTypography = useSweepTypography(chartRef);
 let activeKey;
 const usd = value => formatPnlUsd(value, { compact: true });
 
@@ -41,7 +43,6 @@ function draw() {
     .reduce((winner, row) => !winner || (props.colorBy === "volatility" ? colors.value(row) < colors.value(winner) : colors.value(row) > colors.value(winner)) ? row : winner, null)
     ?? rows.find(row => row.observations > 0);
   const readout = appendSweepReadout(plot);
-  text(`${rows[0].tolerance ? "Tighter tolerance" : "More frequent hedging"} inside · ${rows[0].tolerance ? "looser tolerance" : "less frequent hedging"} outside`, cx, 763, "#a3a9b3", 18);
   const arcs = [];
   const labels = [];
   function inspect(row, inspecting = false) {
@@ -86,7 +87,7 @@ function draw() {
   svg.on("pointerleave", () => inspect(null)).on("focusout", event => {
     if (!host.contains(event.relatedTarget)) inspect(null);
   });
-
+  fitTypography();
 }
 onMounted(draw);
 watch(() => [props.rows, props.colorBy], draw, { flush: "post" });

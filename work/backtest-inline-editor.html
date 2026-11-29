@@ -1,0 +1,215 @@
+<div id="backtest-layout-preview" class="viz-carousel" aria-label="Backtest layouts">
+  <section data-variant="Inline editor" aria-label="Backtest with an inline editor">
+    <div class="bt-screen"></div>
+  </section>
+  <section data-variant="Data below the chart" aria-label="Backtest with Data below the chart" hidden>
+    <div class="bt-screen"></div>
+  </section>
+  <template id="bt-screen-template">
+    <header class="bt-toolbar" aria-label="Strategy settings">
+      <button type="button" data-group="Instrument" aria-expanded="false"><strong>BTC short straddle · 7D ATM</strong></button>
+      <button type="button" data-group="Hedge" aria-expanded="false">Hedge <span>Daily 08:00</span></button>
+      <button type="button" data-group="Entry" aria-expanded="false">Entry <span>Fri 08:00</span></button>
+      <button type="button" data-group="Roll" aria-expanded="false">Roll <span>7D</span></button>
+      <button type="button" data-group="Data" aria-expanded="true">Data <span data-period-short>Dec 25 – Nov 26</span></button>
+    </header>
+    <section class="bt-editor" aria-label="Settings editor">
+      <div class="bt-settings"></div>
+      <button type="button" class="bt-done">Done</button>
+    </section>
+    <dl class="bt-metrics">
+      <div><dt>Annual return</dt><dd>31%</dd></div>
+      <div><dt>Sharpe</dt><dd>2.2</dd></div>
+      <div><dt>Max drawdown</dt><dd>−9.6%</dd></div>
+    </dl>
+    <figure class="bt-chart" aria-label="Illustrative cumulative PnL and cycle returns">
+      <svg viewBox="0 0 960 225" preserveAspectRatio="none" role="img" aria-label="Illustrative rising cumulative PnL above mixed positive and negative cycle returns">
+        <path class="bt-pnl" d="M1 158H19V151H35V154H48V143H110V137H132V140H152V130H180V115H214V121H254V107H274V98H302V101H335V90H370V75H390V83H418V77H439V89H456V97H489V85H520V80H551V67H590V72H623V58H660V45H684V52H711V38H744V41H772V32H800V38H827V28H860V20H883V27H921V15H959" fill="none" vector-effect="non-scaling-stroke"/>
+        <path class="bt-axis" d="M0 190H960" fill="none" vector-effect="non-scaling-stroke"/>
+        <path class="bt-up" d="M18 185h12v5H18z M60 174h12v16H60z M103 167h12v23h-12z M145 180h12v10h-12z M188 170h12v20h-12z M217 176h12v14h-12z M267 177h12v13h-12z M320 167h12v23h-12z M365 176h12v14h-12z M395 163h12v27h-12z M485 176h12v14h-12z M522 181h12v9h-12z M561 165h12v25h-12z M603 177h12v13h-12z M644 166h12v24h-12z M697 165h12v25h-12z M727 175h12v15h-12z M774 176h12v14h-12z M816 181h12v9h-12z M859 173h12v17h-12z M906 179h12v11h-12z M944 181h12v9h-12z"/>
+        <path class="bt-down" d="M37 190h12v8H37z M78 190h12v11H78z M126 190h12v7h-12z M164 190h12v15h-12z M237 190h12v10h-12z M290 190h12v18h-12z M342 190h12v9h-12z M417 190h12v13h-12z M442 190h12v22h-12z M466 190h12v16h-12z M508 190h12v9h-12z M542 190h12v8h-12z M586 190h12v13h-12z M622 190h12v19h-12z M672 190h12v10h-12z M750 190h12v13h-12z M793 190h12v16h-12z M836 190h12v9h-12z M884 190h12v14h-12z M923 190h12v8h-12z"/>
+      </svg>
+      <figcaption><span>Dec 2025</span><span>Jun 2026</span><span>Nov 2026</span></figcaption>
+    </figure>
+    <div class="bt-period-slot"></div>
+    <div class="bt-period">
+      <div class="bt-period-caption"><output class="bt-period-value">4 Dec 2025 – 26 Nov 2026</output><button type="button" class="bt-reset">All data</button></div>
+      <div class="bt-track">
+        <input type="range" min="0" max="780" value="423" aria-label="Start of data range">
+        <input type="range" min="0" max="780" value="780" aria-label="End of data range">
+      </div>
+    </div>
+  </template>
+</div>
+<style>
+  #backtest-layout-preview .bt-screen {
+    --bt-bg: #090b0e; --bt-ink: #eef0f3; --bt-muted: #a0a6ae; --bt-rule: #2b3037;
+    background: var(--bt-bg); color: var(--bt-ink); color-scheme: dark;
+    font: 400 14px / 1.4 "Helvetica Neue", Helvetica, sans-serif;
+    min-height: 486px; padding: 0 clamp(12px, 3vw, 32px) 22px; box-sizing: border-box;
+  }
+  #backtest-layout-preview .bt-toolbar { display: flex; flex-wrap: wrap; gap: 0 19px; align-items: center; min-height: 57px; }
+  #backtest-layout-preview button {
+    color: var(--bt-muted); background: transparent; border: 0; padding: 6px 0;
+    cursor: pointer; font: inherit;
+  }
+  #backtest-layout-preview button:hover, #backtest-layout-preview button[aria-expanded="true"],
+  #backtest-layout-preview button span, #backtest-layout-preview button strong { color: var(--bt-ink); }
+  #backtest-layout-preview [data-group] { border-bottom: 1px solid transparent; }
+  #backtest-layout-preview [data-group][aria-expanded="true"] { border-color: var(--bt-muted); }
+  #backtest-layout-preview .bt-editor {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+    padding: 12px 0 13px; border-block: 1px solid var(--bt-rule);
+  }
+  #backtest-layout-preview .bt-editor[hidden] { display: none; }
+  #backtest-layout-preview .bt-settings { width: min(100%, 540px); min-width: 0; }
+  #backtest-layout-preview .bt-field { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 4px 0; align-items: center; }
+  #backtest-layout-preview select { font: inherit; max-width: 100%; }
+  #backtest-layout-preview .bt-period-caption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; column-gap: 8px; }
+  #backtest-layout-preview .bt-period-caption button { font-size: 13px; }
+  #backtest-layout-preview .bt-track {
+    position: relative; display: grid; align-items: center; height: 22px;
+    margin-inline: 6px;
+  }
+  #backtest-layout-preview .bt-track::before {
+    content: ""; height: 2px; background: linear-gradient(to right, var(--bt-rule) var(--start, 54.2%), var(--bt-muted) var(--start, 54.2%) var(--end, 100%), var(--bt-rule) var(--end, 100%));
+  }
+  #backtest-layout-preview .bt-track input {
+    appearance: none; position: absolute; inset: 0 -6px; width: calc(100% + 12px);
+    margin: 0; background: transparent; pointer-events: none;
+  }
+  #backtest-layout-preview .bt-track input::-webkit-slider-thumb {
+    appearance: none; background: var(--bt-ink); border: 0; width: 12px; height: 12px;
+    border-radius: 50%; pointer-events: auto; cursor: ew-resize;
+  }
+  #backtest-layout-preview .bt-track input::-moz-range-thumb {
+    background: var(--bt-ink); border: 0; width: 12px; height: 12px;
+    border-radius: 50%; pointer-events: auto; cursor: ew-resize;
+  }
+  #backtest-layout-preview .bt-metrics {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px; margin: 26px auto 20px; max-width: 576px; text-align: center;
+  }
+  #backtest-layout-preview .bt-metrics div { display: flex; flex-direction: column-reverse; gap: 3px; }
+  #backtest-layout-preview .bt-metrics dt, #backtest-layout-preview figcaption { color: var(--bt-muted); font-size: 12px; }
+  #backtest-layout-preview .bt-metrics dd { margin: 0; font-size: clamp(22px, 3vw, 30px); font-variant-numeric: tabular-nums; }
+  #backtest-layout-preview .bt-chart { margin: 0; }
+  #backtest-layout-preview .bt-chart svg { display: block; width: 100%; height: 215px; }
+  #backtest-layout-preview .bt-pnl { stroke: var(--bt-ink); stroke-width: 1.5; }
+  #backtest-layout-preview .bt-axis { stroke: var(--bt-rule); }
+  #backtest-layout-preview .bt-up { fill: #789fb8; }
+  #backtest-layout-preview .bt-down { fill: #a55855; }
+  #backtest-layout-preview figcaption { display: flex; justify-content: space-between; }
+  #backtest-layout-preview .bt-period-slot:not(:empty) { margin-top: 15px; padding-top: 5px; border-top: 1px solid var(--bt-rule); }
+  @media (max-width: 540px) {
+    #backtest-layout-preview .bt-toolbar { column-gap: 13px; padding-block: 6px; }
+    #backtest-layout-preview .bt-toolbar [data-group="Instrument"] { flex-basis: 100%; text-align: left; }
+    #backtest-layout-preview .bt-metrics { margin-block: 20px 12px; }
+    #backtest-layout-preview .bt-chart svg { height: 160px; }
+  }
+  @media (pointer: coarse) {
+    #backtest-layout-preview button { min-height: 44px; }
+  }
+</style>
+<script>
+  (() => {
+    const root = document.getElementById("backtest-layout-preview");
+    const template = root.querySelector("#bt-screen-template");
+    const fields = {
+      Instrument: [["Underlying", "Bitcoin", "ETH"], ["Side", "Short", "Long"], ["Structure", "Straddle", "Strangle", "Iron condor"], ["Maturity", "7D", "14D", "30D"]],
+      Hedge: [["Method", "Time-based", "Delta tolerance", "Off"], ["Frequency", "Daily 08:00", "12h", "6h"]],
+      Entry: [["Entry day", "Fri", "Mon", "Tue", "Wed", "Thu", "Daily"], ["Entry hour · UTC", "08:00", "00:00", "12:00", "16:00"]],
+      Roll: [["Roll every", "7D", "14D", "30D"]]
+    };
+    const base = Date.UTC(2024, 9, 7);
+    const day = 86400000;
+    const dateFormat = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", year: "numeric", timeZone: "UTC"});
+    const shortFormat = new Intl.DateTimeFormat("en-GB", {month: "short", year: "2-digit", timeZone: "UTC"});
+
+    for (const screen of root.querySelectorAll(".bt-screen")) {
+      const below = screen.parentElement.dataset.variant === "Data below the chart";
+      screen.append(template.content.cloneNode(true));
+      const toolbar = screen.querySelector(".bt-toolbar");
+      const buttons = [...toolbar.querySelectorAll("[data-group]")];
+      const editor = screen.querySelector(".bt-editor");
+      const settings = screen.querySelector(".bt-settings");
+      const period = screen.querySelector(".bt-period");
+      const periodSlot = screen.querySelector(".bt-period-slot");
+      const periodShort = screen.querySelector("[data-period-short]");
+      const periodValue = screen.querySelector(".bt-period-value");
+      const track = screen.querySelector(".bt-track");
+      const [start, end] = track.querySelectorAll("input");
+      const values = Object.fromEntries(Object.entries(fields).map(([name, group]) => [name, group.map(([, value]) => value)]));
+      let current = null;
+
+      function show(group) {
+        current = current === group ? null : group;
+        editor.hidden = !current;
+        for (const button of buttons) {
+          button.setAttribute("aria-expanded", String(button.dataset.group === current));
+        }
+        if (current === "Data") {
+          settings.replaceChildren(period);
+          return;
+        }
+        if (!below) period.remove();
+        settings.replaceChildren();
+        if (!current) return;
+        const name = current;
+        for (const [index, [label, ...options]] of fields[name].entries()) {
+          const field = document.createElement("label");
+          field.className = "bt-field";
+          const select = document.createElement("select");
+          for (const option of options) select.add(new Option(option, option));
+          select.value = values[name][index];
+          select.addEventListener("change", () => {
+            values[name][index] = select.value;
+            const trigger = buttons.find(button => button.dataset.group === name);
+            const [first, second, third, fourth] = values[name];
+            const summary = {
+              Instrument: () => `${first === "Bitcoin" ? "BTC" : first} ${second.toLowerCase()} ${third.toLowerCase()} · ${fourth} ATM`,
+              Hedge: () => first === "Time-based" ? second : first,
+              Entry: () => [first, second].join(" "),
+              Roll: () => first
+            };
+            trigger.querySelector("strong, span").textContent = summary[name]();
+          });
+          field.append(label, select);
+          settings.append(field);
+        }
+      }
+
+      function updateRange(changed) {
+        if (+start.value > +end.value) changed.value = changed === start ? end.value : start.value;
+        const first = new Date(base + +start.value * day);
+        const last = new Date(base + +end.value * day);
+        start.setAttribute("aria-valuetext", dateFormat.format(first));
+        end.setAttribute("aria-valuetext", dateFormat.format(last));
+        periodValue.textContent = `${dateFormat.format(first)} – ${dateFormat.format(last)}`;
+        periodShort.textContent = +start.value === 0 && end.value === end.max ? "All" : `${shortFormat.format(first)} – ${shortFormat.format(last)}`;
+        track.style.setProperty("--start", `${100 * start.value / start.max}%`);
+        track.style.setProperty("--end", `${100 * end.value / end.max}%`);
+      }
+      for (const button of buttons) button.addEventListener("click", () => show(button.dataset.group));
+      screen.querySelector(".bt-done").addEventListener("click", () => {
+        const active = buttons.find(button => button.dataset.group === current);
+        show(null);
+        active?.focus();
+      });
+      for (const input of [start, end]) input.addEventListener("input", () => updateRange(input));
+      screen.querySelector(".bt-reset").addEventListener("click", () => {
+        start.value = 0;
+        end.value = end.max;
+        updateRange(start);
+      });
+      updateRange(start);
+      if (below) {
+        buttons.find(button => button.dataset.group === "Data").remove();
+        periodSlot.append(period);
+        show(null);
+      } else {
+        show("Data");
+      }
+    }
+  })();
+</script>

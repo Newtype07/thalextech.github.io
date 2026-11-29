@@ -2,19 +2,59 @@ import * as d3 from 'd3';
 import { formatPnlUsd } from './formatPnlUsd.js';
 
 const money = value => formatPnlUsd(value, { compact: true });
+const formatSharpe = d3.format('.2f');
+
+function drawResampleReadout(svg, result, { left, pnlRight, sharpeRight, top }) {
+  const group = svg.append('g').attr('role', 'group')
+    .attr('aria-label', 'Final P&L and annualized Sharpe summary');
+  const label = (value, x, y, color, anchor = 'start') => group.append('text')
+    .attr('x', x).attr('y', y).attr('fill', color).attr('font-size', 12)
+    .attr('text-anchor', anchor).text(value);
+  const headerColor = '#a9afb9';
+  label('Final P&L', pnlRight, top, headerColor, 'end');
+  label('Annualized Sharpe', sharpeRight, top, headerColor, 'end');
+
+  const { finalPnlStats, sharpeStats } = result;
+  const rows = [
+    { name: 'Actual', pnl: result.actual.total, sharpe: sharpeStats?.actual },
+    ...[['Average', 'average'], ['P10', 'p10'], ['P25', 'p25'], ['Median', 'median'], ['P75', 'p75'], ['P95', 'p95']]
+      .map(([name, key]) => ({ name, pnl: finalPnlStats[key], sharpe: sharpeStats?.[key] })),
+  ];
+  rows.forEach(({ name, pnl, sharpe }, index) => {
+    const y = top + 28 * (index + 1) + (index >= 2 ? 8 : 0);
+    const color = index === 0 ? '#f0f1f3' : headerColor;
+    label(name, left, y, color);
+    label(money(pnl), pnlRight, y, color, 'end');
+    label(Number.isFinite(sharpe) ? formatSharpe(sharpe) : '—', sharpeRight, y, color, 'end');
+  });
+  label('Percentiles ranked separately', left, top + 232, '#858c97');
+  if (sharpeStats && sharpeStats.paths < result.count) {
+    label('Sharpe uses paths with nonzero volatility', left, top + 250, '#858c97');
+  }
+}
+
 export function drawBootstrapChart(host, result, view) {
   host.replaceChildren();
   if (!result) return;
   const bounds = host.getBoundingClientRect();
   const width = Math.max(320, bounds.width || 1200);
-  const height = Math.max(280, bounds.height || 640);
   const small = width < 700;
+  const timing = view === 'timing';
+  const resample = !timing && result.method === 'resample';
+  const stackReadout = resample && small;
+  const height = Math.max(stackReadout ? 560 : resample ? 310 : 280, bounds.height || 640);
   const svg = d3.select(host).append('svg').attr('viewBox', `0 0 ${width} ${height}`)
     .attr('width', '100%').attr('height', '100%')
     .attr('font-family', '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr('role', 'img').attr('aria-label', `Bootstrap ${view}. Actual strategy in white; simulations in grey. Path views use steps at completed-cycle ends; the dashed guide is fitted expected P&L. All values in USD.`);
+  if (resample) {
+    svg.classed('bootstrapResample', true)
+      .attr('aria-label', 'Bootstrap P&L paths in USD. The summary compares final P&L and annualized Sharpe percentiles.');
+  }
   const left = small ? 38 : Math.max(64, width * .07);
-  const right = width - (small ? 130 : 300), top = 24, bottom = height - 46;
+  const right = width - (stackReadout ? 18 : small ? 130 : 300);
+  const top = 24;
+  const bottom = height - (stackReadout ? 330 : 46);
   const text = (value, x, y, color = '#858c97', size = 12, anchor = 'start') => svg.append('text')
     .attr('x', x).attr('y', y).attr('fill', color).attr('font-size', size).attr('text-anchor', anchor).text(value);
   const numericScale = (values, range) => {
@@ -29,7 +69,6 @@ export function drawBootstrapChart(host, result, view) {
     svg.append('line').attr('x1', x1).attr('x2', x2).attr('y1', y1).attr('y2', y2)
       .attr('stroke', '#777f8a').attr('stroke-opacity', .7).attr('stroke-dasharray', '2 4');
   }
-  const timing = view === 'timing';
   const trend = step => timing ? result.actual.total * step / result.observations : 0;
   const actual = result.actual.path.map((pnl, step) => ({ step, pnl: pnl - trend(step) }));
   const bands = result.bands.map(point => ({ ...point, p05: point.p05 - trend(point.step), p25: point.p25 - trend(point.step), p75: point.p75 - trend(point.step), p95: point.p95 - trend(point.step) }));
@@ -79,12 +118,26 @@ export function drawBootstrapChart(host, result, view) {
       const note = text(message, left + 12, top + 12, '#b8bdc6', 12);
       note.append('title').text(`Two-sided permutation test of the difference in mean cycle P&L between halves: p = ${d3.format('.3f')(result.timingPValue)}. “Unusual” uses a 5% threshold under exchangeable cycle P&Ls; this does not establish a change in the underlying edge.`);
     }
-    text(`First half ${money(result.earlyMean)} · second half ${money(result.lateMean)} / cycle`, left + 12, top + 32, '#858c97', 11);
+    const firstHalf = `First half ${money(result.earlyMean)} / cycle`;
+    const secondHalf = `Second half ${money(result.lateMean)} / cycle`;
+    if (width < 400) {
+      text(firstHalf, left + 12, top + 32, '#858c97', 11);
+      text(secondHalf, left + 12, top + 46, '#858c97', 11);
+    } else {
+      text(`${firstHalf} · ${secondHalf}`, left + 12, top + 32, '#858c97', 11);
+    }
   }
   if (!timing) {
     const endY = y(result.actual.total);
     svg.append('circle').attr('cx', right).attr('cy', endY).attr('r', 3).attr('fill', '#f0f1f3');
-    if (result.method === 'shuffle') {
+    if (resample) {
+      drawResampleReadout(svg, result, {
+        left: stackReadout ? left : right + 26,
+        pnlRight: width - 145,
+        sharpeRight: width - 18,
+        top: stackReadout ? bottom + 66 : Math.max(top + 10, (height - 250) * .35),
+      });
+    } else if (result.method === 'shuffle') {
       text('Same final P&L', right + 18, endY - 15, '#858c97', 10);
       text(money(result.actual.total), right + 18, endY + 5, '#f0f1f3', 16);
     } else {

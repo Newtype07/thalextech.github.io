@@ -8,10 +8,12 @@ export const THALEX_ARTIFACT_VERSION = 4;
 const ARTIFACT_SCHEMA = "thalex-option-backtest";
 const DEFAULT_DATA_ROOT = "runtime-data/thalex";
 const MANIFEST_FILENAME = "prepared_manifest.json";
+const IV_RV_FILENAME = "prepared_iv_rv_1h.json";
 export const DEFAULT_SHARD_LOAD_CONCURRENCY = 4;
 const preparedFilename = (hour, bucketKey) =>
   `prepared_1h_h${String(hour).padStart(2, "0")}utc_dte${bucketKey}.json`;
 const manifestCache = new Map();
+const coverageCache = new Map();
 const preparedShardCache = new Map();
 const preparedShardLoads = new Map();
 
@@ -167,11 +169,41 @@ const loadManifest = (dataRoot) => {
         manifest,
         instruments: decodeInstrumentDictionary(manifest),
         dteBuckets: decodeDteBuckets(manifest),
-      })),
+      })).catch((error) => {
+        manifestCache.delete(dataRoot);
+        throw error;
+      }),
     );
   }
   return manifestCache.get(dataRoot);
 };
+
+export function loadThalexHistoryCoverage(dataRoot) {
+  if (!coverageCache.has(dataRoot)) {
+    const request = loadManifest(dataRoot).then(async ({ manifest }) => {
+      let { indexStartTs, indexEndTs } = manifest;
+      if (indexStartTs === undefined && indexEndTs === undefined) {
+        // Version 4 artifacts built before coverage metadata have the same
+        // ordered index timestamps in the companion hourly IV/RV file.
+        const { rows } = await fetchJson(
+          dataUrl(dataRoot, IV_RV_FILENAME),
+          "Missing hourly index history",
+        );
+        indexStartTs = rows?.[0]?.[0];
+        indexEndTs = rows?.at(-1)?.[0];
+      }
+      if (!Number.isFinite(indexStartTs) || !Number.isFinite(indexEndTs) || indexStartTs > indexEndTs) {
+        return null;
+      }
+      return { start: new Date(indexStartTs * 1_000), end: new Date(indexEndTs * 1_000) };
+    }).catch((error) => {
+      coverageCache.delete(dataRoot);
+      throw error;
+    });
+    coverageCache.set(dataRoot, request);
+  }
+  return coverageCache.get(dataRoot);
+}
 
 const mapWithConcurrency = async (items, requestedConcurrency, mapper) => {
   if (!items.length) return [];

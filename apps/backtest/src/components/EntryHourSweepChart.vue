@@ -1,6 +1,6 @@
 <script setup>
 import "./sweepChart.css";
-import { createSweepColors } from "../lib/sweepColors.js";
+import { createSweepColors, DEFAULT_SWEEP_COLOR } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
 import { buildEntryHourSweep, bestEntryHourByPnl } from "../lib/entryHourSweep.js";
@@ -8,7 +8,7 @@ import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
 import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
-const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
+const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLOR }, rows: { type: Array, default: () => [] } });
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);

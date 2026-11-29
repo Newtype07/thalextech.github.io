@@ -10,12 +10,12 @@ import MaturityRollSweepChart from "./components/MaturityRollSweepChart.vue";
 import { maturityRollSweepConfigs } from "./lib/maturityRollSweep.js";
 import HedgeSweepChart from "./components/HedgeSweepChart.vue";
 import { createSweepResultBuffer } from "./lib/sweepResultBuffer.js";
+import { DEFAULT_SWEEP_COLOR } from "./lib/sweepColors.js";
 import SweepColorControls from "./components/SweepColorControls.vue";
 import { exportViewportToPng } from "./lib/exportViewport.js";
-import HedgeFrequencyChart from "./components/HedgeFrequencyChart.vue";
-import { HEDGE_FREQUENCY_OPTIONS } from "./lib/hedgeSweep.js";
+import { hedgeFrequencyHourSweepConfigs, HEDGE_FREQUENCY_HOUR_GRID } from "./lib/hedgeFrequencyHourSweep.js";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
-import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
+import HourSweepGridChart from "./components/HourSweepGridChart.vue";
 import StrikeDeltaSweepChart from "./components/StrikeDeltaSweepChart.vue";
 import { weekdayHourSweepConfigs } from "./lib/weekdayHourSweep.js";
 import RunHeadlineMetrics from "./components/RunHeadlineMetrics.vue";
@@ -28,7 +28,15 @@ import {
   runSingleInWorker,
   runSweepInWorker,
 } from "./lib/backtestWorkerClient.js";
-import { loadThalexHistory } from "./lib/thalexParquet.js";
+import { loadThalexHistory, loadThalexHistoryCoverage } from "./lib/thalexParquet.js";
+import {
+  BACKTEST_PERIOD_PRESETS,
+  formatBacktestDate,
+  formatBacktestPeriod,
+  parseCustomBacktestPeriod,
+  resolveBacktestPeriod,
+  utcDate,
+} from "./lib/backtestPeriod.js";
 import { isUnderlyingHoldingStructure } from "./lib/underlyingHolding.js";
 import { enrichAttributionCycles } from "./lib/attributionChart.js";
 import { formatPnlUsd } from "./lib/formatPnlUsd.js";
@@ -47,11 +55,10 @@ import { hoursForConfig } from "./lib/backtestContract.js";
 import { MATURITY_OPTIONS, CALENDAR_MATURITY_OPTIONS, maturityConfigOverrides } from "./lib/backtestMaturities.js";
 
 const DEFAULT_MATURITY_DAYS = 7;
-const DATA_RANGE_START = new Date(DEFAULT_BACKTEST_CONFIG.start);
+const DATA_RANGE_START = new Date(0);
 const DATA_RANGE_END = new Date();
-const DATA_RANGE_MIN_MS = 24 * 60 * 60 * 1000;
-const DATA_RANGE_RUN_DEBOUNCE_MS = 300;
-const DATA_RANGE_LABEL_UPDATE_MS = 180;
+const DEFAULT_PERIOD = { start: DEFAULT_BACKTEST_CONFIG.start, end: DATA_RANGE_END };
+const ALL_HISTORY = { id: "all" };
 const DAILY_PNL_CYCLE_THRESHOLD = 24;
 const underlying = ref("BTC");
 const currentUnderlying = computed(() => getUnderlying(underlying.value));
@@ -63,6 +70,7 @@ const STRUCTURE_GROUPS = [
     { value: "butterfly", label: "Iron butterfly" },
     { value: "condor", label: "Iron condor" },
     { value: "calendar_spread", label: "Calendar spread" },
+    { value: "collar", label: "Collar" },
   ] },
   { label: "Directional", options: [
     { value: "call", label: "Call" },
@@ -70,10 +78,7 @@ const STRUCTURE_GROUPS = [
     { value: "call_spread", label: "Call spread" },
     { value: "put_spread", label: "Put spread" },
     { value: "risk_reversal", label: "Risk reversal" },
-  ] },
-  { label: "Yield", options: [
     { value: "covered_call", label: "Covered call" },
-    { value: "collar", label: "Collar" },
   ] },
 ];
 const STRUCTURE_OPTIONS = STRUCTURE_GROUPS.flatMap(group => group.options);
@@ -175,143 +180,106 @@ const showDelta = computed(
   () => !["straddle", "calendar_spread", "butterfly"].includes(ui.structure),
 );
 const hasDeltaSweep = computed(() => showDelta.value || ui.structure === "butterfly");
-const rollDayOptions = computed(() =>
-  [1, 2, 3, 4, 5, 6, 7, 14, 30, 60, 90, 180].filter(
-    (days) => days <= maxExitHoldDays.value,
-  ),
+const rollDayRows = computed(() =>
+  [[7, 14, 30, 60, 90, 180], [1, 2, 3, 4, 5, 6]]
+    .map(row => row.filter(days => days <= maxExitHoldDays.value))
+    .filter(row => row.length),
 );
 
 const openMenu = ref(null);
-const dataRangeStart = ref(0);
-const dataRangeEnd = ref(100);
-const displayedDataRangeStart = ref(dataRangeStart.value);
-const displayedDataRangeEnd = ref(dataRangeEnd.value);
-const dataRangeAvailableEnd = ref(new Date(DATA_RANGE_END));
-const dataRangeSpanMs = computed(
-  () => dataRangeAvailableEnd.value.getTime() - DATA_RANGE_START.getTime(),
-);
-const dataRangeMinGap = computed(
-  () => Math.max(0.1, (DATA_RANGE_MIN_MS / dataRangeSpanMs.value) * 100),
-);
-const selectedDataRange = computed(() => ({
-  start: new Date(
-    DATA_RANGE_START.getTime() +
-      (dataRangeSpanMs.value * dataRangeStart.value) / 100,
-  ),
-  end: new Date(
-    DATA_RANGE_START.getTime() +
-      (dataRangeSpanMs.value * dataRangeEnd.value) / 100,
-  ),
-}));
-const displayedDataRange = computed(() => ({
-  start: new Date(
-    DATA_RANGE_START.getTime() +
-      (dataRangeSpanMs.value * displayedDataRangeStart.value) / 100,
-  ),
-  end: new Date(
-    DATA_RANGE_START.getTime() +
-      (dataRangeSpanMs.value * displayedDataRangeEnd.value) / 100,
-  ),
-}));
-const dataRangeStartInput = ref(null);
-const dataRangeStartModel = computed({
-  get: () => dataRangeStart.value,
-  set: (value) => {
-    dataRangeStart.value = Math.max(
-      0,
-      Math.min(Number(value), dataRangeEnd.value - dataRangeMinGap.value),
-    );
-  },
-});
-const dataRangeEndModel = computed({
-  get: () => dataRangeEnd.value,
-  set: (value) => {
-    dataRangeEnd.value = Math.min(
-      100,
-      Math.max(Number(value), dataRangeStart.value + dataRangeMinGap.value),
-    );
-  },
-});
-const dataRangeStyle = computed(() => ({
-  "--range-start": `${dataRangeStart.value}%`,
-  "--range-end": `${dataRangeEnd.value}%`,
-}));
-const isAllDataRange = computed(
-  () => dataRangeStart.value === 0 && dataRangeEnd.value === 100,
-);
-const dataRangeDateFormatter = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  timeZone: "UTC",
-});
-const dataRangePillFormatter = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  year: "2-digit",
-  timeZone: "UTC",
-});
-const dataRangeLabel = computed(() => {
-  if (
-    displayedDataRangeStart.value === 0 &&
-    displayedDataRangeEnd.value === 100
-  )
-    return "All";
-  const range = displayedDataRange.value;
-  return `${dataRangePillFormatter.format(range.start)} – ${dataRangePillFormatter.format(range.end)}`;
-});
-const dataRangeDetailLabel = computed(() => {
-  const range = displayedDataRange.value;
-  return `${dataRangeDateFormatter.format(range.start)} – ${dataRangeDateFormatter.format(range.end)}`;
+const appliedPeriod = shallowRef(ALL_HISTORY);
+const periodDraft = reactive({ start: "", end: "" });
+const historyCoverage = shallowRef(null);
+const UTC_DAY_MS = 86_400_000;
+const utcDay = timestamp => Math.floor(timestamp / UTC_DAY_MS);
+
+watch(() => currentUnderlying.value.dataRoot, async (dataRoot, _, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
+  historyCoverage.value = null;
+  const coverage = await loadThalexHistoryCoverage(dataRoot).catch(() => null);
+  if (!current) return;
+  historyCoverage.value = coverage;
+}, { immediate: true });
+
+const periodLabel = computed(() => {
+  const selection = appliedPeriod.value;
+  return selection.id === "custom"
+    ? formatBacktestPeriod(selection.range)
+    : BACKTEST_PERIOD_PRESETS.find(({ id }) => id === selection.id).label;
 });
 
-let dataRangeLabelUpdateTimer = null;
-function updateDisplayedDataRange() {
-  displayedDataRangeStart.value = dataRangeStart.value;
-  displayedDataRangeEnd.value = dataRangeEnd.value;
+async function runPeriodFor(dataRoot, selection) {
+  if (selection.id === "custom") return selection.range;
+  const coverage = await loadThalexHistoryCoverage(dataRoot).catch(() => null);
+  const range = resolveBacktestPeriod(selection, coverage);
+  if (range) return range;
+  if (selection.id === "all") return DEFAULT_PERIOD;
+  throw new Error("Available history could not be read for this preset. Choose All history or try again.");
 }
 
-function scheduleDataRangeLabelUpdate() {
-  if (dataRangeLabelUpdateTimer != null) return;
-  dataRangeLabelUpdateTimer = setTimeout(() => {
-    dataRangeLabelUpdateTimer = null;
-    updateDisplayedDataRange();
-  }, DATA_RANGE_LABEL_UPDATE_MS);
+function syncPeriodDraft() {
+  const range = resolveBacktestPeriod(appliedPeriod.value, historyCoverage.value);
+  periodDraft.start = range ? utcDate(range.start) : "";
+  periodDraft.end = range ? utcDate(range.end) : "";
 }
 
-function resetDataRange(event) {
-  dataRangeStart.value = 0;
-  dataRangeEnd.value = 100;
-  clearTimeout(dataRangeLabelUpdateTimer);
-  dataRangeLabelUpdateTimer = null;
-  updateDisplayedDataRange();
-  if (event.currentTarget.matches(":focus-visible")) dataRangeStartInput.value?.focus();
+watch([appliedPeriod, historyCoverage], syncPeriodDraft, { immediate: true });
+
+const periodSlider = computed(() => {
+  const coverage = historyCoverage.value;
+  if (!coverage) return null;
+  const min = utcDay(+coverage.start);
+  const max = utcDay(+coverage.end);
+  const start = Math.max(min, Math.min(max, utcDay(Date.parse(periodDraft.start || utcDate(coverage.start)))));
+  const end = Math.max(start, Math.min(max, utcDay(Date.parse(periodDraft.end || utcDate(coverage.end)))));
+  const span = max - min || 1;
+  return {
+    min, max, start, end,
+    style: {
+      "--range-start": `${(start - min) / span * 100}%`,
+      "--range-end": `${(end - min) / span * 100}%`,
+    },
+  };
+});
+
+function slidePeriod(edge, event) {
+  const value = Number(event.target.value);
+  const { start, end } = periodSlider.value;
+  const day = edge === "start" ? Math.min(value, end) : Math.max(value, start);
+  event.target.value = day;
+  periodDraft.start = utcDate(new Date((edge === "start" ? day : start) * UTC_DAY_MS));
+  periodDraft.end = utcDate(new Date((edge === "end" ? day : end) * UTC_DAY_MS));
 }
 
-function selectMaturity(value) {
-  const previous = ui.maturityDays;
-  ui.maturityDays = value;
-  // 1D strategies default to a true daily roll at the entry hour.
-  if (Number(value) === 1) {
-    ui.entryWeekday = ENTRY_WEEKDAY_EVERY_DAY;
-    if (ui.exitMode === "after_days") ui.exitHoldDays = 1;
-    return;
-  }
-  if (
-    Number(previous) === 1 &&
-    Number(ui.entryWeekday) === ENTRY_WEEKDAY_EVERY_DAY
-  ) {
-    ui.entryWeekday = 5;
-  }
+function selectPeriodPreset(id) {
+  applyPeriod(id === "all" ? ALL_HISTORY : { id });
+  syncPeriodDraft();
 }
 
+function applySliderPeriod() {
+  const range = parseCustomBacktestPeriod(periodDraft.start, periodDraft.end);
+  if (range) applyPeriod({ id: "custom", range });
+}
+
+function applyPeriod(selection) {
+  const previous = appliedPeriod.value;
+  if (previous.id === selection.id && (
+    selection.id !== "custom" ||
+    (+previous.range.start === +selection.range.start && +previous.range.end === +selection.range.end)
+  )) return;
+
+  appliedPeriod.value = selection;
+  if (mode.value === "sweep") scheduleSweep();
+  else if (mode.value === "single") scheduleBacktest();
+}
 
 let runDebounce = null;
-let dataRangeRunDebounce = null;
 
 const mode = ref("single");
 const sweepDimension = ref("entry_hour");
 const sweepResults = shallowRef([]);
-const sweepColorBy = ref("sharpe");
+const sweepColorBy = ref(DEFAULT_SWEEP_COLOR);
 const sweepRunning = ref(false);
 const sweepProgress = ref("");
 const sweepTiming = ref(null);
@@ -345,11 +313,11 @@ const availableSweepDimensions = computed(() =>
   ),
 );
 const sweepChartComponent = computed(() => ({
-  hedge_frequency: HedgeFrequencyChart,
+  hedge_frequency: HourSweepGridChart,
   hedge_tolerance: HedgeSweepChart,
   maturity: MaturityRollSweepChart,
   entry_hour: EntryHourSweepChart,
-  entry_weekday: WeekdayHourSweepChart,
+  entry_weekday: HourSweepGridChart,
   delta_band: StrikeDeltaSweepChart,
 })[sweepDimension.value] || SweepResultsChart);
 
@@ -392,11 +360,7 @@ const sweepConfigs = computed(() => {
     return maturityRollSweepConfigs(maturityOptions.value);
   }
   if (sweepDimension.value === "hedge_frequency") {
-    return HEDGE_FREQUENCY_OPTIONS.map((frequency) => ({
-      key: `hedge-${frequency.value}`,
-      label: frequency.label,
-      overrides: { hedgeEnabled: true, hedgeMode: "time", hedgeIntervalHours: frequency.value },
-    }));
+    return hedgeFrequencyHourSweepConfigs();
   }
   if (sweepDimension.value === "hedge_tolerance") {
     return HEDGE_TOLERANCE_OPTIONS.map(tolerance => ({
@@ -606,25 +570,14 @@ const chartSubtitle = computed(() => {
 });
 
 const chartSourceSubtitle = computed(() => {
-  if (!result.value) return "Source: Thalex";
-  const start = selectedDataRange.value.start;
-  const end = result.value.dataEnd || new Date();
-  const formatPeriodDate = (date) =>
-    date.toLocaleDateString("en-GB", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      timeZone: "UTC",
-    });
-  return `Source: Thalex · Backtest: ${formatPeriodDate(start)} – ${formatPeriodDate(end)}`;
+  const period = result.value?.period;
+  if (!period) return "Source: Thalex";
+  return `Source: Thalex · Backtest: ${formatBacktestPeriod(period)}`;
 });
 
 const buildConfig = (overrides = {}) => {
   const m = currentMaturity.value;
-  const range = selectedDataRange.value;
   return normalizeBacktestConfig({
-    start: range.start,
-    end: range.end,
     ...maturityConfigOverrides(m),
     ...entryExpiryOverrides.value,
     structure: ui.structure,
@@ -664,26 +617,26 @@ const runSweep = async () => {
   state.error = "";
   const requestedUnderlying = underlying.value;
   const requestedDataRoot = currentUnderlying.value.dataRoot;
-  // Let the running state paint before data preparation and synchronous simulations begin.
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  const cells = sweepConfigs.value;
-  const configs = cells.map((cell) =>
-    buildConfig({
-      ...cell.overrides,
-      includeGreekAttribution: false,
-    }),
-  );
-  const sweepHours = [
-    ...new Set(
-      configs.flatMap(hoursForConfig),
-    ),
-  ].sort((a, b) => a - b);
-  const sweepHoursKey = sweepHours.join(",");
-  const sweepMaxDteDays = Math.max(...configs.map(requiredQuoteDteDays));
-  const sweepDataKey = `${requestedUnderlying}|${sweepHoursKey}|dte:${sweepMaxDteDays}`;
+  const selection = appliedPeriod.value;
+  const dimension = sweepDimension.value;
+  const isCurrent = () => requestedUnderlying === underlying.value && selection === appliedPeriod.value && dimension === sweepDimension.value;
   const startedAt = performance.now();
   let resultBuffer;
   try {
+    // Let the running state paint before data preparation and synchronous simulations begin.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const period = await runPeriodFor(requestedDataRoot, selection);
+    if (!isCurrent() || mode.value !== "sweep") return;
+    const cells = sweepConfigs.value;
+    const configs = cells.map((cell) => buildConfig({
+      ...cell.overrides,
+      ...period,
+      includeGreekAttribution: false,
+    }));
+    const sweepHours = [...new Set(configs.flatMap(hoursForConfig))].sort((a, b) => a - b);
+    const sweepHoursKey = sweepHours.join(",");
+    const sweepMaxDteDays = Math.max(...configs.map(requiredQuoteDteDays));
+    const sweepDataKey = `${requestedUnderlying}|${sweepHoursKey}|dte:${sweepMaxDteDays}`;
     const loadRequest = {
       start: DATA_RANGE_START,
       end: DATA_RANGE_END,
@@ -693,7 +646,7 @@ const runSweep = async () => {
     };
 
     resultBuffer = createSweepResultBuffer(cells.length, rows => {
-      if (requestedUnderlying === underlying.value) sweepResults.value = rows;
+      if (isCurrent()) sweepResults.value = rows;
     });
     const buildSweepResult = (run, index) => {
       const cell = cells[index];
@@ -732,12 +685,12 @@ const runSweep = async () => {
       },
       configs,
       onProgress: ({ message }) => {
-        if (requestedUnderlying === underlying.value && message) {
+        if (isCurrent() && message) {
           sweepProgress.value = message;
         }
       },
       onResult: ({ index, result: run }) => {
-        if (requestedUnderlying !== underlying.value) return;
+        if (!isCurrent()) return;
         const row = buildSweepResult(run, index);
         if (row.cycles > 0 || row.rollDays != null) {
           resultBuffer.push(index, row);
@@ -745,8 +698,9 @@ const runSweep = async () => {
         sweepProgress.value = `Completed ${index + 1}/${cells.length} configurations`;
       },
     });
-    if (requestedUnderlying === underlying.value) {
+    if (isCurrent()) {
       sweepTiming.value = {
+        period,
         loadMs: workerResult.timing.loadMs,
         prepareMs: workerResult.timing.prepareMs,
         runMs: workerResult.timing.runMs,
@@ -757,7 +711,7 @@ const runSweep = async () => {
       sweepProgress.value = "";
     }
   } catch (error) {
-    if (requestedUnderlying === underlying.value) {
+    if (isCurrent()) {
       state.error = error?.message || "Sweep failed";
     }
   } finally {
@@ -785,21 +739,24 @@ const scheduleSweep = () => {
 };
 
 const applySweepResult = (cell) => {
-  if (sweepDimension.value === "entry_hour") {
-    ui.entryHourUtc = cell.config.entryHourUtc;
-  } else if (sweepDimension.value === "entry_weekday") {
-    ui.entryWeekday = cell.config.entryWeekday;
-    ui.entryHourUtc = cell.config.entryHourUtc;
+  if (["entry_weekday", "hedge_frequency"].includes(sweepDimension.value)) {
     appliedSweepExpiry.value = {
       maturityDays: ui.maturityDays, entryWeekday: cell.config.entryWeekday,
       entryHourUtc: cell.config.entryHourUtc,
       window: { minWeeklyDteDays: cell.config.minWeeklyDteDays, maxWeeklyDteDays: cell.config.maxWeeklyDteDays },
     };
+  }
+  if (sweepDimension.value === "entry_hour") {
+    ui.entryHourUtc = cell.config.entryHourUtc;
+  } else if (sweepDimension.value === "entry_weekday") {
+    ui.entryWeekday = cell.config.entryWeekday;
+    ui.entryHourUtc = cell.config.entryHourUtc;
   } else if (sweepDimension.value === "maturity") {
     ui.maturityDays = cell.maturityValue;
     ui.exitMode = "after_days";
     ui.exitHoldDays = cell.rollDays;
   } else if (sweepDimension.value === "hedge_frequency") {
+    ui.entryHourUtc = cell.config.entryHourUtc;
     ui.hedgeEnabled = true;
     ui.hedgeMode = "time";
     ui.hedgeIntervalHours = cell.config.hedgeIntervalHours;
@@ -863,9 +820,12 @@ const runCurrent = async () => {
   clearCycleDetail({ clearCache: true });
   clearAttribution();
   result.value = null;
-  const config = buildConfig();
+  const selection = appliedPeriod.value;
   state.progress = "Running strategy";
   try {
+    const period = await runPeriodFor(currentUnderlying.value.dataRoot, selection);
+    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
+    const config = buildConfig(period);
     const response = await runSingleInWorker({
       datasetKey: loadedDataKey,
       config,
@@ -874,15 +834,15 @@ const runCurrent = async () => {
           state.progress = message;
       },
     });
-    if (runSequence !== currentRunSequence) return;
-    result.value = response.result;
+    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
+    result.value = { ...response.result, period };
     state.progress = "";
     if (chartMode.value === "greeks") void loadAttribution();
     else if (chartMode.value === "weekly" && showDailyPnl.value) {
       void loadAttribution({ resolution: "hourly" });
     }
   } catch (error) {
-    if (runSequence !== currentRunSequence) return;
+    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
     state.error = error?.message || "Backtest failed";
     state.progress = "";
   }
@@ -919,7 +879,7 @@ const loadAttribution = ({ resolution = "hourly" } = {}) => {
   attributionLoadResolution = resolution;
   const request = (async () => {
     try {
-      const range = selectedDataRange.value;
+      const range = sourceResult.period;
       const useHourlyData = resolution === "hourly";
       const hourlyDatasetKey = [
         underlying.value,
@@ -1095,8 +1055,11 @@ const loadBacktest = async () => {
   result.value = null;
   state.error = "";
   state.progress = "Loading data";
+  const selection = appliedPeriod.value;
   try {
-    const config = buildConfig();
+    const period = await runPeriodFor(currentUnderlying.value.dataRoot, selection);
+    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
+    const config = buildConfig(period);
     const datasetKey = requiredDataKey.value;
     const response = await runSingleInWorker({
       datasetKey,
@@ -1118,23 +1081,16 @@ const loadBacktest = async () => {
           state.progress = message;
       },
     });
-    if (runSequence !== currentRunSequence) return;
+    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
     loadedDataKey = datasetKey;
-    result.value = response.result;
-    if (
-      isAllDataRange.value &&
-      response.result?.dataEnd instanceof Date &&
-      response.result.dataEnd < dataRangeAvailableEnd.value
-    ) {
-      dataRangeAvailableEnd.value = new Date(response.result.dataEnd);
-    }
+    result.value = { ...response.result, period };
     state.progress = "";
     if (chartMode.value === "greeks") void loadAttribution();
     else if (chartMode.value === "weekly" && showDailyPnl.value) {
       void loadAttribution({ resolution: "hourly" });
     }
   } catch (error) {
-    if (runSequence !== currentRunSequence) return;
+    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
     state.error = error?.message || "Backtest failed";
     state.progress = "";
   }
@@ -1241,19 +1197,6 @@ watch(
   },
 );
 
-watch([dataRangeStart, dataRangeEnd], () => {
-  scheduleDataRangeLabelUpdate();
-  clearTimeout(dataRangeRunDebounce);
-  dataRangeRunDebounce = setTimeout(() => {
-    dataRangeRunDebounce = null;
-    if (mode.value === "sweep") {
-      scheduleSweep();
-    } else if (mode.value === "single") {
-      scheduleBacktest();
-    }
-  }, DATA_RANGE_RUN_DEBOUNCE_MS);
-});
-
 watch(sweepDimension, () => {
   scheduleSweep();
 });
@@ -1273,7 +1216,6 @@ function handleSavePng(options = {}) {
 function switchUnderlying(nextUnderlying) {
   if (nextUnderlying === underlying.value) return;
   underlying.value = nextUnderlying;
-  dataRangeAvailableEnd.value = new Date(DATA_RANGE_END);
   result.value = null;
   clearCycleDetail({ clearCache: true });
   clearAttribution();
@@ -1322,11 +1264,12 @@ function cancelToolbarClose() {
   clearTimeout(toolbarCloseTimer);
 }
 function revealToolbar(name, event) {
-  if (event?.type === "pointerenter" && event.pointerType !== "mouse") return;
+  if (event.type === "pointerenter" && (event.pointerType !== "mouse" || event.buttons)) return;
   showToolbar(name, event.currentTarget.closest(".toolbarField"));
 }
 function showToolbar(name, field) {
   cancelToolbarClose();
+  if (name === "period" && openMenu.value !== name) syncPeriodDraft();
   const bar = field.closest(".topBar").getBoundingClientRect();
   const label = field.querySelector(".toolbarTrigger .pillLabel, .toolbarTrigger .pillValue").getBoundingClientRect();
   field.style.setProperty("--toolbar-menu-anchor", `${label.left - bar.left}px`);
@@ -1345,14 +1288,14 @@ function revealInstrumentFromBelow(event) {
   }
 }
 function leaveToolbar(name, event) {
-  if (event.currentTarget.querySelector(":focus-visible")) return;
+  if (event.buttons || event.currentTarget.querySelector(":focus-visible")) return;
   cancelToolbarClose();
   toolbarCloseTimer = setTimeout(() => {
     if (openMenu.value === name) openMenu.value = null;
   }, 300);
 }
-function blurToolbar(event) {
-  if (!event.currentTarget.contains(event.relatedTarget)) closeToolbar();
+function blurToolbar(name, event) {
+  if (openMenu.value === name && !event.currentTarget.contains(event.relatedTarget)) closeToolbar();
 }
 function closeToolbar() {
   cancelToolbarClose();
@@ -1387,7 +1330,7 @@ onUnmounted(() => {
           @pointerenter="revealToolbar('instrument', $event)"
           @pointerleave="leaveToolbar('instrument', $event)"
           @focusin="revealToolbar('instrument', $event)"
-          @focusout="blurToolbar"
+          @focusout="blurToolbar('instrument', $event)"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button ref="instrumentTrigger" type="button" class="toolbarTrigger instrumentTrigger"
@@ -1415,7 +1358,7 @@ onUnmounted(() => {
                   :aria-pressed="underlying === option.value"
                   @click="switchUnderlying(option.value)"
                 >
-                  {{ option.value === 'BTC' ? 'Bitcoin' : option.label }}
+                  {{ option.value }}
                 </button>
               </div>
             </div>
@@ -1459,7 +1402,7 @@ onUnmounted(() => {
                     'inst-choice',
                     { active: String(ui.maturityDays) === String(m.value) },
                   ]"
-                  :aria-pressed="String(ui.maturityDays) === String(m.value)" @click="selectMaturity(m.value)"
+                  :aria-pressed="String(ui.maturityDays) === String(m.value)" @click="ui.maturityDays = m.value"
                 >
                   {{ m.label }}
                 </button>
@@ -1522,7 +1465,7 @@ onUnmounted(() => {
           @pointerenter="revealToolbar('entry', $event)"
           @pointerleave="leaveToolbar('entry', $event)"
           @focusin="revealToolbar('entry', $event)"
-          @focusout="blurToolbar"
+          @focusout="blurToolbar('entry', $event)"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button type="button" class="toolbarTrigger"
@@ -1541,12 +1484,12 @@ onUnmounted(() => {
             @click.stop
           >
             <div class="inst-field">
-              <span class="inst-label">Entry days</span>
-              <div class="inst-choices" role="group" aria-label="Entry days">
-                <button v-for="day in ENTRY_WEEKDAY_OPTIONS" :key="day.value" type="button"
+              <span class="inst-label">Entry day</span>
+              <div class="inst-choices entryWeekdays" role="group" aria-label="Entry day">
+                <button v-for="day in WEEKDAY_OPTIONS" :key="day.value" type="button"
                   class="inst-choice" :class="{ active: Number(ui.entryWeekday) === day.value }"
                   :aria-pressed="Number(ui.entryWeekday) === day.value" @click="ui.entryWeekday = day.value">
-                  {{ day.value === ENTRY_WEEKDAY_EVERY_DAY ? 'Daily' : day.label.slice(0, 3) }}
+                  {{ day.label.slice(0, 3) }}
                 </button>
               </div>
             </div>
@@ -1568,7 +1511,7 @@ onUnmounted(() => {
           @pointerenter="revealToolbar('hedge', $event)"
           @pointerleave="leaveToolbar('hedge', $event)"
           @focusin="revealToolbar('hedge', $event)"
-          @focusout="blurToolbar"
+          @focusout="blurToolbar('hedge', $event)"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button type="button" class="toolbarTrigger"
@@ -1625,7 +1568,7 @@ onUnmounted(() => {
           @pointerenter="revealToolbar('exit', $event)"
           @pointerleave="leaveToolbar('exit', $event)"
           @focusin="revealToolbar('exit', $event)"
-          @focusout="blurToolbar"
+          @focusout="blurToolbar('exit', $event)"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button type="button" class="toolbarTrigger"
@@ -1654,12 +1597,14 @@ onUnmounted(() => {
                   :aria-pressed="ui.exitMode === 'weekly_schedule'" @click="ui.exitMode = 'weekly_schedule'">Pick close</button>
               </div>
             </div>
-            <div v-if="ui.exitMode === 'after_days'" class="inst-field">
+            <div v-if="ui.exitMode === 'after_days'" class="inst-field rollInterval">
               <span class="inst-label">Roll every</span>
-              <div class="inst-choices" role="group" aria-label="Roll interval">
-                <button v-for="days in rollDayOptions" :key="days" type="button" class="inst-choice"
-                  :class="{ active: ui.exitHoldDays === days }" :aria-pressed="ui.exitHoldDays === days"
-                  @click="ui.exitHoldDays = days">{{ days }}D</button>
+              <div class="rollDayRows" role="group" aria-label="Roll interval">
+                <div v-for="row in rollDayRows" :key="row[0]" class="inst-choices">
+                  <button v-for="days in row" :key="days" type="button" class="inst-choice"
+                    :class="{ active: ui.exitHoldDays === days }" :aria-pressed="ui.exitHoldDays === days"
+                    @click="ui.exitHoldDays = days">{{ days }}D</button>
+                </div>
               </div>
             </div>
             <template v-else-if="ui.exitMode === 'weekly_schedule'">
@@ -1680,65 +1625,6 @@ onUnmounted(() => {
                 </div>
               </div>
             </template>
-          </div>
-          </Transition>
-        </div>
-
-        <!-- Data range -->
-        <div
-          class="toolbarField dataPill"
-          @pointerenter="revealToolbar('data', $event)"
-          @pointerleave="leaveToolbar('data', $event)"
-          @focusin="revealToolbar('data', $event)"
-          @focusout="blurToolbar"
-          @keydown.esc.stop.prevent="dismissToolbar"
-        >
-          <button type="button" class="toolbarTrigger"
-            aria-controls="data-choices" :aria-expanded="openMenu === 'data'"
-            @click="revealToolbar('data', $event)">
-          <span class="pillLabel">Data</span>
-          <span class="pillValue">{{ dataRangeLabel }}</span>
-          </button>
-          <Transition name="toolbarChoices">
-          <div
-            v-if="openMenu === 'data'"
-            id="data-choices"
-            class="toolbarChoices dataRangeChoices"
-            role="region"
-            aria-label="Backtest period"
-            @click.stop
-          >
-            <div class="toolbarData">
-              <div class="dataRangeHeader">
-                <span class="dataRangeValue">{{ dataRangeDetailLabel }}</span>
-                <button v-if="!isAllDataRange" type="button" class="dataRangeReset" @click="resetDataRange">
-                  All data
-                </button>
-              </div>
-              <div class="dataRangeSlider" :style="dataRangeStyle">
-                <input
-                  ref="dataRangeStartInput"
-                  v-model.number="dataRangeStartModel"
-                  class="dateRangeInput"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  aria-label="Backtest period start"
-                  :aria-valuetext="dataRangeDateFormatter.format(selectedDataRange.start)"
-                />
-                <input
-                  v-model.number="dataRangeEndModel"
-                  class="dateRangeInput"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  aria-label="Backtest period end"
-                  :aria-valuetext="dataRangeDateFormatter.format(selectedDataRange.end)"
-                />
-              </div>
-            </div>
           </div>
           </Transition>
         </div>
@@ -1783,6 +1669,44 @@ onUnmounted(() => {
         <CopyChartButton class="saveButton topSaveButton"
           :disabled="chartExportDisabled" :render-png="handleSavePng"
           @error="state.error = $event.message" />
+      </div>
+      <div class="toolbarField periodPill"
+        @pointerenter="revealToolbar('period', $event)"
+        @pointerleave="leaveToolbar('period', $event)"
+        @focusin="revealToolbar('period', $event)"
+        @focusout="blurToolbar('period', $event)"
+        @keydown.esc.stop.prevent="dismissToolbar">
+        <button type="button" class="toolbarTrigger"
+          aria-controls="period-choices" :aria-expanded="openMenu === 'period'"
+          @click="revealToolbar('period', $event)">
+          <span class="pillLabel">Period</span>
+          <span class="pillValue">{{ periodLabel }}</span>
+        </button>
+        <Transition name="toolbarChoices">
+          <div v-if="openMenu === 'period'" id="period-choices" class="toolbarChoices periodChoices"
+            role="region" aria-label="Backtest period">
+            <div class="inst-choices periodPresets" role="group" aria-label="Period presets">
+              <button v-for="{ id, label } in BACKTEST_PERIOD_PRESETS" :key="id" type="button"
+                class="inst-choice" :class="{ active: id === appliedPeriod.id }"
+                :aria-pressed="id === appliedPeriod.id"
+                :disabled="(id === '90d' || id === '12m') && !historyCoverage"
+                @click="selectPeriodPreset(id)">
+                {{ label }}
+              </button>
+            </div>
+            <div v-if="periodDraft.start && periodDraft.end" class="periodDates">
+              <time :datetime="periodDraft.start">{{ formatBacktestDate(Date.parse(periodDraft.start)) }}</time>
+              <time :datetime="periodDraft.end">{{ formatBacktestDate(Date.parse(periodDraft.end)) }}</time>
+            </div>
+            <div class="periodSlider" :style="periodSlider?.style">
+              <input v-for="edge in ['start', 'end']" :key="edge" type="range"
+                :min="periodSlider?.min ?? 0" :max="periodSlider?.max ?? 1"
+                :value="periodSlider?.[edge] ?? (edge === 'start' ? 0 : 1)" :disabled="!periodSlider"
+                :aria-label="`Backtest period ${edge}`" :aria-valuetext="periodDraft[edge]"
+                @input="slidePeriod(edge, $event)" @change="applySliderPeriod" />
+            </div>
+          </div>
+        </Transition>
       </div>
     </div>
 
@@ -1911,6 +1835,7 @@ onUnmounted(() => {
           v-else-if="mode === 'single' && chartMode === 'bootstrap'"
           ref="chartRef"
           :cycles="result?.cycleSummary || []"
+          :cycles-per-year="result?.summary?.annualizedCyclesPerYear"
           :updating="Boolean(state.progress)"
           @busy="bootstrapBusy = $event"
         />
@@ -1931,10 +1856,12 @@ onUnmounted(() => {
             <component
               :is="sweepChartComponent"
               v-else-if="sweepResults.length"
+              :key="sweepDimension"
               ref="sweepChartRef"
               :rows="sweepResults"
               :color-by="sweepColorBy"
-              v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs } : {}"
+              v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs }
+                : sweepDimension === 'hedge_frequency' ? { grid: HEDGE_FREQUENCY_HOUR_GRID } : {}"
               @select="applySweepResult"
             />
             <div v-else-if="sweepRunning" class="sweepEmpty" role="status">
@@ -1949,7 +1876,7 @@ onUnmounted(() => {
           </div>
           <div class="sweepPerformance">
             <span v-if="sweepTiming">
-              {{ sweepTiming.cells }} runs in
+              {{ formatBacktestPeriod(sweepTiming.period) }} · {{ sweepTiming.cells }} runs in
               {{ (sweepTiming.totalMs / 1000).toFixed(2) }}s · strategy
               {{ (sweepTiming.runMs / 1000).toFixed(2) }}s ·
               {{
@@ -2049,18 +1976,6 @@ onUnmounted(() => {
 .exitPill {
   order: 3;
 }
-.dataPill {
-  order: 4;
-  box-sizing: border-box;
-  width: 198px;
-}
-
-.dataPill .pillValue {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .pill {
   display: flex;
   gap: 7px;
@@ -3334,10 +3249,6 @@ onUnmounted(() => {
     font-size: 11px;
   }
 
-  .dataPill {
-    width: 140px;
-  }
-
   .segment {
     padding-inline: 8px;
   }
@@ -3349,7 +3260,6 @@ onUnmounted(() => {
   .configPills { order: 4; width: 100%; flex-wrap: wrap; gap: 8px; }
   .pill { font-size: 12px; padding: 10px; }
   .pillLabel { font-size: 12px; }
-  .dataPill { width: auto; }
   .main { height: auto; flex-direction: column; padding: 20px 12px; gap: 24px; }
   .metricsColumn { position: relative; width: 100%; flex-direction: row; flex-wrap: wrap; gap: 20px 28px; padding-top: 0; }
   .metricValue { font-size: 24px; }
@@ -3397,15 +3307,14 @@ onUnmounted(() => {
   }
 }
 /* The shared toolbar is intentionally quiet; interactive states reveal targets. */
-.topBar { padding: 0 34px; gap: 22px; border-bottom: 0; height: 64px; }
-.configPills { gap: 22px; align-items: center; }
+.topBar { --toolbar-inline-padding: 34px; padding: 0 var(--toolbar-inline-padding); gap: 22px; border-bottom: 0; height: 64px; }
+.configPills { gap: 28px; align-items: center; }
 .pill { border-color: transparent; border-radius: 5px; padding: 8px 5px; gap: 8px; transition: background 120ms, color 120ms; }
 .pill:hover, .pill:focus-visible, .pill[aria-expanded="true"] { background: #ffffff08; border-color: transparent; outline: none; }
 .pill:focus-visible { outline: 1px solid #767c86; outline-offset: 3px; }
 .pillLabel { color: #898e97; font-size: 14px; }
 .pillValue { font-size: 14px; font-weight: 400; }
 .instrumentPill { min-width: 0; }
-.dataPill { width: auto; }
 .segmented { background: transparent; padding: 0; gap: 8px; }
 .segment { font-weight: 400; font-size: 14px; padding-inline: 10px; transition: background 120ms, color 120ms; }
 .segment.active { background: transparent; color: #f0f1f3; }
@@ -3421,8 +3330,8 @@ onUnmounted(() => {
 .chartContext { display: flex; justify-content: space-between; gap: 16px; font-size: 10px; line-height: 1.4; color: #626974; padding: 8px 74px 0; }
 .updatingState { position: absolute; top: 0; right: 32px; color: #a0a7b1; font-size: 11px; z-index: 2; }
 @media(max-width: 1280px) {
-  .topBar { padding-inline: 22px; gap: 14px; }
-  .configPills { gap: 12px; }
+  .topBar { --toolbar-inline-padding: 22px; gap: 14px; }
+  .configPills { gap: 16px; }
   .pill { padding: 8px 3px; }
   .pillLabel, .pillValue { font-size: 12px; }
   .segment { font-size: 13px; padding-inline: 7px; }
@@ -3430,12 +3339,11 @@ onUnmounted(() => {
   .topActions { gap: 6px; }
 }
 @media(max-width: 1080px) {
-  .topBar { height: auto; min-height: 64px; flex-wrap: wrap; padding: 14px 22px; gap: 10px; }
+  .topBar { height: auto; min-height: 64px; flex-wrap: wrap; padding: 14px var(--toolbar-inline-padding); gap: 10px; }
   .configPills { flex-wrap: wrap; }
-  .dataPill { width: auto; }
 }
 @media(max-width: 960px) {
-  .configPills { order: 0; width: 100%; gap: 8px 16px; }
+  .configPills { order: 0; width: 100%; gap: 10px 18px; }
   .topBar .spacer { display: none; }
   .segmented { margin-right: auto; }
   .liveRun .main { padding: 0 22px 28px; gap: 8px; }
@@ -3495,6 +3403,7 @@ onUnmounted(() => {
 .topBar { --toolbar-menu-gutter: 16px; position: relative; z-index: 30; background: var(--color-bg); }
 .topBar .configPills { position: static; }
 .toolbarField { padding: 14px 8px; margin: -14px -8px; }
+.periodPill { min-width: 0; margin-inline-start: auto; }
 .toolbarTrigger { position: relative; display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: visible; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .toolbarTrigger .pillLabel { flex-shrink: 0; }
 .toolbarTrigger .pillValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -3508,55 +3417,76 @@ onUnmounted(() => {
 }
 .toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
 .toolbarChoices {
-  --toolbar-menu-width: min(460px, 100% - 2 * var(--toolbar-menu-gutter));
+  --toolbar-menu-width: min(var(--toolbar-menu-preferred-width, 460px), 100% - 2 * var(--toolbar-menu-gutter));
+  --toolbar-menu-offset: 8px;
+  --toolbar-menu-max-height: calc(100dvh - 100% - var(--toolbar-menu-offset) - var(--toolbar-menu-gutter));
   position: absolute;
   z-index: 2;
   /* Keep a pointer path along the trigger strips above the open card. */
-  top: calc(100% + 8px);
+  top: calc(100% + var(--toolbar-menu-offset));
   left: clamp(var(--toolbar-menu-gutter), var(--toolbar-menu-anchor), 100% - var(--toolbar-menu-gutter) - var(--toolbar-menu-width));
   width: max-content;
   max-width: var(--toolbar-menu-width);
-  max-height: calc(100dvh - 150px);
-  padding: 10px 14px 12px;
+  min-height: min(clamp(140px, 18dvh, 172px), var(--toolbar-menu-max-height));
+  max-height: var(--toolbar-menu-max-height);
+  padding: 18px clamp(14px, 3.6vw, 22px);
   border: 1px solid var(--color-border);
   border-radius: 6px;
   background: var(--color-surface);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 28%);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
   overflow-y: auto;
   cursor: default;
 }
-@supports (backdrop-filter: blur(14px)) {
-  .toolbarChoices {
-    background: color-mix(in oklab, var(--color-bg) 78%, transparent);
-    backdrop-filter: blur(14px) saturate(1.1);
-  }
+#instrument-choices { --toolbar-menu-preferred-width: 670px; }
+#hedge-choices { --toolbar-menu-preferred-width: 500px; }
+#instrument-choices, #hedge-choices, #entry-choices { width: var(--toolbar-menu-width); }
+.toolbarChoices .inst-choices.maturity-choices { column-gap: 10px; }
+#entry-choices .inst-field + .inst-field { margin-top: 20px; }
+.toolbarChoices .inst-choices.entryWeekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  column-gap: 4px;
 }
-.toolbarChoices .inst-field { display: grid; grid-template-columns: 98px minmax(0, 1fr); align-items: baseline; gap: 2px 14px; margin: 0; }
-.toolbarChoices .inst-field + .inst-field { margin-top: 6px; }
-.toolbarChoices .inst-label { margin: 0; color: #898e97; font-size: 11px; font-weight: 400; letter-spacing: 0; }
-.toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 2px 16px; width: auto; overflow: visible; border: 0; border-radius: 0; }
-.toolbarChoices .inst-choices .inst-choice { display: inline-block; flex: none; margin: 0; padding: 4px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
+.toolbarChoices .inst-field.rollInterval { margin-top: 20px; }
+.rollDayRows { display: grid; gap: 6px; }
+.toolbarChoices .inst-field { display: grid; grid-template-columns: 102px minmax(0, 1fr); align-items: baseline; gap: 6px 18px; margin: 0; }
+.toolbarChoices .inst-field + .inst-field { margin-top: 12px; }
+.toolbarChoices .inst-label { margin: 0; color: #898e97; font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 4px 18px; width: auto; overflow: visible; border: 0; border-radius: 0; }
+.toolbarChoices .inst-choices .inst-choice { display: inline-block; flex: none; margin: 0; padding: 5px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 13px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
 .toolbarChoices .inst-choice.active, .toolbarChoices .inst-choice:hover:not(:disabled), .toolbarChoices .inst-choice:focus-visible { color: #f1f2f5; background: transparent; }
 .toolbarChoices .inst-choice:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
 .toolbarChoices .inst-choice:disabled { opacity: .35; cursor: default; }
-.toolbarChoices.dataRangeChoices { --toolbar-menu-width: min(350px, 100% - 2 * var(--toolbar-menu-gutter)); width: var(--toolbar-menu-width); padding-block: 8px; }
-.toolbarData { --thumb-size: 22px; width: min(320px, 100%); }
-.dataRangeHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 20px; padding-inline: calc(var(--thumb-size) / 2); }
-.dataRangeValue { color: #b6bac2; font-size: 12px; font-variant-numeric: tabular-nums; }
-.dataRangeReset { padding: 3px 0; border: 0; background: transparent; color: #858c97; font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
-.dataRangeReset:hover { color: #f1f2f5; }
-.dataRangeReset:focus-visible { outline: 1px solid #898e97; outline-offset: 3px; }
-.dataRangeSlider { position: relative; height: 24px; }
-.dataRangeSlider::before {
+.toolbarChoices.periodChoices {
+  left: auto;
+  right: min(var(--toolbar-inline-padding), 100% - var(--toolbar-menu-gutter) - var(--toolbar-menu-width));
+  width: var(--toolbar-menu-width);
+  color-scheme: dark;
+}
+.periodDates {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  color: #b6bac2;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.periodSlider {
+  --thumb-size: 28px;
+  position: relative;
+  height: var(--thumb-size);
+  margin-top: 2px;
+}
+.periodSlider::before {
   content: "";
   position: absolute;
-  top: 11px;
   inset-inline: calc(var(--thumb-size) / 2);
+  top: calc(50% - 1px);
   height: 2px;
-  background: linear-gradient(to right, #353940 var(--range-start), #777d86 0 var(--range-end), #353940 0);
-  pointer-events: none;
+  background: linear-gradient(to right, #353940 var(--range-start, 0%), #aeb3bc 0 var(--range-end, 0%), #353940 0);
 }
-.dateRangeInput {
+.periodSlider input {
   appearance: none;
   position: absolute;
   inset: 0;
@@ -3565,41 +3495,41 @@ onUnmounted(() => {
   margin: 0;
   background: transparent;
   pointer-events: none;
-  --thumb-background: radial-gradient(circle, #aeb3bc 0 2.5px, transparent 3px);
+  --thumb-background: radial-gradient(circle, #e6e9ef 0 5px, transparent 5.5px);
 }
-.dateRangeInput:focus { outline: none; }
-.dateRangeInput:focus-visible {
-  z-index: 1;
-  --thumb-background: radial-gradient(circle, #f1f2f5 0 2.5px, transparent 3px 6px, #898e97 6px 7px, transparent 7.5px);
-}
-.dateRangeInput::-webkit-slider-runnable-track { height: var(--thumb-size); background: transparent; }
-.dateRangeInput::-moz-range-track { height: var(--thumb-size); background: transparent; }
-.dateRangeInput::-webkit-slider-thumb {
+.periodSlider input:focus, .periodSlider input:active { z-index: 1; }
+.periodSlider input:focus-visible { outline-offset: 2px; }
+.periodSlider input:disabled { --thumb-background: none; }
+.periodSlider input::-webkit-slider-runnable-track { height: var(--thumb-size); background: transparent; }
+.periodSlider input::-moz-range-track { height: var(--thumb-size); background: transparent; }
+.periodSlider input::-webkit-slider-thumb {
   appearance: none;
   width: var(--thumb-size);
   height: var(--thumb-size);
-  border: 0;
   background: var(--thumb-background);
   cursor: ew-resize;
   pointer-events: auto;
 }
-.dateRangeInput::-moz-range-thumb {
+.periodSlider input::-moz-range-thumb {
   width: var(--thumb-size);
   height: var(--thumb-size);
   border: 0;
   background: var(--thumb-background);
   cursor: ew-resize;
   pointer-events: auto;
+}
+@media (pointer: coarse) {
+  .periodPresets .inst-choice { min-height: 44px; }
 }
 .toolbarChoices-enter-active { transition: opacity 140ms ease; }
 .toolbarChoices-leave-active { transition: opacity 180ms ease; }
 .toolbarChoices-enter-from, .toolbarChoices-leave-to { opacity: 0; }
 .toolbarChoices-leave-active { pointer-events: none; }
 @media(prefers-reduced-motion: reduce) { .toolbarChoices-enter-active, .toolbarChoices-leave-active, .toolbarChoices .inst-choice { transition: none; } }
-.toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(8, max-content); gap: 2px 8px; }
+.toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(6, max-content); gap: 4px 12px; }
+#hedge-choices .hourChoices { column-gap: 20px; }
 @media(max-width: 500px) {
-  .toolbarChoices { max-height: calc(100dvh - 180px); }
   .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); }
-  .toolbarChoices .inst-choices.hourChoices { grid-template-columns: repeat(6, max-content); }
+  .toolbarChoices .inst-choices { column-gap: 14px; }
 }
 </style>

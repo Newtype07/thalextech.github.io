@@ -1,16 +1,18 @@
 <script setup>
 import "./sweepChart.css";
-import { createSweepColors } from "../lib/sweepColors.js";
+import { createSweepColors, DEFAULT_SWEEP_COLOR } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
 import { buildStrikeDeltaSweep } from "../lib/strikeDeltaSweep.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
+import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
-const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
+const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLOR }, rows: { type: Array, default: () => [] } });
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
+const fitTypography = useSweepTypography(chartRef);
 let activeDelta;
 const deltaLabel = value => `${d3.format('.2f')(value)}Δ`;
 function draw() {
@@ -92,6 +94,7 @@ function draw() {
       }).append("title").text(detail);
   });
   if (unavailable.length) text(svg, `${unavailable.length} settings lack enough observations to estimate volatility`, cx, cy + (lo < 0 ? 55 : 31), "#a3a9b3", 18);
+  fitTypography();
 }
 onMounted(draw);
 watch(() => [props.rows, props.colorBy], draw, { flush: "post" });

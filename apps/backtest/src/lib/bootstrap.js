@@ -1,9 +1,13 @@
 import { mean, sampleStdDev } from './statistics.js';
 
-export function cyclePnlSample(cycles) {
+export function bootstrapCycleSample(cycles) {
   const timestamp = cycle => cycle.holdingEndTs ?? new Date(cycle.exitTime).getTime() / 1000;
-  return cycles.filter(cycle => cycle.closed && Number.isFinite(cycle.cyclePnlUsd))
-    .slice().sort((a, b) => timestamp(a) - timestamp(b)).map(cycle => cycle.cyclePnlUsd);
+  const ordered = cycles.filter(cycle => cycle.closed && Number.isFinite(cycle.cyclePnlUsd))
+    .sort((a, b) => timestamp(a) - timestamp(b));
+  return {
+    values: ordered.map(cycle => cycle.cyclePnlUsd),
+    cycleReturns: ordered.map(cycle => cycle.cycleReturnOnNotional),
+  };
 }
 
 export function seededRandom(seed) {
@@ -30,14 +34,31 @@ export function pnlPath(values) {
 }
 
 function quantile(sorted, probability) {
+  if (!sorted.length) return Number.NaN;
   const position = (sorted.length - 1) * probability;
   const lower = Math.floor(position), upper = Math.ceil(position);
   return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
 }
 
+function distributionStats(sorted) {
+  return {
+    average: mean(sorted),
+    p10: quantile(sorted, .1), p25: quantile(sorted, .25), median: quantile(sorted, .5),
+    p75: quantile(sorted, .75), p95: quantile(sorted, .95),
+  };
+}
+
+function annualizedSharpe(returns, annualization) {
+  if (returns.every(value => value === returns[0])) return Number.NaN;
+  const volatility = sampleStdDev(returns);
+  return volatility > 0 ? mean(returns) / volatility * annualization : Number.NaN;
+}
+
 // Resampling estimates outcomes under the observed marginal distribution;
 // permutation tests timing conditional on exactly the same set of cycle P&Ls.
-export function simulateBootstrap(values, { method = 'resample', count = 10000, seed = 42 } = {}) {
+export function simulateBootstrap(values, {
+  method = 'resample', count = 10000, seed = 42, cycleReturns, cyclesPerYear,
+} = {}) {
   if (values.length < 4 || !values.every(Number.isFinite)) throw new Error('At least four finite completed-cycle P&Ls are needed.');
   if (!['resample', 'gaussian', 'shuffle'].includes(method)) throw new Error('Unknown simulation method.');
   if (!Number.isInteger(count) || count < 1 || count > 100000) throw new Error('Invalid simulation count.');
@@ -47,6 +68,12 @@ export function simulateBootstrap(values, { method = 'resample', count = 10000, 
   const checkpoints = [...new Set(Array.from({ length: Math.min(n, 120) + 1 }, (_, i) => Math.round(i * n / Math.min(n, 120))))];
   const columns = checkpoints.map(() => new Float64Array(count));
   const totals = [], drawdowns = [], paths = [], timing = [];
+  // Resampled paths keep the observed cadence, since draws do not carry dates.
+  const annualization = Math.sqrt(cyclesPerYear);
+  const sampleReturns = method === 'resample' && annualization > 0 && Number.isFinite(annualization)
+    && cycleReturns?.length === n && cycleReturns.every(Number.isFinite)
+    ? new Array(n) : null;
+  const simulatedSharpes = [];
   const split = Math.floor(n / 2);
   const earlyLate = sample => mean(sample.slice(0, split)) - mean(sample.slice(split));
   const observedTiming = earlyLate(values);
@@ -61,7 +88,17 @@ export function simulateBootstrap(values, { method = 'resample', count = 10000, 
   for (let run = 0; run < count; run++) {
     let sample;
     if (method === 'shuffle') sample = permute();
-    else if (method === 'resample') sample = values.map(() => values[Math.floor(random() * n)]);
+    else if (method === 'resample') {
+      sample = values.map((_, step) => {
+        const index = Math.floor(random() * n);
+        if (sampleReturns) sampleReturns[step] = cycleReturns[index];
+        return values[index];
+      });
+      if (sampleReturns) {
+        const sharpe = annualizedSharpe(sampleReturns, annualization);
+        if (Number.isFinite(sharpe)) simulatedSharpes.push(sharpe);
+      }
+    }
     else sample = values.map(() => average + sigma * Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random()));
     const result = pnlPath(sample);
     if (method === 'shuffle') {
@@ -80,6 +117,7 @@ export function simulateBootstrap(values, { method = 'resample', count = 10000, 
     return { step: checkpoints[index], p05: quantile(column, .05), p25: quantile(column, .25), median: quantile(column, .5), p75: quantile(column, .75), p95: quantile(column, .95) };
   });
   totals.sort((a, b) => a - b);
+  simulatedSharpes.sort((a, b) => a - b);
   const sortedDrawdowns = drawdowns.slice().sort((a, b) => a - b);
   const worstDecileDrawdown = quantile(sortedDrawdowns, .9);
   let drawdownExample = null;
@@ -103,11 +141,12 @@ export function simulateBootstrap(values, { method = 'resample', count = 10000, 
   return {
     method, count, seed, observations: n, actual, mean: average, volatility: sigma,
     paths, bands, totals, drawdowns: sortedDrawdowns, drawdownExample,
-    finalPnlStats: {
-      average: mean(totals), median: quantile(totals, .5),
-      p10: quantile(totals, .1), p25: quantile(totals, .25),
-      p75: quantile(totals, .75), p95: quantile(totals, .95),
-    },
+    finalPnlStats: distributionStats(totals),
+    sharpeStats: sampleReturns ? {
+      actual: annualizedSharpe(cycleReturns, annualization),
+      paths: simulatedSharpes.length,
+      ...distributionStats(simulatedSharpes),
+    } : null,
     medianDrawdown: quantile(sortedDrawdowns, .5), worstDecileDrawdown,
     lossProbability: totals.filter(total => total < 0).length / count,
     drawdownPercentile: drawdowns.filter(value => value <= actual.maxDrawdown).length / count,

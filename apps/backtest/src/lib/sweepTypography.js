@@ -1,4 +1,5 @@
 import { onBeforeUnmount, onMounted } from 'vue';
+import { sizeSweepReadout } from './sweepReadout.js';
 
 export function fitSweepTypography(svg) {
   const svgScale = svg.getCTM()?.a;
@@ -10,11 +11,8 @@ export function fitSweepTypography(svg) {
   const displayScale = Math.min(1, width / 760, heightLimit / 700);
   const ratio = displayScale / svgScale;
   const center = svg.querySelector('.sweepReadout');
-  if (center) {
-    const { e: x, f: y } = center.transform.baseVal.getItem(0).matrix;
-    center.setAttribute('transform', `translate(${x},${y}) scale(${ratio})`);
-  }
-  const rowSize = Math.min(11.2, width * 16 / 852) / svgScale;
+  if (center) sizeSweepReadout(center, ratio);
+  const rowSize = 10.5 * Math.min(1, width / 568) / svgScale;
   svg.querySelectorAll('[data-sweep-row-label]').forEach(label => label.setAttribute('font-size', rowSize));
   svg.setAttribute('stroke-width', ratio);
 }

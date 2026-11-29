@@ -1,16 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cyclePnlSample, pnlPath, simulateBootstrap } from '../src/lib/bootstrap.js';
+import { bootstrapCycleSample, pnlPath, seededRandom, simulateBootstrap } from '../src/lib/bootstrap.js';
 import { mean, sampleStdDev } from '../src/lib/statistics.js';
 
 test('samples only closed finite cycles in exit order without mutating source', () => {
   const rows = [
-    { closed: true, holdingEndTs: 3, cyclePnlUsd: 30 },
+    { closed: true, holdingEndTs: 3, cyclePnlUsd: 30, cycleReturnOnNotional: .01 },
     { closed: false, holdingEndTs: 1, cyclePnlUsd: 999 },
-    { closed: true, exitTime: new Date(2000), cyclePnlUsd: -10 },
+    { closed: true, exitTime: new Date(2000), cyclePnlUsd: -10, cycleReturnOnNotional: -.02 },
     { closed: true, holdingEndTs: 4, cyclePnlUsd: NaN },
   ];
-  assert.deepEqual(cyclePnlSample(rows), [-10, 30]);
+  assert.deepEqual(bootstrapCycleSample(rows), { values: [-10, 30], cycleReturns: [-.02, .01] });
   assert.equal(rows[0].cyclePnlUsd, 30);
 });
 
@@ -57,6 +57,37 @@ test('bootstrap and Gaussian recover their calibrated mean and variance', () => 
     assert.equal(result.worstDecileDrawdown, result.drawdowns[lower] + (result.drawdowns[upper] - result.drawdowns[lower]) * (position - lower));
     assert.ok(result.bands.every(point => point.p05 <= point.p25 && point.p25 <= point.median && point.median <= point.p75 && point.p75 <= point.p95));
   }
+});
+
+test('bootstrap with replacement keeps returns paired with sampled P&L and ranks Sharpe separately', () => {
+  const values = [-100, 200, 500, 900];
+  const cycleReturns = [-.04, .02, .01, .03];
+  const cyclesPerYear = 49;
+  const seed = 7;
+  const count = 301;
+  const random = seededRandom(seed);
+  const sharpe = returns => mean(returns) / sampleStdDev(returns) * 7;
+  const expectedSharpes = [];
+  const result = simulateBootstrap(values, { cycleReturns, cyclesPerYear, seed, count });
+  for (let run = 0; run < count; run++) {
+    const indexes = values.map(() => Math.floor(random() * values.length));
+    const returns = indexes.map(index => cycleReturns[index]);
+    if (new Set(returns).size > 1) expectedSharpes.push(sharpe(returns));
+    if (run < result.paths.length) assert.deepEqual(result.paths[run], pnlPath(indexes.map(index => values[index])).path);
+  }
+  expectedSharpes.sort((a, b) => a - b);
+  assert.equal(result.sharpeStats.actual, sharpe(cycleReturns));
+  assert.equal(result.sharpeStats.paths, expectedSharpes.length);
+  assert.equal(result.sharpeStats.average, mean(expectedSharpes));
+  for (const [key, probability] of [['p10', .1], ['p25', .25], ['median', .5], ['p75', .75], ['p95', .95]]) {
+    const index = (expectedSharpes.length - 1) * probability;
+    const lo = Math.floor(index), hi = Math.ceil(index);
+    assert.equal(result.sharpeStats[key], expectedSharpes[lo] + (expectedSharpes[hi] - expectedSharpes[lo]) * (index - lo));
+  }
+  assert.deepEqual(result.finalPnlStats, simulateBootstrap(values, { seed, count }).finalPnlStats);
+  const constant = simulateBootstrap(values, { count: 10, cyclesPerYear, cycleReturns: values.map(() => .1) });
+  assert.equal(constant.sharpeStats.paths, 0);
+  assert.ok(Number.isNaN(constant.sharpeStats.median));
 });
 
 test('timing test detects front-loaded and back-loaded samples symmetrically', () => {

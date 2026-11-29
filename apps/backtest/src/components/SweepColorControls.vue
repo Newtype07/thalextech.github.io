@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue';
-import { SWEEP_COLOR_OPTIONS, createSweepColors, formatSweepMetric } from '../lib/sweepColors.js';
-const props = defineProps({ modelValue: { type: String, default: 'sharpe' }, rows: { type: Array, default: () => [] } });
+import { DEFAULT_SWEEP_COLOR, SWEEP_COLOR_OPTIONS, createSweepColors, formatSweepMetric } from '../lib/sweepColors.js';
+const props = defineProps({ modelValue: { type: String, default: DEFAULT_SWEEP_COLOR }, rows: { type: Array, default: () => [] } });
 const emit = defineEmits(['update:modelValue']);
 const colors = computed(() => createSweepColors(props.rows, props.modelValue));
 const stops = computed(() => Array.from({ length: 9 }, (_, i) => colors.value.scale(colors.value.lo + (colors.value.hi - colors.value.lo) * i / 8)));

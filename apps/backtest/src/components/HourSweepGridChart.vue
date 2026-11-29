@@ -1,15 +1,19 @@
 <script setup>
 import "./sweepChart.css";
-import { createSweepColors } from "../lib/sweepColors.js";
+import { createSweepColors, DEFAULT_SWEEP_COLOR } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
-import { buildWeekdayHourSweep, SWEEP_WEEKDAYS } from "../lib/weekdayHourSweep.js";
+import { WEEKDAY_HOUR_GRID } from "../lib/weekdayHourSweep.js";
 import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
 import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
 
-const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
+const props = defineProps({
+  colorBy: { type: String, default: DEFAULT_SWEEP_COLOR },
+  rows: { type: Array, default: () => [] },
+  grid: { type: Object, default: null },
+});
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);
@@ -20,14 +24,15 @@ function draw() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
-  const cells = buildWeekdayHourSweep(props.rows);
+  const { rings, label: gridLabel, buildCells } = props.grid ?? WEEKDAY_HOUR_GRID;
+  const cells = buildCells(props.rows);
   const valid = cells.filter(cell => cell.result);
   const colors = createSweepColors(props.rows, props.colorBy);
   const cx = 400, cy = 390, inner = 92, outer = 320;
-  const gap = .46, step = (Math.PI * 2 - gap) / 24, ringWidth = (outer - inner) / 7;
+  const gap = .46, step = (Math.PI * 2 - gap) / 24, ringWidth = (outer - inner) / rings.length;
   const svg = d3.select(host).append("svg").attr("viewBox", "44 35 712 720")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
-    .attr("role", "img").attr("aria-label", `Weekday and entry hour sweep in UTC. Color by ${colors.label}.`);
+    .attr("role", "img").attr("aria-label", `${gridLabel} sweep in UTC. Color by ${colors.label}.`);
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
   const label = (value, x, y, fill) => plot.append("text")
     .attr("x", x).attr("y", y).attr("fill", fill).attr("font-size", 16).attr("text-anchor", "middle").text(value);
@@ -35,7 +40,8 @@ function draw() {
   const position = cell => ({ startAngle: gap / 2 + cell.hour * step,
     endAngle: gap / 2 + (cell.hour + 1) * step,
     innerRadius: inner + cell.ring * ringWidth, outerRadius: inner + (cell.ring + 1) * ringWidth });
-  const describe = cell => `${cell.dayLabel} ${hourLabel(cell.hour)} UTC · ${cell.result ? sweepPerformance(cell.result, { compact: false }).join(" · ") : "Awaiting result"}`;
+  const setting = cell => `${rings[cell.ring].label} ${hourLabel(cell.hour)}`;
+  const describe = cell => `${setting(cell)} UTC · ${cell.result ? sweepPerformance(cell.result, { compact: false }).join(" · ") : "Awaiting result"}`;
   const paths = plot.append("g").selectAll("path").data(cells).join("path")
     .attr("d", cell => arc(position(cell)))
     .attr("fill", cell => colors.color(cell.result))
@@ -45,17 +51,17 @@ function draw() {
     .attr("aria-label", cell => cell.result ? `${describe(cell)}. Apply result.` : describe(cell))
     .style("cursor", cell => cell.result ? "pointer" : "default");
   paths.append("title").text(describe);
-  SWEEP_WEEKDAYS.forEach((day, ring) => {
-    label(day.label, 0, -(inner + (ring + .5) * ringWidth) + 4, "#b0b6c0").attr("data-sweep-row-label", "");
+  rings.forEach((option, ring) => {
+    label(option.label, 0, -(inner + (ring + .5) * ringWidth) + 4, "#989da7").attr("data-sweep-row-label", "");
   });
   for (let hour = 0; hour < 24; hour += 3) {
     const angle = gap / 2 + (hour + .5) * step;
-    label(String(hour).padStart(2, "0"), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 6, "#a0a6af");
+    label(String(hour).padStart(2, "0"), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 6, "#989da7");
   }
   const readout = appendSweepReadout(plot);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(cell, overview = false) {
-    readout(cell ? `${cell.dayLabel} ${hourLabel(cell.hour)}` : "Awaiting results", cell?.result);
+    readout(cell ? setting(cell) : "Awaiting results", cell?.result);
     selection.attr("d", !overview && cell?.result ? arc(position(cell)) : null);
   }
   paths.on("pointermove focus", (_, cell) => { activeKey = cell.key; inspect(cell); })
@@ -67,9 +73,9 @@ function draw() {
       const direction = directions[event.key];
       if (direction) {
         event.preventDefault();
-        const day = SWEEP_WEEKDAYS[(cell.ring + direction[0] + 7) % 7].value;
+        const ring = rings[(cell.ring + direction[0] + rings.length) % rings.length].value;
         const hour = (cell.hour + direction[1] + 24) % 24;
-        plot.select(`[data-cell="${day}-${hour}"]`).node()?.focus();
+        plot.select(`[data-cell="${ring}-${hour}"]`).node()?.focus();
       }
     });
   const best = d3.greatest(valid.filter(cell => Number.isFinite(cell.result.sharpe)), cell => cell.result.sharpe) ?? valid[0];
@@ -92,7 +98,7 @@ defineExpose({ exportPng });
 </script>
 
 <template>
-  <section class="ringLayout sweepChartLayout" aria-label="Entry hour by weekday sweep">
+  <section class="ringLayout sweepChartLayout" :aria-label="`${(grid ?? WEEKDAY_HOUR_GRID).label} sweep`">
     <div ref="chartRef" class="ringCanvas sweepChartCanvas"></div>
   </section>
 </template>

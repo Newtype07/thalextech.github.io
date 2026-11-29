@@ -1,0 +1,50 @@
+const DAY_MS = 86_400_000;
+
+export const BACKTEST_PERIOD_PRESETS = [
+  { id: "all", label: "All history" },
+  { id: "90d", label: "Last 90 days" },
+  { id: "12m", label: "Last 12 months" },
+];
+
+const dateFormatter = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+export const utcDate = (date) => date.toISOString().slice(0, 10);
+
+export const formatBacktestDate = (date) => dateFormatter.format(date);
+
+export const formatBacktestPeriod = ({ start, end }) =>
+  `${formatBacktestDate(start)} – ${formatBacktestDate(end)}`;
+
+export function parseCustomBacktestPeriod(startDay, endDay) {
+  const start = new Date(`${startDay}T00:00:00.000Z`);
+  const end = new Date(`${endDay}T23:59:59.999Z`);
+  if (!Number.isFinite(+start) || !Number.isFinite(+end) ||
+      utcDate(start) !== startDay || utcDate(end) !== endDay || start > end) {
+    return null;
+  }
+  return { start, end };
+}
+
+export function resolveBacktestPeriod(selection, coverage) {
+  if (selection.id === "custom") return selection.range;
+  if (selection.id === "all") return coverage;
+  if (!coverage) return null;
+
+  const end = coverage.end;
+  const endDay = new Date(`${utcDate(end)}T00:00:00.000Z`);
+  let start;
+  if (selection.id === "90d") {
+    start = new Date(endDay.getTime() - 89 * DAY_MS);
+  } else {
+    const year = endDay.getUTCFullYear() - 1;
+    const month = endDay.getUTCMonth();
+    const lastDayOfMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    start = new Date(Date.UTC(year, month, Math.min(endDay.getUTCDate(), lastDayOfMonth)));
+  }
+  return { start: start < coverage.start ? coverage.start : start, end };
+}

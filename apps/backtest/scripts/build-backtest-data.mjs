@@ -326,6 +326,8 @@ export async function buildBacktestData({
     version: ARTIFACT_VERSION,
     underlying: UNDERLYING,
     resolutionSeconds: 3_600,
+    indexStartTs: indexRows[0]?.ts ?? null,
+    indexEndTs: indexRows.at(-1)?.ts ?? null,
     pricing: {
       model: "black-scholes-zero-rate",
       daysPerYear: OPTION_PRICING_DAYS_PER_YEAR,

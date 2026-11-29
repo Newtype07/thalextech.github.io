@@ -14,8 +14,8 @@ test('shared color metrics use the same finite cycle sample in every sweep', () 
 
 test('all choices share the same legend scale and row lookup', () => {
   const rows = [
-    { sharpe: -1, weeklyReturns: [{ pnl: -10 }, { pnl: 0 }] },
-    { sharpe: 2, weeklyReturns: [{ pnl: 10 }, { pnl: 40 }] },
+    { pnl: -10, sharpe: -1, weeklyReturns: [{ pnl: -10 }, { pnl: 0 }] },
+    { pnl: 50, sharpe: 2, weeklyReturns: [{ pnl: 10 }, { pnl: 40 }] },
   ].map(withSweepMetrics);
   for (const option of SWEEP_COLOR_OPTIONS) {
     const colors = createSweepColors(rows, option.value);
@@ -27,25 +27,31 @@ test('all choices share the same legend scale and row lookup', () => {
     assert.equal(colors.label, option.label);
   }
   // Relative volatility uses the reverse palette: less risk is blue.
-  const pnl = createSweepColors(rows, 'meanPnl'), vol = createSweepColors(rows, 'volatility');
+  const pnl = createSweepColors(rows), vol = createSweepColors(rows, 'volatility');
   assert.equal(pnl.color(rows[1]), vol.color(rows[0]));
 });
 
 test('unavailable metrics are neutral and finite zeros remain valid', () => {
   const empty = withSweepMetrics({ sharpe: 2, weeklyReturns: [] });
-  const zero = withSweepMetrics({ sharpe: NaN, weeklyReturns: [{ pnl: 0 }] });
+  const zero = withSweepMetrics({ pnl: 0, sharpe: NaN, weeklyReturns: [{ pnl: 0 }] });
   assert.ok(Number.isNaN(sweepMetricValue(empty, 'sharpe')));
-  assert.equal(sweepMetricValue(zero, 'meanPnl'), 0);
+  assert.equal(sweepMetricValue(zero), 0);
+  assert.ok(Number.isNaN(sweepMetricValue(empty)));
   assert.ok(Number.isNaN(sweepMetricValue(zero, 'volatility')));
-  const colors = createSweepColors([empty, zero], 'meanPnl');
+  const colors = createSweepColors([empty, zero]);
   assert.notEqual(colors.color(empty), colors.color(zero));
   assert.equal(formatSweepMetric(NaN), '—');
 });
 
 test('only requested metrics are evaluated and palettes survive redraws and switching back', () => {
   let pnlReads = 0;
-  const rows = [withSweepMetrics({ sharpe: 2, cycles: 3, weeklyReturns: [-10, 0, 40].map(pnl => ({ get pnl() { pnlReads++; return pnl; } })) })];
+  const rows = [withSweepMetrics({ pnl: 12500, sharpe: 2, cycles: 3, weeklyReturns: [-10, 0, 40].map(pnl => ({ get pnl() { pnlReads++; return pnl; } })) })];
   assert.equal(pnlReads, 0);
+  const total = createSweepColors(rows);
+  assert.equal(total.label, 'Total P&L');
+  assert.equal(total.value(rows[0]), 12500);
+  assert.equal(total.format(rows[0]), '$12.5k');
+  assert.equal(pnlReads, 0, 'Total P&L uses the engine total without touching the sample');
   const sharpe = createSweepColors(rows, 'sharpe');
   sharpe.color(rows[0]);
   assert.equal(pnlReads, 0, 'Sharpe comes from the engine without touching P&Ls');
@@ -54,7 +60,7 @@ test('only requested metrics are evaluated and palettes survive redraws and swit
   assert.equal(pnlReads, 3);
   assert.equal(createSweepColors(rows, 'medianPnl'), median, 'resizing/redrawing reuses the palette');
   assert.equal(createSweepColors(rows, 'sharpe'), sharpe, 'switching back reuses the previous palette');
-  assert.equal(createSweepColors(rows, 'meanPnl').value(rows[0]), 10);
+  assert.ok(Number.isFinite(createSweepColors(rows, 'volatility').value(rows[0])));
   assert.equal(pnlReads, 3, 'new metrics reuse the finite sample already extracted');
   assert.notEqual(createSweepColors(rows.slice(), 'sharpe'), sharpe, 'new result snapshots get a recalibrated scale');
 });

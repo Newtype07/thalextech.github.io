@@ -1,10 +1,11 @@
 <script setup>
 import "./sweepChart.css";
+import { DEFAULT_SWEEP_COLOR } from "../lib/sweepColors.js";
 import { onMounted, ref, watch } from 'vue';
 import { drawMaturityRollChart, fitMaturityRollTypography } from '../lib/maturityRollChart.js';
 import { useSweepTypography } from '../lib/sweepTypography.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
-const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] }, cells: { type: Array, default: () => [] } });
+const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLOR }, rows: { type: Array, default: () => [] }, cells: { type: Array, default: () => [] } });
 const emit = defineEmits(['select']);
 const chartRef = ref(null);
 let svg;

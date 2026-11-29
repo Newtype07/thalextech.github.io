@@ -2,8 +2,10 @@ import { interpolateRdBu, scaleDiverging, min, max, median, format } from 'd3';
 import { mean, sampleStdDev } from './statistics.js';
 import { formatPnlUsd } from './formatPnlUsd.js';
 
+export const DEFAULT_SWEEP_COLOR = 'totalPnl';
+
 export const SWEEP_COLOR_OPTIONS = [
-  { value: 'sharpe', label: 'Sharpe' }, { value: 'meanPnl', label: 'Mean P&L' },
+  { value: DEFAULT_SWEEP_COLOR, label: 'Total P&L' }, { value: 'sharpe', label: 'Sharpe' },
   { value: 'medianPnl', label: 'Median P&L' },
   { value: 'volatility', label: 'Volatility' },
 ];
@@ -39,15 +41,16 @@ export function withSweepMetrics(row) {
 // shared legend reuse it; new snapshots can be collected with their caches.
 const paletteCache = new WeakMap();
 
-export function sweepMetricValue(row, metric = 'sharpe') {
+export function sweepMetricValue(row, metric = DEFAULT_SWEEP_COLOR) {
+  if (metric === 'totalPnl') return Number.isFinite(row?.pnl) ? row.pnl : NaN;
   return row ? (row.sweepMetrics ?? withSweepMetrics(row).sweepMetrics)[metric] : NaN;
 }
-export function formatSweepMetric(value, metric = 'sharpe') {
+export function formatSweepMetric(value, metric = DEFAULT_SWEEP_COLOR) {
   if (!Number.isFinite(value)) return '—';
   return metric === 'sharpe' ? format('.2f')(value) : metric === 'winRate' ? format('.0%')(value) : formatPnlUsd(value, { compact: true });
 }
 
-export function createSweepColors(rows, metric = 'sharpe') {
+export function createSweepColors(rows, metric = DEFAULT_SWEEP_COLOR) {
   let cached = paletteCache.get(rows);
   if (!cached) { cached = new Map(); paletteCache.set(rows, cached); }
   if (cached.has(metric)) return cached.get(metric);

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as d3 from 'd3';
-import { createSweepColors } from '../src/lib/sweepColors.js';
+import { createSweepColors, DEFAULT_SWEEP_COLOR } from '../src/lib/sweepColors.js';
 import {buildEntryHourSweep,bestEntryHourByPnl} from '../src/lib/entryHourSweep.js';
 import { appendSweepReadout, sweepPerformance } from '../src/lib/sweepReadout.js';
 class Element {
@@ -22,14 +22,14 @@ class Element {
 // SVG DOM double. No browser or rendering engine is involved.
 const source = fs.readFileSync(new URL('../src/components/EntryHourSweepChart.vue', import.meta.url), 'utf8')
   .split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
-const setup = new Function('d3', 'ref', 'defineProps', 'defineEmits', 'defineExpose', 'onMounted', 'watch', 'buildEntryHourSweep', 'bestEntryHourByPnl', 'appendSweepReadout', 'sweepPerformance', 'exportTitledChart', 'createSweepColors', 'useSweepTypography',
+const setup = new Function('d3', 'ref', 'defineProps', 'defineEmits', 'defineExpose', 'onMounted', 'watch', 'buildEntryHourSweep', 'bestEntryHourByPnl', 'appendSweepReadout', 'sweepPerformance', 'exportTitledChart', 'createSweepColors', 'DEFAULT_SWEEP_COLOR', 'useSweepTypography',
   source + '\nreturn { draw, chartRef };');
 const row = hour => ({ config: { entryHourUtc: hour }, pnl: hour === 8 ? 200 : 100, sharpe: 1, weeklyReturns: [{ pnl: 100 }] });
 function mount(rows) {
   const doc = { createElementNS(_, tag) { return new Element(tag, doc); } };
   const host = new Element('div', doc);
   const props = { rows };
-  const chart = setup(d3, value => ({ value }), () => props, () => () => {}, () => {}, () => {}, () => {}, buildEntryHourSweep, bestEntryHourByPnl, appendSweepReadout, sweepPerformance, () => {}, createSweepColors, () => () => {});
+  const chart = setup(d3, value => ({ value }), () => props, () => () => {}, () => {}, () => {}, () => {}, buildEntryHourSweep, bestEntryHourByPnl, appendSweepReadout, sweepPerformance, () => {}, createSweepColors, DEFAULT_SWEEP_COLOR, () => () => {});
   chart.chartRef.value = host;
   chart.draw();
   return { host, props, chart };

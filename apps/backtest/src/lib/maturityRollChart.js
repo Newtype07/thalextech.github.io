@@ -1,5 +1,5 @@
 import * as d3 from 'd3';
-import { createSweepColors } from './sweepColors.js';
+import { createSweepColors, DEFAULT_SWEEP_COLOR } from './sweepColors.js';
 import { buildMaturityRollSweep } from './maturityRollSweep.js';
 import { appendSweepReadout, sweepPerformance } from './sweepReadout.js';
 import { fitSweepTypography } from './sweepTypography.js';
@@ -7,18 +7,29 @@ import { fitSweepTypography } from './sweepTypography.js';
 const LABEL_SIZE = 20;
 const MAX_DISPLAY_LABEL_SIZE = 14;
 const INNER_RADIUS = 110;
-const READOUT_OFFSET = 31;
+const CENTER_X = 400;
+const BASELINE_Y = 565;
 
 function fitMaturitySetting(svg) {
   const center = svg.querySelector('.sweepReadout');
   if (!center) return;
-  const transforms = center.transform.baseVal;
-  const scale = transforms.numberOfItems > 1 ? transforms.getItem(1).matrix.a : 1;
   const setting = center.querySelector('text');
   setting.removeAttribute('textLength');
-  const top = READOUT_OFFSET - setting.getBBox().y * scale;
-  const width = 2 * Math.sqrt(Math.max(0, INNER_RADIUS ** 2 - top ** 2)) / scale - 8;
-  if (width > 0 && setting.getComputedTextLength() > width) {
+  const block = center.getBBox();
+  const settingTop = setting.getBBox().y;
+  const textWidth = setting.getComputedTextLength();
+  const padding = 4;
+  const halfway = textWidth / 2 + padding;
+  const centeredY = -4 * INNER_RADIUS / (3 * Math.PI) - (block.y + block.height / 2);
+
+  // Move long headings toward the wider part of the semicircle before condensing them.
+  const lowestY = -padding - block.y - block.height;
+  const wideEnoughY = -Math.sqrt(Math.max(0, INNER_RADIUS ** 2 - halfway ** 2)) - settingTop;
+  const y = Math.min(lowestY, Math.max(centeredY, wideEnoughY));
+  center.setAttribute('transform', `translate(${CENTER_X},${BASELINE_Y + y})`);
+  const top = y + settingTop;
+  const width = 2 * Math.sqrt(Math.max(0, INNER_RADIUS ** 2 - top ** 2)) - 2 * padding;
+  if (width > 0 && textWidth > width) {
     setting.setAttribute('lengthAdjust', 'spacingAndGlyphs');
     setting.setAttribute('textLength', width);
   }
@@ -38,7 +49,7 @@ export function fitMaturityRollTypography(svg) {
   crowded.forEach(label => label.setAttribute('textLength', label.dataset.rollLabelWidth));
 }
 
-export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, colorBy = 'sharpe') {
+export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, colorBy = DEFAULT_SWEEP_COLOR) {
   host.replaceChildren();
   const { cells, maturities, rolls } = buildMaturityRollSweep(rows, configs);
   const svg = d3.select(host).append('svg').attr('viewBox', '-26 140 852 455')
@@ -51,7 +62,7 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
     text('No maturity × roll settings available', 400, 393);
     return svg.node();
   }
-  const cx = 400, cy = 565, inner = INNER_RADIUS, outer = 380;
+  const cx = CENTER_X, cy = BASELINE_Y, inner = INNER_RADIUS, outer = 380;
   const band = (outer - inner) / rolls.length, sector = Math.PI / maturities.length;
   const colors = createSweepColors(rows, colorBy);
   const readyCells = cells.filter(cell => cell.status === 'ready');
@@ -61,7 +72,7 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
   const geometry = cell => ({ startAngle: -Math.PI / 2 + cell.sectorIndex * sector,
     endAngle: -Math.PI / 2 + (cell.sectorIndex + 1) * sector,
     innerRadius: inner + cell.ringIndex * band, outerRadius: inner + (cell.ringIndex + 1) * band });
-  const readout = appendSweepReadout(svg, { x: cx, y: cy - READOUT_OFFSET });
+  const readout = appendSweepReadout(svg, { x: cx, y: cy - 37 });
   const selection = plot.append('path').attr('fill', '#ffffff').attr('fill-opacity', .08).attr('pointer-events', 'none');
   function inspect(cell) {
     const selected = cell ?? best;

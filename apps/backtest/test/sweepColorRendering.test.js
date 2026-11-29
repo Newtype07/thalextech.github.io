@@ -20,7 +20,7 @@ class Element {
 const doc = { createElementNS(_,tag) { return new Element(tag,doc) } };
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
-const modules=['entryHourSweep','weekdayHourSweep','strikeDeltaSweep','hedgeSweep','sweepColors','sweepReadout','maturityRollSweep','backtestMaturities','maturityRollChart','hedgeFrequencyChart'];
+const modules=['entryHourSweep','weekdayHourSweep','strikeDeltaSweep','hedgeSweep','sweepColors','sweepReadout','maturityRollSweep','backtestMaturities','maturityRollChart','hedgeFrequencyHourSweep'];
 const bindings={d3,formatPnlUsd,ref:v=>({value:v}),computed:fn=>({get value(){return fn();}}),onMounted:()=>{},onBeforeUnmount:()=>{},watch:()=>{},defineEmits:()=>()=>{},defineExpose:()=>{},exportTitledChart:()=>{}};
 bindings.useSweepTypography = () => () => {};
 for(const name of modules) Object.assign(bindings,await import(`${root}/src/lib/${name}.js`));
@@ -29,15 +29,17 @@ const pnl=(i)=>Array.from({length:20},(_,j)=>({pnl:Math.sin(j)*100*(i+1)+i*10-30
 const row=(key,i,config,extra={})=>({key,label:key,config,pnl:5000+i*100,sharpe:i/4-1,cycles:20,annualizedCyclesPerYear:52,weeklyReturns:pnl(i),...extra});
 const fixtures={
 EntryHourSweepChart:Array.from({length:24},(_,i)=>row(String(i),i,{entryHourUtc:i})),
-WeekdayHourSweepChart:bindings.SWEEP_WEEKDAYS.flatMap(day=>Array.from({length:24},(_,i)=>row(`${day.value}-${i}`,i,{entryWeekday:day.value,entryHourUtc:i}))),
+HourSweepGridChart:bindings.SWEEP_WEEKDAYS.flatMap(day=>Array.from({length:24},(_,i)=>row(`${day.value}-${i}`,i,{entryWeekday:day.value,entryHourUtc:i}))),
 StrikeDeltaSweepChart:[.1,.2,.3,.4,.5].map((delta,i)=>row(String(delta),i,{targetDelta:delta})),
 HedgeSweepChart:[.01,.05,.1,.2,.3,.5].map((t,i)=>row(String(t),i,{hedgeMode:'tolerance',hedgeDeltaTolerance:t})),
-HedgeFrequencyChart:[1,2,3,4,6,8,12,24].map((h,i)=>row(`${h}h`,i,{hedgeMode:'time',hedgeIntervalHours:h})),
+HedgeFrequencyHour:bindings.hedgeFrequencyHourSweepConfigs().map((cell,i)=>row(cell.key,i,cell.overrides)),
 MaturityRollSweepChart:configCells.map((cell,i)=>row(cell.key,i,{...cell.overrides},{...cell})),
 };
 for(const [name,rows] of Object.entries(fixtures)) for(const metric of bindings.SWEEP_COLOR_OPTIONS) test(`${name}: color by ${metric.label}`, () => {
- const props={rows:rows.map(bindings.withSweepMetrics),colorBy:metric.value,cells:configCells};
- const src=fs.readFileSync(`${root}/src/components/${name}.vue`,'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm,'');
+ const frequency = name === 'HedgeFrequencyHour';
+ const props={rows:rows.map(bindings.withSweepMetrics),colorBy:metric.value,cells:configCells,grid:frequency ? bindings.HEDGE_FREQUENCY_HOUR_GRID : null};
+ const component = frequency ? 'HourSweepGridChart' : name;
+ const src=fs.readFileSync(`${root}/src/components/${component}.vue`,'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm,'');
  const env={...bindings,defineProps:()=>props};
  const setup=new Function(...Object.keys(env),src+'\nreturn {draw,chartRef};');
  const chart=setup(...Object.values(env));
@@ -52,30 +54,23 @@ for(const [name,rows] of Object.entries(fixtures)) for(const metric of bindings.
  assert.ok(nodes(target).some(node => node.attributes.fill === expected || node.attributes.stroke === expected), 'actual data marks use the shared scale, not a fixed metric');
 });
 
-test('hedge frequency petals grow with interval and keep their quarter-fan positions as results arrive', () => {
- const hourly = row('1h', 0, { hedgeIntervalHours: 1 }, { weeklyReturns: [{ pnl: 25 }] });
- const daily = row('24h', 1, { hedgeIntervalHours: 24 }, { weeklyReturns: [{ pnl: -50 }] });
- const host = new Element('div', doc);
- let applied;
- const draw = rows => bindings.drawHedgeFrequencyChart(host, rows, result => { applied = result; });
- const petal = hours => host.children[0].children[0].children.find(node => node.attributes['data-interval'] === String(hours));
- const shape = hours => petal(hours).children[0].attributes.d;
- draw([hourly]);
- const pendingDaily = shape(24);
- assert.equal(petal(24).attributes['aria-disabled'], 'true');
- assert.equal(petal(24).listeners.click, undefined);
- draw([daily, hourly]);
- assert.equal(shape(24), pendingDaily);
- assert.match(shape(1), /^M0,-205A205,205/);
- assert.match(shape(24), /A262,262,0,0,1,262,0L112,0/);
- const readout = host.children[0].children.find(node => node.attributes.class === 'sweepReadout');
- assert.equal(readout.children[0].textContent, 'Every 24h');
- petal(1).listeners.focus.call(petal(1), {});
- assert.equal(readout.children[0].textContent, 'Every 1h');
- petal(1).listeners.blur.call(petal(1), {});
- assert.equal(readout.children[0].textContent, 'Every 24h');
- petal(24).listeners.click.call(petal(24), {});
- assert.equal(applied.config.hedgeIntervalHours, 24);
+test('hedge frequency sweeps every interval and hour and indexes results by both', () => {
+ const configs = bindings.hedgeFrequencyHourSweepConfigs();
+ assert.equal(configs.length, 192);
+ assert.equal(new Set(configs.map(cell => cell.key)).size, 192);
+ const one = configs.find(cell => cell.key === 'hedge-1-hour-8');
+ const daily = configs.find(cell => cell.key === 'hedge-24-hour-8');
+ assert.deepEqual(daily.overrides, {
+  hedgeEnabled: true, hedgeMode: 'time', hedgeIntervalHours: 24, entryHourUtc: 8, hourlyOffset: 8,
+ });
+ const early = row(one.key, 0, one.overrides);
+ const late = row(daily.key, 1, daily.overrides);
+ const cells = bindings.HEDGE_FREQUENCY_HOUR_GRID.buildCells([late, early]);
+ assert.equal(cells[0].key, '1-0');
+ assert.equal(cells[8].result, early);
+ assert.equal(cells.find(cell => cell.key === '24-8').result, late);
+ assert.equal(cells.find(cell => cell.key === '24-9').result, null);
+ assert.equal(cells.at(-1).ring, 7);
 });
 
 test('weekday × hour starts at best Sharpe, inspects on movement, and returns to the best', () => {
@@ -84,7 +79,7 @@ test('weekday × hour starts at best Sharpe, inspects on movement, and returns t
   row('best', 1, {entryWeekday:3,entryHourUtc:14}, {sharpe:4}),
   row('fixed', 2, {entryWeekday:5,entryHourUtc:8}, {sharpe:2}),
  ] };
- const src = fs.readFileSync(`${root}/src/components/WeekdayHourSweepChart.vue`, 'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
+ const src = fs.readFileSync(`${root}/src/components/HourSweepGridChart.vue`, 'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
  const env = {...bindings, defineProps: () => props};
  const chart = new Function(...Object.keys(env), src + '\nreturn {draw,chartRef};')(...Object.values(env));
  const target = new Element('div', doc);
@@ -119,7 +114,7 @@ test('weekday × hour starts at best Sharpe, inspects on movement, and returns t
  assert.ok(!labels().includes('Mon 00:00'));
 });
 
-for (const name of ['EntryHourSweepChart', 'WeekdayHourSweepChart', 'MaturityRollSweepChart']) {
+for (const name of ['EntryHourSweepChart', 'HourSweepGridChart', 'MaturityRollSweepChart']) {
  test(`${name}: soft tile emphasis appears only during inspection`, () => {
   const props = { rows: fixtures[name].map(bindings.withSweepMetrics), colorBy: 'sharpe', cells: configCells };
   const src = fs.readFileSync(`${root}/src/components/${name}.vue`, 'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
