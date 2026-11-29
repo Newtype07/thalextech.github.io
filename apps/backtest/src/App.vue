@@ -1886,7 +1886,7 @@ onUnmounted(() => {
           </button>
         </div>
         <div v-if="isMainRun && mainRunUpdating && runDisplay" class="updatingState" role="status">Updating results…</div>
-        <div v-if="state.error" class="cycleDetailState error">
+        <div v-if="mode !== 'sweep' && state.error" class="cycleDetailState error">
           {{ state.error }}
         </div>
         <div
@@ -1972,34 +1972,40 @@ onUnmounted(() => {
           :underlying="underlying"
         />
         <div v-else-if="mode === 'sweep'" class="sweepPanel">
-          <div v-if="sweepRunning && !sweepResults.length" class="sweepEmpty">
-            {{ sweepProgress || "Preparing sweep…" }}
+          <div class="sweepStage" :aria-busy="sweepRunning">
+            <div v-if="state.error" class="sweepEmpty error" role="alert">{{ state.error }}</div>
+            <component
+              :is="sweepChartComponent"
+              v-else-if="sweepResults.length"
+              ref="sweepChartRef"
+              class="sweepHistogram"
+              :rows="sweepResults"
+              :color-by="sweepColorBy"
+              v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs } : {}"
+              @select="applySweepResult"
+            />
+            <div v-else-if="sweepRunning" class="sweepEmpty" role="status">
+              {{ sweepProgress || "Preparing sweep…" }}
+            </div>
+            <div v-else class="sweepEmpty">
+              No sweep results are available. Results include PnL, Sharpe,
+              drawdown, and sample size.
+            </div>
           </div>
-
-          <component
-            :is="sweepChartComponent"
-            v-else-if="sweepResults.length"
-            ref="sweepChartRef"
-            class="sweepHistogram"
-            :rows="sweepResults"
-            :color-by="sweepColorBy"
-            v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs } : {}"
-            @select="applySweepResult"
-          />
-          <div v-else class="sweepEmpty">
-            No sweep results are available. Results include PnL, Sharpe,
-            drawdown, and sample size.
+          <div class="sweepFooter">
+            <SweepColorControls v-model="sweepColorBy" :rows="sweepResults" />
           </div>
-          <SweepColorControls v-model="sweepColorBy" :rows="sweepResults" />
-          <div v-if="sweepTiming" class="sweepPerformance">
-            {{ sweepTiming.cells }} runs in
-            {{ (sweepTiming.totalMs / 1000).toFixed(2) }}s · strategy
-            {{ (sweepTiming.runMs / 1000).toFixed(2) }}s ·
-            {{
-              sweepTiming.reusedPreparedData
-                ? "reused loaded data"
-                : `load ${(sweepTiming.loadMs / 1000).toFixed(2)}s · prepare ${(sweepTiming.prepareMs / 1000).toFixed(2)}s`
-            }}
+          <div class="sweepPerformance">
+            <span v-if="sweepTiming">
+              {{ sweepTiming.cells }} runs in
+              {{ (sweepTiming.totalMs / 1000).toFixed(2) }}s · strategy
+              {{ (sweepTiming.runMs / 1000).toFixed(2) }}s ·
+              {{
+                sweepTiming.reusedPreparedData
+                  ? "reused loaded data"
+                  : `load ${(sweepTiming.loadMs / 1000).toFixed(2)}s · prepare ${(sweepTiming.prepareMs / 1000).toFixed(2)}s`
+              }}
+            </span>
           </div>
         </div>
 
@@ -3034,40 +3040,55 @@ onUnmounted(() => {
   opacity: 0.5;
 }
 
+/* The chart, color controls, and status own separate rows in every run state. */
 .sweepPanel {
-  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto 28px;
+  gap: 8px;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.055);
-  border-radius: 8px;
-  background: #090a0d;
 }
-
+.sweepStage {
+  position: relative;
+  height: min(820px, max(420px, calc(100dvh - 220px)), calc(100vw - 32px));
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
 .sweepHistogram {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   width: 100%;
   height: 100%;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
-
+.sweepHistogram :deep(> div) { flex: 1; width: 100%; height: 100%; min-height: 0; min-width: 0; }
+.sweepHistogram :deep(svg) { display: block; width: 100%; height: 100%; min-width: 0; }
 .sweepEmpty {
-  height: 100%;
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
+  padding: 16px;
   color: #666c73;
   font-size: 13px;
+  text-align: center;
 }
-
+.sweepEmpty.error { color: #d99595; }
+.sweepFooter { min-width: 0; }
 .sweepPerformance {
-  position: absolute;
-  right: 12px;
-  bottom: 8px;
-  padding: 5px 8px;
-  border-radius: 5px;
-  background: rgba(10, 11, 14, 0.88);
+  height: 28px;
+  overflow: hidden;
   color: #626870;
   font-size: 10px;
+  line-height: 14px;
+  text-align: right;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
@@ -3717,10 +3738,6 @@ onUnmounted(() => {
 .sweepVariableToolbar button:disabled { cursor: default; opacity: .5; }
 @media(max-width: 600px) { .sweepVariableToolbar { gap: 4px; } .sweepVariableToolbar button { font-size: 11px; padding-inline: 6px; } }
 @media(prefers-reduced-motion: reduce) { .sweepVariableToolbar button { transition: none; } }
-.sweepView .sweepPanel { flex: auto; overflow: visible; border: 0; border-radius: 0; background: transparent; }
-.sweepView .sweepHistogram { height: auto; max-height: none; overflow-x: auto; overflow-y: hidden; }
-.sweepView .sweepEmpty { min-height: 320px; }
-.sweepView .sweepPerformance { position: static; width: fit-content; margin: 20px 0 0 auto; padding: 0; background: transparent; }
 @media(max-width: 700px) { .sweepView .main { padding: 20px 16px 32px; } }
 .attributionView .main { padding: 24px 36px 18px; gap: 0; }
 .attributionView .chartColumn { gap: 0; }
@@ -3738,13 +3755,7 @@ onUnmounted(() => {
   .app.sweepView, .app.bootstrapView { height: 100dvh; min-height: 0; }
   .sweepView .main, .bootstrapView .main { flex: 1; height: 0; min-height: 0; padding: 24px 36px 18px; }
   .sweepView .chartColumn, .bootstrapView .chartColumn { flex: 1; min-height: 0; gap: 12px; }
-  .sweepView .sweepPanel { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
-  .sweepView .sweepHistogram { display: flex; flex-direction: column; align-items: center; flex: 1; height: 0; min-height: 0; overflow: hidden; }
-  .sweepView .sweepHistogram :deep(> p) { flex: none; }
-  .sweepView .sweepHistogram :deep(> div) { flex: 1; width: 100%; height: 0; min-height: 0; min-width: 0; }
-  .sweepView .sweepHistogram :deep(svg) { display: block; width: 100%; height: 100%; min-width: 0; }
-  .sweepView .sweepPerformance { flex: none; margin: 8px 0 0 auto; }
-  .sweepView .sweepEmpty { min-height: 0; }
+  .sweepView .sweepStage { height: auto; }
 }
 /* Configuration choices live in the toolbar's whitespace, without a menu surface. */
 .topBar { position: relative; z-index: 30; }

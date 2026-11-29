@@ -1,15 +1,13 @@
 <script setup>
 import "./sweepChart.css";
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 import { drawHedgeBoxes } from '../lib/hedgeBoxChart.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
 const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
 const emit = defineEmits(['select']);
 const chartRef = ref(null);
-let observer;
 const draw = () => { if (chartRef.value) drawHedgeBoxes(chartRef.value, props.rows, row => emit('select', row), props.colorBy); };
-onMounted(() => { observer = new ResizeObserver(draw); observer.observe(chartRef.value); draw(); });
-onBeforeUnmount(() => observer?.disconnect());
+onMounted(draw);
 watch(() => [props.rows, props.colorBy], draw, { flush: 'post' });
 function exportPng(options = {}) {
   exportTitledChart({ ...options, svgEl: chartRef.value?.querySelector('svg'), background: '#090b0e' });

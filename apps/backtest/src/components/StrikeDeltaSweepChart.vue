@@ -21,7 +21,7 @@ function draw() {
   const svg = d3.select(host).append("svg").attr("viewBox", "0 0 800 800")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", "Strike delta sweep. Petal length is mean weekly P&L; angular width is proportional to weekly P&L standard deviation. Colour shows the selected metric. The white arc marks the best mean P&L; dark caps show shortfall. Select a petal to apply its delta.");
-  const text = (parent, value, x, y, color = "#989da7", size = 11) => parent.append("text")
+  const text = (parent, value, x, y, color = "#989da7", size = 13) => parent.append("text")
     .attr("x", x).attr("y", y).attr("text-anchor", "middle").attr("fill", color).attr("font-size", size).text(value);
   if (!petals.length || !totalVolatility) {
     text(svg, petals.length ? "All settings have zero measured weekly volatility" : "At least two completed observations per delta are needed", 400, 400);
@@ -51,22 +51,22 @@ function draw() {
         .attr("stroke", colors.color(row)).attr("stroke-width", 1);
     }
     const center = (row.startAngle + row.endAngle) / 2;
-    text(plot, deltaLabel(row.delta), Math.sin(center) * (outer + 24), -Math.cos(center) * (outer + 24) + 5, "#989da7", 11);
+    text(plot, deltaLabel(row.delta), Math.sin(center) * (outer + 24), -Math.cos(center) * (outer + 24) + 5, "#989da7", 13);
   }
   plot.append("path").attr("d", arc({ innerRadius: bestRadius, outerRadius: bestRadius, startAngle: -Math.PI / 2, endAngle: Math.PI / 2 }))
     .attr("fill", "none").attr("stroke", "#f0f1f3").attr("stroke-width", 1.2);
   if (lo < 0) {
     plot.append("path").attr("d", arc({ innerRadius: zero, outerRadius: zero, startAngle: -Math.PI / 2, endAngle: Math.PI / 2 }))
       .attr("fill", "none").attr("stroke", "#989da7").attr("stroke-opacity", .5).attr("stroke-dasharray", "2 4");
-    text(svg, "Losses extend inward from the dashed $0 arc", 400, 705, "#858c97", 11);
+    text(svg, "Losses extend inward from the dashed $0 arc", 400, 705, "#858c97", 13);
   }
   plot.append("line").attr("x1", -outer - 16).attr("x2", outer + 16).attr("y1", 0).attr("y2", 0)
     .attr("stroke", "#414650").attr("stroke-width", .7);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .06).attr("pointer-events", "none");
-  const primary = text(plot, "", 0, -28, "#f0f1f3", 26);
-  const secondary = text(plot, "", 0, -9, "#989da7", 9);
-  const details = text(svg, "", cx, cy + 42, "#989da7", 11);
-  const footer = text(svg, "", cx, cy + 67, "#707782", 11);
+  const primary = text(plot, "", 0, -28, "#f0f1f3", 28);
+  const secondary = text(plot, "", 0, -9, "#989da7", 11);
+  const details = text(svg, "", cx, cy + 42, "#989da7", 13);
+  const footer = text(svg, "", cx, cy + 67, "#707782", 13);
   function inspect(row) {
     primary.text(deltaLabel(row.delta));
     secondary.text(`${colors.label} ${colors.format(row)}`);
@@ -92,7 +92,7 @@ function draw() {
         }
       });
   });
-  if (unavailable.length) text(svg, `${unavailable.length} settings lack enough observations to estimate volatility`, 400, 737, "#707782", 11);
+  if (unavailable.length) text(svg, `${unavailable.length} settings lack enough observations to estimate volatility`, 400, 737, "#707782", 13);
 }
 onMounted(draw);
 watch(() => [props.rows, props.colorBy], draw, { flush: "post" });

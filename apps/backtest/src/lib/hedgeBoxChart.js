@@ -14,7 +14,7 @@ export function drawHedgeBoxes(host, rows, onSelect = () => {}, colorBy = 'sharp
     .attr('font-family', '"Helvetica Neue", Helvetica, Arial, sans-serif').attr('role', 'img')
     .attr('aria-label', 'Hedge frequency P&L distributions. Boxes: middle 50% of completed cycles; whiskers: fifth to 95th percentile; dark line and label: median. Color: selected sweep metric. Select a frequency to apply it.');
   const text = (value, x, y, anchor = 'middle') => svg.append('text').attr('x', x).attr('y', y)
-    .attr('text-anchor', anchor).attr('fill', '#858c97').attr('font-size', 11).text(value);
+    .attr('text-anchor', anchor).attr('fill', '#858c97').attr('font-size', 13).text(value);
   if (!measured.length) { text('No completed cycles', width / 2, height / 2); return; }
   const x = d3.scaleBand().domain(boxes.map(row => row.key)).range([left, right]).padding(.4);
   const values = measured.flatMap(row => [row.p05, row.p95]);

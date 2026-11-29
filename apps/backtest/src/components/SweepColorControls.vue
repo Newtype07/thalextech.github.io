@@ -23,11 +23,14 @@ const stops = computed(() => Array.from({ length: 9 }, (_, i) => colors.value.sc
 .sweepColorControls { flex: none; padding-top: 8px; }
 .colorChoices, .colorLegend { display: flex; justify-content: center; align-items: center; gap: 14px; }
 .colorChoices { flex-wrap: wrap; row-gap: 0; }
-.colorLabel { font-size: 11px; color: #69717c; }
-button { font: inherit; font-size: 12px; color: #858c97; border: 0; background: transparent; padding: 5px 3px; cursor: pointer; }
+.colorLabel { font-size: 12px; color: #69717c; }
+button { font: inherit; font-size: 13px; color: #858c97; border: 0; background: transparent; padding: 5px 3px; cursor: pointer; }
 button.active, button:hover { color: #f0f1f3; }
 button:focus-visible { outline: 1px solid #858c97; outline-offset: 2px; }
-.colorLegend { margin-top: 6px; font-size: 10px; color: #858c97; }
-.colorScale { display: flex; gap: 1px; width: min(280px, 40vw); height: 7px; }
+.colorLegend { height: 16px; margin-top: 6px; font-size: 12px; color: #858c97; }
+.colorLegend > span { flex: none; width: 64px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.colorLegend > span:first-child { text-align: right; }
+.colorLegend > span:last-child { text-align: left; }
+.colorScale { flex: none; display: flex; gap: 1px; width: min(280px, 40vw); height: 7px; }
 i { flex: 1; }
 </style>

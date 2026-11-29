@@ -21,7 +21,7 @@ function draw() {
   const svg = d3.select(host).append("svg").attr("viewBox", "0 0 800 800")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", "Hedge sweep orbits. More frequent hedging is inside. Ring thickness is completed-cycle P&L volatility. Filled share is the percentage of profitable cycles. Blue is positive mean P&L; red is negative. Select a ring to apply its setting.");
-  const text = (value, x, y, color = "#858c97", size = 11, anchor = "middle") => svg.append("text")
+  const text = (value, x, y, color = "#858c97", size = 13, anchor = "middle") => svg.append("text")
     .attr("x", x).attr("y", y).attr("text-anchor", anchor).attr("fill", color).attr("font-size", size).text(value);
   if (!rows.length) {
     text("No hedge sweep results available", 400, 400);
@@ -38,11 +38,11 @@ function draw() {
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
   const best = rows.filter(row => Number.isFinite(colors.value(row)) && row.observations >= 2)
     .reduce((winner, row) => !winner || (props.colorBy === "volatility" ? colors.value(row) < colors.value(winner) : colors.value(row) > colors.value(winner)) ? row : winner, null);
-  const settings = text("", cx - 40, cy + 2, "#f0f1f3", 26);
-  const centerCaption = text("", cx - 40, cy - 23, "#858c97", 10);
-  const centerSharpe = text("", cx - 40, cy + 22, "#989da7", 9);
-  const detail = text("", 400, 763, "#858c97", 11);
-  text(colors.label, cx - 12, cy - outer - 24, "#707782", 10, "end");
+  const settings = text("", cx - 40, cy + 2, "#f0f1f3", 28);
+  const centerCaption = text("", cx - 40, cy - 23, "#858c97", 12);
+  const centerSharpe = text("", cx - 40, cy + 22, "#989da7", 11);
+  const detail = text("", 400, 763, "#858c97", 13);
+  text(colors.label, cx - 12, cy - outer - 24, "#707782", 12, "end");
   const arcs = [];
   const labels = [];
   function inspect(row, inspecting = false) {
@@ -65,8 +65,8 @@ function draw() {
       .attr("fill", color(row));
     arcs.push({ row, path: fill });
     if (!measured) track.attr("fill", "#14171c");
-    labels.push({ row, label: text(row.label, cx - 52, cy - r + 4, "#b8bdc6", 11, "end") });
-    text(colors.format(row), cx - 12, cy - r + 4, "#858c97", 11, "end");
+    labels.push({ row, label: text(row.label, cx - 52, cy - r + 4, "#b8bdc6", 13, "end") });
+    text(colors.format(row), cx - 12, cy - r + 4, "#858c97", 13, "end");
     const apply = () => emit("select", row);
     const hit = plot.append("g").attr("role", "button").attr("tabindex", 0).attr("data-orbit", index)
       .attr("aria-label", `${row.label}, ${row.observations} cycles, ${measured ? `${d3.format(".0%")(row.winRate)} profitable, mean P&L ${usd(row.meanPnl)}` : "P&L unavailable"}. Apply setting.`)

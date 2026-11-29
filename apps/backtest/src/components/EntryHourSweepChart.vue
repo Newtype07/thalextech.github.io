@@ -32,7 +32,7 @@ function draw() {
     .attr("role", "img").attr("aria-label", "Entry hour sweep in UTC")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif');
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
-  const text = (parent, value, x, y, fill = "#989da7", fontSize = 11) => parent.append("text")
+  const text = (parent, value, x, y, fill = "#989da7", fontSize = 13) => parent.append("text")
     .attr("x", x).attr("y", y).attr("fill", fill).attr("font-size", fontSize).attr("text-anchor", "middle").text(value);
   const tau = Math.PI * 2, step = tau / 24;
   // Segmented outer ring follows the clock; midnight sits at twelve o'clock.
@@ -57,9 +57,9 @@ function draw() {
     .attr("stroke", "#737b87").attr("stroke-opacity", .45).attr("stroke-width", .65);
   if (Number.isFinite(median)) plot.append("circle").attr("r", radius(median)).attr("fill", "none")
     .attr("stroke", "#d8dde5").attr("stroke-opacity", .65).attr("stroke-width", .75).attr("stroke-dasharray", "1.5 4");
-  const primary = text(plot, "", 0, 2, "#f0f1f3", 26);
-  const secondary = text(plot, "", 0, 22, "#989da7", 9);
-  const footer = text(svg, "", cx, 763, "#858c97", 11);
+  const primary = text(plot, "", 0, 2, "#f0f1f3", 28);
+  const secondary = text(plot, "", 0, 22, "#989da7", 11);
+  const footer = text(svg, "", cx, 763, "#858c97", 13);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(hour, inspecting = false) {
     const row = hours[hour]?.result;
