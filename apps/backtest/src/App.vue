@@ -1330,7 +1330,17 @@ function cancelToolbarClose() {
 }
 function revealToolbar(name, event) {
   cancelToolbarClose();
-  if (!event || event.pointerType === "mouse") openMenu.value = name;
+  if (event?.type === "pointerenter" && event.pointerType !== "mouse") return;
+  const field = event?.currentTarget.closest(".toolbarField");
+  if (field) {
+    const bar = field.closest(".topBar").getBoundingClientRect();
+    const label = field.querySelector(".toolbarTrigger .pillLabel, .toolbarTrigger .pillValue").getBoundingClientRect();
+    const gutter = bar.width > 1280 ? 34 : 22;
+    const minimumWidth = Math.min(320, bar.width - gutter * 2);
+    const left = Math.max(gutter, Math.min(label.left - bar.left, bar.width - gutter - minimumWidth));
+    field.style.setProperty("--toolbar-menu-left", `${left}px`);
+  }
+  openMenu.value = name;
 }
 function leaveToolbar(name, event) {
   if (event.currentTarget.querySelector(":focus-visible")) return;
@@ -1374,13 +1384,13 @@ onUnmounted(() => {
           class="toolbarField instrumentPill"
           @pointerenter="revealToolbar('instrument', $event)"
           @pointerleave="leaveToolbar('instrument', $event)"
-          @focusin="revealToolbar('instrument')"
+          @focusin="revealToolbar('instrument', $event)"
           @focusout="blurToolbar"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button type="button" class="toolbarTrigger instrumentTrigger"
             aria-controls="instrument-choices" :aria-expanded="openMenu === 'instrument'"
-            @click="revealToolbar('instrument')">
+            @click="revealToolbar('instrument', $event)">
             <span class="pillValue" :title="`${strategyLabels.chart} · ${chartSubtitle}`">{{ toolbarInstrument }}</span>
           </button>
           <Transition name="toolbarChoices">
@@ -1509,13 +1519,13 @@ onUnmounted(() => {
           class="toolbarField entryPill"
           @pointerenter="revealToolbar('entry', $event)"
           @pointerleave="leaveToolbar('entry', $event)"
-          @focusin="revealToolbar('entry')"
+          @focusin="revealToolbar('entry', $event)"
           @focusout="blurToolbar"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button type="button" class="toolbarTrigger"
             aria-controls="entry-choices" :aria-expanded="openMenu === 'entry'"
-            @click="revealToolbar('entry')">
+            @click="revealToolbar('entry', $event)">
           <span class="pillLabel">Entry</span>
           <span class="pillValue">{{ strategyLabels.entry }}</span>
           </button>
@@ -1555,13 +1565,13 @@ onUnmounted(() => {
           class="toolbarField hedgePill"
           @pointerenter="revealToolbar('hedge', $event)"
           @pointerleave="leaveToolbar('hedge', $event)"
-          @focusin="revealToolbar('hedge')"
+          @focusin="revealToolbar('hedge', $event)"
           @focusout="blurToolbar"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button type="button" class="toolbarTrigger"
             aria-controls="hedge-choices" :aria-expanded="openMenu === 'hedge'"
-            @click="revealToolbar('hedge')">
+            @click="revealToolbar('hedge', $event)">
           <span class="pillLabel">Hedge</span>
           <span class="pillValue">{{ strategyLabels.hedge }}</span>
           </button>
@@ -1612,13 +1622,13 @@ onUnmounted(() => {
           class="toolbarField exitPill"
           @pointerenter="revealToolbar('exit', $event)"
           @pointerleave="leaveToolbar('exit', $event)"
-          @focusin="revealToolbar('exit')"
+          @focusin="revealToolbar('exit', $event)"
           @focusout="blurToolbar"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button type="button" class="toolbarTrigger"
             aria-controls="exit-choices" :aria-expanded="openMenu === 'exit'"
-            @click="revealToolbar('exit')">
+            @click="revealToolbar('exit', $event)">
           <span class="pillLabel">{{ ui.exitMode === "after_days" ? "Roll" : "Exit" }}</span>
           <span class="pillValue">{{ ui.exitMode === "after_days" ? `${ui.exitHoldDays}D` : strategyLabels.exit }}</span>
           </button>
@@ -1677,13 +1687,13 @@ onUnmounted(() => {
           class="toolbarField dataPill"
           @pointerenter="revealToolbar('data', $event)"
           @pointerleave="leaveToolbar('data', $event)"
-          @focusin="revealToolbar('data')"
+          @focusin="revealToolbar('data', $event)"
           @focusout="blurToolbar"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
           <button type="button" class="toolbarTrigger"
             aria-controls="data-choices" :aria-expanded="openMenu === 'data'"
-            @click="revealToolbar('data')">
+            @click="revealToolbar('data', $event)">
           <span class="pillLabel">Data</span>
           <span class="pillValue">{{ dataRangeLabel }}</span>
           </button>
@@ -3714,10 +3724,17 @@ onUnmounted(() => {
 .topBar { position: relative; z-index: 30; }
 .topBar .configPills { position: static; }
 .toolbarField { padding: 14px 8px; margin: -14px -8px; }
-.toolbarTrigger { display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.toolbarTrigger { position: relative; display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: visible; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.toolbarTrigger .pillLabel { flex-shrink: 0; }
+.toolbarTrigger .pillValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .instrumentTrigger .pillValue { font-weight: 650; }
+/* Each discovery strip follows its own trigger's column. Menus paint above
+   these invisible targets, so they cannot intercept the visible choices. */
+@media (hover: hover) and (pointer: fine) {
+  .toolbarTrigger::after { content: ""; position: absolute; top: 100%; left: -8px; right: -8px; height: 64px; }
+}
 .toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
-.toolbarChoices { position: absolute; top: 100%; left: 34px; right: 34px; padding: 20px 0 28px; background: rgba(9, 11, 14, .82); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
+.toolbarChoices { position: absolute; z-index: 2; top: 100%; left: var(--toolbar-menu-left, 34px); right: 34px; container: toolbarChoices / inline-size; padding: 20px 0 28px; background: var(--color-bg); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
 .toolbarChoices .inst-field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 12px 24px; margin: 0 0 14px; }
 .toolbarChoices .inst-label { margin: 0; color: #626974; font-size: 11px; font-weight: 400; letter-spacing: 0; }
 .toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 8px 26px; width: auto; overflow: visible; border: 0; border-radius: 0; }
@@ -3727,7 +3744,7 @@ onUnmounted(() => {
 .toolbarChoices p { max-width: 800px; margin: 0 0 16px 134px; color: #626974; font-size: 11px; line-height: 1.6; }
 .toolbarChoices .inst-field p { grid-column: 2; margin: 0; }
 .toolbarChoices .inst-choice:disabled { opacity: .35; cursor: default; }
-.toolbarData { max-width: 760px; margin-left: 134px; }
+.toolbarData { max-width: 760px; margin-left: 0; }
 .toolbarChoices .freq-row__label { color: #626974; font-size: 11px; font-weight: 400; }
 .toolbarChoices .dataRangeReset { border: 0; border-radius: 0; background: transparent; padding: 4px 0; color: #858c97; font: inherit; font-size: 12px; }
 .toolbarChoices .dataRangeReset:hover:not(:disabled) { color: #f1f2f5; }
@@ -3738,7 +3755,7 @@ onUnmounted(() => {
 .toolbarChoices-leave-active { transition: opacity 180ms ease; }
 .toolbarChoices-enter-from, .toolbarChoices-leave-to { opacity: 0; }
 .toolbarChoices-leave-active { pointer-events: none; }
-@media(max-width: 1280px) { .toolbarChoices { left: 22px; right: 22px; } }
+@media(max-width: 1280px) { .toolbarChoices { right: 22px; } }
 @media(max-width: 600px) {
   .toolbarChoices { padding-top: 14px; max-height: calc(100dvh - 180px); }
   .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 18px; }
@@ -3751,5 +3768,8 @@ onUnmounted(() => {
 @media(max-width: 600px) {
   .toolbarChoices .inst-choices.hourChoices { gap: 8px 4px; }
   .toolbarChoices .hourChoices .inst-choice { font-size: 11px; }
+}
+@container toolbarChoices (max-width: 600px) {
+  .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 18px; }
 }
 </style>
