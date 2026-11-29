@@ -4,15 +4,16 @@ import { createSweepColors } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
 import { buildEntryHourSweep, bestEntryHourByPnl } from "../lib/entryHourSweep.js";
-import { formatPnlUsd } from "../lib/formatPnlUsd.js";
+import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
+import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
 const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
+const fitTypography = useSweepTypography(chartRef);
 let activeHour;
 const hourLabel = hour => `${String(hour).padStart(2, "0")}:00`;
-const sharpeLabel = value => Number.isFinite(value) ? d3.format(".2f")(value) : "—";
 
 function draw() {
   const host = chartRef.value;
@@ -20,20 +21,18 @@ function draw() {
   host.replaceChildren();
   const hours = buildEntryHourSweep(props.rows);
   const results = hours.flatMap(hour => hour.result ? [hour.result] : []);
-  const cx = 400, cy = 390, outer = 340;
+  const cx = 400, cy = 390, inner = 84, outer = 340;
   const min = Math.min(0, d3.min(results, row => row.meanPnl) ?? 0);
   const max = Math.max(0, d3.max(results, row => row.meanPnl) ?? 0);
   // Negative results extend inward from the shared zero radius.
-  const radius = d3.scaleLinear().domain(min === max ? [0, 1] : [min, max]).range([72, 296]);
+  const radius = d3.scaleLinear().domain(min === max ? [0, 1] : [min, max]).range([inner, 296]);
   const baseline = radius(0);
   const median = d3.median(results, row => row.meanPnl);
   const colors = createSweepColors(props.rows, props.colorBy);
-  const svg = d3.select(host).append("svg").attr("viewBox", "46 40 708 744")
+  const svg = d3.select(host).append("svg").attr("viewBox", "46 40 708 700")
     .attr("role", "img").attr("aria-label", "Entry hour sweep in UTC")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif');
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
-  const text = (parent, value, x, y, fill = "#989da7", fontSize = 20) => parent.append("text")
-    .attr("x", x).attr("y", y).attr("fill", fill).attr("font-size", fontSize).attr("text-anchor", "middle").text(value);
   const tau = Math.PI * 2, step = tau / 24;
   // Segmented outer ring follows the clock; midnight sits at twelve o'clock.
   for (let sector = 0; sector < 3; sector++) {
@@ -51,22 +50,21 @@ function draw() {
     if (result) petals.append("path").attr("d", arc(shape))
       .attr("fill", colors.color(result))
       .attr("stroke", "#090b0e").attr("stroke-width", 1.2);
-    text(plot, String(hour).padStart(2, "0"), Math.sin(angle) * (outer - 23), -Math.cos(angle) * (outer - 23) + 4);
+    plot.append("text")
+      .attr("x", Math.sin(angle) * (outer - 23)).attr("y", -Math.cos(angle) * (outer - 23) + 4)
+      .attr("fill", "#989da7").attr("font-size", 16).attr("text-anchor", "middle")
+      .text(String(hour).padStart(2, "0"));
   });
   if (min < 0) plot.append("circle").attr("r", baseline).attr("fill", "none")
     .attr("stroke", "#737b87").attr("stroke-opacity", .45).attr("stroke-width", .65);
   if (Number.isFinite(median)) plot.append("circle").attr("r", radius(median)).attr("fill", "none")
     .attr("stroke", "#d8dde5").attr("stroke-opacity", .65).attr("stroke-width", .75).attr("stroke-dasharray", "1.5 4");
-  const primary = text(plot, "", 0, 2, "#f0f1f3", 34);
-  const secondary = text(plot, "", 0, 25, "#a3a9b3", 18);
-  const footer = text(svg, "", cx, 765, "#a3a9b3", 18);
+  const readout = appendSweepReadout(plot, { y: 9 });
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(hour, inspecting = false) {
     const row = hours[hour]?.result;
-    primary.text(hourLabel(hour));
-    secondary.text(row ? `${colors.label} ${colors.format(row)}` : "Not available");
-    footer.text(row ? `Mean P&L ${formatPnlUsd(row.meanPnl)}/wk · ${row.observations} cycles · UTC` : "No result for this hour yet");
-    selection.attr("d", inspecting && row ? arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: 72, outerRadius: outer - 40 }) : null);
+    readout(hourLabel(hour), row);
+    selection.attr("d", inspecting && row ? arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: inner, outerRadius: outer - 40 }) : null);
   }
   const best = bestEntryHourByPnl(hours) ?? results[0];
   const showBest = () => { activeHour = undefined; inspect(best?.hour ?? 0); };
@@ -75,9 +73,10 @@ function draw() {
     if (!host.contains(event.relatedTarget)) showBest();
   });
   hours.forEach(({ hour, result }) => {
-    const target = plot.append("path").attr("d", arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: 72, outerRadius: outer - 8 }))
+    const description = `${hourLabel(hour)} UTC · ${result ? sweepPerformance(result, { compact: false }).join(" · ") : "Awaiting result"}`;
+    const target = plot.append("path").attr("d", arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: inner, outerRadius: outer - 8 }))
       .attr("fill", "transparent").attr("tabindex", result ? 0 : null).attr("role", "button")
-      .attr("aria-disabled", !result).attr("aria-label", result ? `${hourLabel(hour)} UTC: mean weekly P&L ${formatPnlUsd(result.meanPnl)}, Sharpe ${sharpeLabel(result.sharpe)}. Apply result.` : `${hourLabel(hour)} UTC: no result`)
+      .attr("aria-disabled", !result).attr("aria-label", result ? `${description}. Apply result.` : description)
       .style("cursor", result ? "pointer" : "default")
       // A redraw can generate pointerenter under a stationary cursor. Only
       // deliberate pointer movement or keyboard focus should override the best.
@@ -92,8 +91,9 @@ function draw() {
           plot.select(`[data-hour="${next}"]`).node()?.focus();
         }
       }).attr("data-hour", hour);
-    target.append("title").text(result ? `${hourLabel(hour)} UTC · mean weekly P&L ${formatPnlUsd(result.meanPnl)} · Sharpe ${sharpeLabel(result.sharpe)}` : "Awaiting result");
+    target.append("title").text(description);
   });
+  fitTypography();
 }
 onMounted(draw);
 watch(() => [props.rows, props.colorBy], draw, { flush: "post" });

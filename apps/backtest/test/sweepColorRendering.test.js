@@ -20,12 +20,13 @@ class Element {
 const doc = { createElementNS(_,tag) { return new Element(tag,doc) } };
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
-const modules=['entryHourSweep','weekdayHourSweep','strikeDeltaSweep','hedgeSweep','sweepColors','maturityRollSweep','backtestMaturities','maturityRollChart','hedgeFrequencyChart'];
+const modules=['entryHourSweep','weekdayHourSweep','strikeDeltaSweep','hedgeSweep','sweepColors','sweepReadout','maturityRollSweep','backtestMaturities','maturityRollChart','hedgeFrequencyChart'];
 const bindings={d3,formatPnlUsd,ref:v=>({value:v}),computed:fn=>({get value(){return fn();}}),onMounted:()=>{},onBeforeUnmount:()=>{},watch:()=>{},defineEmits:()=>()=>{},defineExpose:()=>{},exportTitledChart:()=>{}};
+bindings.useSweepTypography = () => () => {};
 for(const name of modules) Object.assign(bindings,await import(`${root}/src/lib/${name}.js`));
 const configCells=bindings.maturityRollSweepConfigs(bindings.MATURITY_OPTIONS.slice(0,4));
 const pnl=(i)=>Array.from({length:20},(_,j)=>({pnl:Math.sin(j)*100*(i+1)+i*10-30}));
-const row=(key,i,config,extra={})=>({key,label:key,config,sharpe:i/4-1,cycles:20,annualizedCyclesPerYear:52,weeklyReturns:pnl(i),...extra});
+const row=(key,i,config,extra={})=>({key,label:key,config,pnl:5000+i*100,sharpe:i/4-1,cycles:20,annualizedCyclesPerYear:52,weeklyReturns:pnl(i),...extra});
 const fixtures={
 EntryHourSweepChart:Array.from({length:24},(_,i)=>row(String(i),i,{entryHourUtc:i})),
 WeekdayHourSweepChart:bindings.SWEEP_WEEKDAYS.flatMap(day=>Array.from({length:24},(_,i)=>row(`${day.value}-${i}`,i,{entryWeekday:day.value,entryHourUtc:i}))),
@@ -44,24 +45,36 @@ for(const [name,rows] of Object.entries(fixtures)) for(const metric of bindings.
  chart.chartRef.value=target;chart.draw();
  assert.ok(target.children.length, 'chart renders an SVG');
  const nodes = node => [node, ...node.children.flatMap(nodes)];
+ const readout = nodes(target).find(node => node.attributes.class === 'sweepReadout');
+ assert.match(readout.children[1].textContent, /^Total \$[\d.]+k$/);
+ assert.match(readout.children[2].textContent, /^Sharpe −?\d+\.\d{2}$/);
  const expected = bindings.createSweepColors(props.rows, metric.value).color(props.rows.at(-1));
  assert.ok(nodes(target).some(node => node.attributes.fill === expected || node.attributes.stroke === expected), 'actual data marks use the shared scale, not a fixed metric');
 });
 
-test('hedge frequency rings show scheduled checks and rank thickness by signed mean P&L', () => {
+test('hedge frequency petals grow with interval and keep their quarter-fan positions as results arrive', () => {
  const hourly = row('1h', 0, { hedgeIntervalHours: 1 }, { weeklyReturns: [{ pnl: 25 }] });
  const daily = row('24h', 1, { hedgeIntervalHours: 24 }, { weeklyReturns: [{ pnl: -50 }] });
  const host = new Element('div', doc);
  let applied;
- bindings.drawHedgeFrequencyChart(host, [daily, hourly], result => { applied = result; });
- const plot = host.children[0].children.find(node => node.tagName === 'g');
- const [inner, outer] = plot.children.filter(node => node.attributes.role === 'button');
- const marks = ring => ring.children.filter(node => node.tagName === 'circle');
- assert.equal(marks(inner).length, 24);
- assert.equal(marks(outer).length, 1);
- assert.ok(Number(inner.children[0].attributes['stroke-width']) > Number(outer.children[0].attributes['stroke-width']));
- assert.match(outer.attributes['aria-label'], /mean −\$50 per cycle/);
- outer.listeners.click.call(outer, {});
+ const draw = rows => bindings.drawHedgeFrequencyChart(host, rows, result => { applied = result; });
+ const petal = hours => host.children[0].children[0].children.find(node => node.attributes['data-interval'] === String(hours));
+ const shape = hours => petal(hours).children[0].attributes.d;
+ draw([hourly]);
+ const pendingDaily = shape(24);
+ assert.equal(petal(24).attributes['aria-disabled'], 'true');
+ assert.equal(petal(24).listeners.click, undefined);
+ draw([daily, hourly]);
+ assert.equal(shape(24), pendingDaily);
+ assert.match(shape(1), /^M0,-205A205,205/);
+ assert.match(shape(24), /A262,262,0,0,1,262,0L112,0/);
+ const readout = host.children[0].children.find(node => node.attributes.class === 'sweepReadout');
+ assert.equal(readout.children[0].textContent, 'Every 24h');
+ petal(1).listeners.focus.call(petal(1), {});
+ assert.equal(readout.children[0].textContent, 'Every 1h');
+ petal(1).listeners.blur.call(petal(1), {});
+ assert.equal(readout.children[0].textContent, 'Every 24h');
+ petal(24).listeners.click.call(petal(24), {});
  assert.equal(applied.config.hedgeIntervalHours, 24);
 });
 
@@ -80,24 +93,26 @@ test('weekday × hour starts at best Sharpe, inspects on movement, and returns t
  const labels = () => nodes(target).map(node => node.textContent);
  chart.draw();
  assert.ok(labels().includes('Wed 14:00'));
- assert.ok(labels().includes('Best Sharpe 4.00'));
+ assert.ok(labels().includes('Sharpe 4.00'));
+ assert.ok(labels().includes('Total $5.1k'));
  // Streaming results update the overview rather than pinning the first result.
  props.rows[0].sharpe = 5;
  chart.draw();
- assert.ok(labels().includes('Best Sharpe 5.00'));
+ assert.ok(labels().includes('Sharpe 5.00'));
  const svg = target.children[0];
  const cell = nodes(target).find(node => node.attributes['data-cell'] === '5-8');
  assert.equal(cell.listeners.pointerenter, undefined);
  cell.listeners.pointermove.call(cell, {});
  assert.ok(labels().includes('Fri 08:00'));
- assert.ok(!labels().some(label => label.startsWith('Best Sharpe')));
+ assert.ok(labels().includes('Sharpe 2.00'));
+ assert.ok(labels().includes('Total $5.2k'));
  svg.listeners.pointerleave.call(svg, {});
  assert.ok(labels().includes('Mon 00:00'));
- assert.ok(labels().includes('Best Sharpe 5.00'));
+ assert.ok(labels().includes('Sharpe 5.00'));
  cell.listeners.focus.call(cell, {});
  assert.ok(labels().includes('Fri 08:00'));
  svg.listeners.focusout.call(svg, {relatedTarget:null});
- assert.ok(labels().includes('Best Sharpe 5.00'));
+ assert.ok(labels().includes('Sharpe 5.00'));
  props.rows = [];
  chart.draw();
  assert.ok(labels().includes('Awaiting results'));

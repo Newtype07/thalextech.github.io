@@ -1,19 +1,18 @@
 <script setup>
 import "./sweepChart.css";
-import { createSweepColors, sweepMetricValue, formatSweepMetric, SWEEP_COLOR_OPTIONS } from "../lib/sweepColors.js";
+import { createSweepColors } from "../lib/sweepColors.js";
 import * as d3 from "d3";
-import { computed, onMounted, ref, watch } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { buildWeekdayHourSweep, SWEEP_WEEKDAYS } from "../lib/weekdayHourSweep.js";
-import { formatPnlUsd } from "../lib/formatPnlUsd.js";
+import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
+import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
 
 const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
-const metricValue = result => sweepMetricValue(result, props.colorBy);
-const metricLabel = computed(() => SWEEP_COLOR_OPTIONS.find(option => option.value === props.colorBy).label);
-const formatMetric = value => formatSweepMetric(value, props.colorBy);
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
+const fitTypography = useSweepTypography(chartRef);
 let activeKey;
 const hourLabel = hour => `${String(hour).padStart(2, "0")}:00`;
 
@@ -28,42 +27,36 @@ function draw() {
   const gap = .46, step = (Math.PI * 2 - gap) / 24, ringWidth = (outer - inner) / 7;
   const svg = d3.select(host).append("svg").attr("viewBox", "44 35 712 720")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
-    .attr("role", "img").attr("aria-label", `Weekday and entry hour sweep in UTC. Color by ${metricLabel.value}.`);
+    .attr("role", "img").attr("aria-label", `Weekday and entry hour sweep in UTC. Color by ${colors.label}.`);
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
-  const text = (parent, value, x, y, fill = "#989da7", fontSize = 20) => parent.append("text")
-    .attr("x", x).attr("y", y).attr("fill", fill).attr("font-size", fontSize).attr("text-anchor", "middle").text(value);
+  const label = (value, x, y, fill) => plot.append("text")
+    .attr("x", x).attr("y", y).attr("fill", fill).attr("font-size", 16).attr("text-anchor", "middle").text(value);
   const arc = d3.arc();
   const position = cell => ({ startAngle: gap / 2 + cell.hour * step,
     endAngle: gap / 2 + (cell.hour + 1) * step,
     innerRadius: inner + cell.ring * ringWidth, outerRadius: inner + (cell.ring + 1) * ringWidth });
+  const describe = cell => `${cell.dayLabel} ${hourLabel(cell.hour)} UTC · ${cell.result ? sweepPerformance(cell.result, { compact: false }).join(" · ") : "Awaiting result"}`;
   const paths = plot.append("g").selectAll("path").data(cells).join("path")
     .attr("d", cell => arc(position(cell)))
     .attr("fill", cell => colors.color(cell.result))
-    .attr("stroke", "#090b0e").attr("stroke-width", 1)
+    .attr("stroke", "#090b0e")
     .attr("data-cell", cell => cell.key).attr("role", "button")
     .attr("tabindex", cell => cell.result ? 0 : null).attr("aria-disabled", cell => !cell.result)
-    .attr("aria-label", cell => `${cell.dayLabel} ${hourLabel(cell.hour)} UTC · ${cell.result ? `${metricLabel.value} ${formatMetric(metricValue(cell.result))}. Apply result.` : 'awaiting result'}`)
+    .attr("aria-label", cell => cell.result ? `${describe(cell)}. Apply result.` : describe(cell))
     .style("cursor", cell => cell.result ? "pointer" : "default");
-  paths.append("title").text(cell => `${cell.dayLabel} ${hourLabel(cell.hour)} UTC · ${cell.result ? `${metricLabel.value} ${formatMetric(metricValue(cell.result))}` : 'awaiting result'}`);
-  SWEEP_WEEKDAYS.forEach((day, ring) => text(plot, day.label, 0, -(inner + (ring + .5) * ringWidth) + 6, "#b0b6c0", 19));
+  paths.append("title").text(describe);
+  SWEEP_WEEKDAYS.forEach((day, ring) => {
+    label(day.label, 0, -(inner + (ring + .5) * ringWidth) + 4, "#b0b6c0").attr("data-sweep-row-label", "");
+  });
   for (let hour = 0; hour < 24; hour += 3) {
     const angle = gap / 2 + (hour + .5) * step;
-    text(plot, String(hour).padStart(2, "0"), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 6, "#a0a6af", 20);
+    label(String(hour).padStart(2, "0"), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 6, "#a0a6af");
   }
-  const primary = text(plot, "", 0, 2, "#f0f1f3", 32);
-  const secondary = text(plot, "", 0, 25, "#a3a9b3", 18);
+  const readout = appendSweepReadout(plot);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(cell, overview = false) {
-    if (!cell) {
-      primary.text('—');
-      secondary.text('Awaiting results');
-      selection.attr('d', null);
-      return;
-    }
-    primary.text(`${cell.dayLabel} ${hourLabel(cell.hour)}`);
-    secondary.text(overview ? `Best Sharpe ${formatSweepMetric(cell.result.sharpe, 'sharpe')}`
-      : cell.result ? `${metricLabel.value} ${formatMetric(metricValue(cell.result))}` : "Awaiting result");
-    selection.attr("d", !overview && cell.result ? arc(position(cell)) : null);
+    readout(cell ? `${cell.dayLabel} ${hourLabel(cell.hour)}` : "Awaiting results", cell?.result);
+    selection.attr("d", !overview && cell?.result ? arc(position(cell)) : null);
   }
   paths.on("pointermove focus", (_, cell) => { activeKey = cell.key; inspect(cell); })
     .on("pointerleave blur", () => showBest())
@@ -79,7 +72,7 @@ function draw() {
         plot.select(`[data-cell="${day}-${hour}"]`).node()?.focus();
       }
     });
-  const best = d3.greatest(valid.filter(cell => Number.isFinite(cell.result.sharpe)), cell => cell.result.sharpe);
+  const best = d3.greatest(valid.filter(cell => Number.isFinite(cell.result.sharpe)), cell => cell.result.sharpe) ?? valid[0];
   const showBest = () => { activeKey = undefined; inspect(best, true); };
   const selected = cells.find(cell => cell.key === activeKey);
   if (selected) inspect(selected);
@@ -87,7 +80,7 @@ function draw() {
   svg.on("pointerleave", showBest).on("focusout", event => {
     if (!host.contains(event.relatedTarget)) showBest();
   });
-
+  fitTypography();
 }
 onMounted(draw);
 watch(() => [props.rows, props.colorBy], draw, { flush: "post" });

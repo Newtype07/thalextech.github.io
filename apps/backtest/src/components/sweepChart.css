@@ -1,5 +1,5 @@
 .sweepChartLayout { align-items: center; }
-.sweepChartCanvas { width: min(100%, 1160px); }
+.sweepChartCanvas { width: min(100%, var(--sweep-chart-width, 1160px)); }
 .sweepChartCanvas svg {
   display: block;
   width: 100%;

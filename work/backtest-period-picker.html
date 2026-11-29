@@ -1,0 +1,183 @@
+<style>
+  #period-preview { padding: clamp(8px, 3vw, 22px); }
+  #period-preview .period-product {
+    color-scheme: dark;
+    background: #090b0e;
+    color: #f1f2f5;
+    border: 1px solid #292d34;
+    border-radius: 8px;
+    padding: 0 16px 16px;
+    font: 13px/1.5 system-ui, sans-serif;
+  }
+  #period-preview .period-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 21px;
+    min-height: 54px;
+    padding-block: 7px;
+    border-bottom: 1px solid #292d34;
+  }
+  #period-preview .period-bar > span { white-space: nowrap; }
+  #period-preview .period-label { color: #a0a7b2; margin-inline-end: 5px; }
+  #period-preview button, #period-preview input {
+    font: inherit;
+    color: inherit;
+    box-sizing: border-box;
+  }
+  #period-preview button {
+    background: transparent;
+    border: 1px solid #353945;
+    border-radius: 5px;
+    padding: 5px 9px;
+    cursor: pointer;
+  }
+  #period-preview button:hover, #period-preview button[aria-pressed="true"] {
+    background: #272c35;
+    border-color: #626d7d;
+  }
+  #period-preview .period-trigger { text-align: start; }
+  #period-preview .period-menu {
+    margin: 8px 0 0 auto;
+    width: min(100%, 400px);
+    box-sizing: border-box;
+    padding: 12px;
+    background: #131316;
+    border: 1px solid #343842;
+    border-radius: 6px;
+    box-shadow: 0 4px 12px rgb(0 0 0 / 28%);
+  }
+  #period-preview .period-presets { display: flex; gap: 6px; flex-wrap: wrap; }
+  #period-preview .period-custom { margin-top: 12px; }
+  #period-preview .period-dates {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  #period-preview .period-dates label { display: grid; gap: 4px; }
+  #period-preview input {
+    width: 100%;
+    min-width: 0;
+    padding: 5px;
+    background: #090b0e;
+    border: 1px solid #353945;
+    border-radius: 5px;
+  }
+  #period-preview .period-apply { background: #e6e9ef; color: #161a21; border-color: #e6e9ef; }
+  #period-preview .period-apply:hover { background: #fff; }
+  #period-preview .period-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
+  #period-preview .period-coverage, #period-preview .period-result { color: #a0a7b2; }
+  #period-preview .period-result { display: block; margin-top: 14px; }
+  #period-preview .period-error { color: #ffa9a9; margin: 6px 0 0; }
+  @media (pointer: coarse) {
+    #period-preview button, #period-preview input { min-height: 44px; }
+    #period-preview input { font-size: 16px; }
+  }
+  @media (max-width: 400px) {
+    #period-preview .period-dates { grid-template-columns: 1fr; }
+  }
+</style>
+<div id="period-preview" class="viz-dotted-background">
+  <section class="period-product" aria-label="Backtest toolbar preview">
+    <div class="period-bar">
+      <span>BTC · 7D Straddle</span>
+      <span><span class="period-label">Entry</span>Fri 08:00 UTC</span>
+      <button type="button" class="period-trigger" aria-expanded="true" aria-controls="preview-period-menu">
+        <span class="period-label">Period</span><span class="period-value">All history</span> <span aria-hidden="true">▾</span>
+      </button>
+    </div>
+    <section class="period-menu" id="preview-period-menu" aria-label="Backtest period">
+      <div class="period-presets" role="group" aria-label="Period presets">
+        <button type="button" data-period="all" aria-pressed="true">All history</button>
+        <button type="button" data-period="90d" aria-pressed="false">Last 90 days</button>
+        <button type="button" data-period="12m" aria-pressed="false">Last 12 months</button>
+        <button type="button" data-period="custom" aria-pressed="false" aria-controls="preview-period-custom">Custom</button>
+      </div>
+      <form class="period-custom" id="preview-period-custom" hidden>
+        <div class="period-dates">
+          <label>Start date (UTC)<input type="date" name="start" value="2025-01-01" required></label>
+          <label>End date (UTC)<input type="date" name="end" value="2025-06-30" required></label>
+        </div>
+        <p class="period-error" role="alert" hidden></p>
+        <div class="period-footer"><button type="submit" class="period-apply">Apply</button></div>
+      </form>
+      <div class="period-footer period-coverage">Example BTC history · 7 Oct 2024 – 20 Nov 2026</div>
+    </section>
+    <output class="period-result" aria-live="polite">Selected period · 7 Oct 2024 – 20 Nov 2026</output>
+  </section>
+</div>
+<script>
+(() => {
+  const root = document.getElementById("period-preview");
+  const trigger = root.querySelector(".period-trigger");
+  const menu = root.querySelector(".period-menu");
+  const value = root.querySelector(".period-value");
+  const presets = [...root.querySelectorAll("[data-period]")];
+  const form = root.querySelector(".period-custom");
+  const startField = form.elements.namedItem("start");
+  const endField = form.elements.namedItem("end");
+  const error = root.querySelector(".period-error");
+  const output = root.querySelector(".period-result");
+  const latest = "2026-11-20";
+  const ranges = { all: "2024-10-07", "90d": "2026-08-23", "12m": "2025-11-20" };
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+  });
+  const formatDate = (date) => formatter.format(new Date(date + "T00:00:00Z"));
+  let active = "all";
+
+  function showMenu(open) {
+    menu.hidden = !open;
+    trigger.setAttribute("aria-expanded", String(open));
+    if (!open) {
+      selectPreset(active);
+      error.hidden = true;
+    }
+  }
+
+  function selectPreset(preset) {
+    form.hidden = preset !== "custom";
+    for (const button of presets) {
+      button.setAttribute("aria-pressed", String(button.dataset.period === preset));
+    }
+  }
+
+  function applyPeriod(preset, start, end, label) {
+    active = preset;
+    const dates = formatDate(start) + " – " + formatDate(end);
+    value.textContent = label || dates;
+    output.textContent = "Selected period · " + dates;
+    showMenu(false);
+    trigger.focus();
+  }
+
+  trigger.addEventListener("click", () => showMenu(menu.hidden));
+  root.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !menu.hidden) {
+      showMenu(false);
+      trigger.focus();
+    }
+  });
+  for (const button of presets) {
+    button.addEventListener("click", () => {
+      const preset = button.dataset.period;
+      if (preset === "custom") {
+        selectPreset(preset);
+        startField.focus();
+        return;
+      }
+      applyPeriod(preset, ranges[preset], latest, button.textContent);
+    });
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (startField.value > endField.value) {
+      error.textContent = "End date must be on or after the start date.";
+      error.hidden = false;
+      endField.focus();
+      return;
+    }
+    applyPeriod("custom", startField.value, endField.value);
+  });
+})();
+</script>

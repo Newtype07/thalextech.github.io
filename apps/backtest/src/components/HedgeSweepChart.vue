@@ -5,6 +5,7 @@ import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
 import { buildHedgeSweep } from "../lib/hedgeSweep.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
+import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
 const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] } });
@@ -37,22 +38,16 @@ function draw() {
   const arc = d3.arc();
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
   const best = rows.filter(row => Number.isFinite(colors.value(row)) && row.observations >= 2)
-    .reduce((winner, row) => !winner || (props.colorBy === "volatility" ? colors.value(row) < colors.value(winner) : colors.value(row) > colors.value(winner)) ? row : winner, null);
-  const settings = text("", cx - 40, cy + 4, "#f0f1f3", 33);
-  const centerCaption = text("", cx - 40, cy - 25, "#a3a9b3", 18);
-  const centerSharpe = text("", cx - 40, cy + 26, "#a3a9b3", 17);
-  const detail = text("", 400, 763, "#a3a9b3", 18);
-  text(colors.label, cx - 12, cy - outer - 24, "#a3a9b3", 17, "end");
+    .reduce((winner, row) => !winner || (props.colorBy === "volatility" ? colors.value(row) < colors.value(winner) : colors.value(row) > colors.value(winner)) ? row : winner, null)
+    ?? rows.find(row => row.observations > 0);
+  const readout = appendSweepReadout(plot);
+  text(`${rows[0].tolerance ? "Tighter tolerance" : "More frequent hedging"} inside · ${rows[0].tolerance ? "looser tolerance" : "less frequent hedging"} outside`, cx, 763, "#a3a9b3", 18);
   const arcs = [];
   const labels = [];
   function inspect(row, inspecting = false) {
     activeKey = inspecting ? row?.key : undefined;
     const selected = row ?? best;
-    centerCaption.text(inspecting ? "" : `Best ${colors.label}`);
-    settings.text(selected?.label ?? "—");
-    centerSharpe.text(selected ? `${colors.label} ${colors.format(selected)}` : "Unavailable");
-    detail.text(inspecting && row ? `${row.label} · mean ${usd(row.meanPnl)} / cycle · σ ${usd(row.volatility)} · ${Number.isFinite(row.winRate) ? d3.format(".0%")(row.winRate) : "—"} profitable · ${row.observations} cycles`
-      : `${rows[0].tolerance ? "Tighter tolerance" : "More frequent hedging"} inside · ${rows[0].tolerance ? "looser tolerance" : "less frequent hedging"} outside`);
+    readout(selected?.label ?? "No results", selected?.observations ? selected : null);
     arcs.forEach(({ row: item, path }) => path.attr("stroke", item.key === activeKey ? "#f0f1f3" : "none").attr("stroke-width", .8));
     labels.forEach(({ row: item, label }) => label.attr("fill", item.key === activeKey ? "#f0f1f3" : "#b8bdc6"));
   }
@@ -65,11 +60,13 @@ function draw() {
       .attr("fill", color(row));
     arcs.push({ row, path: fill });
     if (!measured) track.attr("fill", "#14171c");
-    labels.push({ row, label: text(row.label, cx - 76, cy - r + 5, "#b8bdc6", 18, "end") });
-    text(colors.format(row), cx - 12, cy - r + 5, "#a3a9b3", 18, "end");
+    labels.push({ row, label: text(row.label, cx - 76, cy - r + 12, "#b8bdc6", 18, "end") });
+    text(colors.format(row), cx - 12, cy - r + 12, "#a3a9b3", 16, "end");
     const apply = () => emit("select", row);
+    const detail = measured ? `${row.label} · ${sweepPerformance(row, { compact: false }).join(" · ")} · ${d3.format(".0%")(row.winRate)} profitable, mean P&L ${usd(row.meanPnl)}, volatility ${usd(row.volatility)}`
+      : `${row.label} · P&L unavailable`;
     const hit = plot.append("g").attr("role", "button").attr("tabindex", 0).attr("data-orbit", index)
-      .attr("aria-label", `${row.label}, ${row.observations} cycles, ${measured ? `${d3.format(".0%")(row.winRate)} profitable, mean P&L ${usd(row.meanPnl)}` : "P&L unavailable"}. Apply setting.`)
+      .attr("aria-label", `${detail}. Apply setting.`)
       .style("cursor", "pointer").on("pointermove focus", () => inspect(row, true)).on("click", apply)
       .on("keydown", event => {
         if (["Enter", " "].includes(event.key)) { event.preventDefault(); apply(); }
@@ -83,7 +80,7 @@ function draw() {
     hit.append("path").attr("d", arc({ ...shape, innerRadius: r - hitWidth / 2, outerRadius: r + hitWidth / 2 }))
       .attr("fill", "transparent");
     hit.append("rect").attr("x", -150).attr("y", -r - hitWidth / 2).attr("width", 150).attr("height", hitWidth).attr("fill", "transparent");
-    hit.append("title").text(`${row.label} · ${row.observations} completed cycles${row.observations < 2 ? " · volatility unavailable" : ""}`);
+    hit.append("title").text(detail);
   });
   inspect(rows.find(row => row.key === activeKey), activeKey !== undefined);
   svg.on("pointerleave", () => inspect(null)).on("focusout", event => {

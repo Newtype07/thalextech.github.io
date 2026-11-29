@@ -13,6 +13,7 @@ import { createSweepResultBuffer } from "./lib/sweepResultBuffer.js";
 import SweepColorControls from "./components/SweepColorControls.vue";
 import { exportViewportToPng } from "./lib/exportViewport.js";
 import HedgeFrequencyChart from "./components/HedgeFrequencyChart.vue";
+import { HEDGE_FREQUENCY_OPTIONS } from "./lib/hedgeSweep.js";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
 import StrikeDeltaSweepChart from "./components/StrikeDeltaSweepChart.vue";
@@ -111,17 +112,6 @@ const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({
 const SERIAL_ANCHOR_WEEKDAY_OPTIONS = [
   { value: -1, label: "All" },
   ...WEEKDAY_OPTIONS,
-];
-
-const HEDGE_FREQUENCY_OPTIONS = [
-  { value: 1, label: "1h" },
-  { value: 2, label: "2h" },
-  { value: 3, label: "3h" },
-  { value: 4, label: "4h" },
-  { value: 6, label: "6h" },
-  { value: 8, label: "8h" },
-  { value: 12, label: "12h" },
-  { value: 24, label: "24h" },
 ];
 
 const HEDGE_TOLERANCE_OPTIONS = [0.01, ...Array.from({ length: 10 }, (_, index) => (index + 1) / 20)];
@@ -1339,10 +1329,7 @@ function showToolbar(name, field) {
   cancelToolbarClose();
   const bar = field.closest(".topBar").getBoundingClientRect();
   const label = field.querySelector(".toolbarTrigger .pillLabel, .toolbarTrigger .pillValue").getBoundingClientRect();
-  const gutter = bar.width > 1280 ? 34 : 22;
-  const minimumWidth = Math.min(320, bar.width - gutter * 2);
-  const left = Math.max(gutter, Math.min(label.left - bar.left, bar.width - gutter - minimumWidth));
-  field.style.setProperty("--toolbar-menu-left", `${left}px`);
+  field.style.setProperty("--toolbar-menu-anchor", `${label.left - bar.left}px`);
   openMenu.value = name;
 }
 function revealInstrumentFromBelow(event) {
@@ -1954,8 +1941,7 @@ onUnmounted(() => {
               {{ sweepProgress || "Preparing sweep…" }}
             </div>
             <div v-else class="sweepEmpty">
-              No sweep results are available. Results include PnL, Sharpe,
-              drawdown, and sample size.
+              No sweep results are available.
             </div>
           </div>
           <div class="sweepFooter">
@@ -3505,14 +3491,15 @@ onUnmounted(() => {
   .bootstrapView .main { flex: 1; height: 0; min-height: 0; padding: 24px 36px 18px; }
   .bootstrapView .chartColumn { flex: 1; min-height: 0; gap: 12px; }
 }
-/* Configuration choices live in the toolbar's whitespace, without a menu surface. */
-.topBar { position: relative; z-index: 30; background: var(--color-bg); }
+/* Keep the cards inside the toolbar's edges as the pills wrap. */
+.topBar { --toolbar-menu-gutter: 16px; position: relative; z-index: 30; background: var(--color-bg); }
 .topBar .configPills { position: static; }
 .toolbarField { padding: 14px 8px; margin: -14px -8px; }
 .toolbarTrigger { position: relative; display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: visible; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .toolbarTrigger .pillLabel { flex-shrink: 0; }
 .toolbarTrigger .pillValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .instrumentTrigger .pillValue { font-weight: 650; }
+.toolbarTrigger:hover .pillLabel, .toolbarTrigger[aria-expanded="true"] .pillLabel { color: #f1f2f5; }
 /* Each discovery strip follows its own trigger's column. Menus paint above
    these invisible targets, so they cannot intercept the visible choices. */
 @media (hover: hover) and (pointer: fine) {
@@ -3520,18 +3507,39 @@ onUnmounted(() => {
   .sweepView .toolbarTrigger::after { height: 20px; }
 }
 .toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
-.toolbarChoices { position: absolute; z-index: 2; top: 100%; left: 0; right: 0; container: toolbarChoices / inline-size; padding: 12px 34px 16px var(--toolbar-menu-left, 34px); background: var(--color-bg); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
-.toolbarChoices .inst-field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 2px 24px; margin: 0; }
+.toolbarChoices {
+  --toolbar-menu-width: min(460px, 100% - 2 * var(--toolbar-menu-gutter));
+  position: absolute;
+  z-index: 2;
+  /* Keep a pointer path along the trigger strips above the open card. */
+  top: calc(100% + 8px);
+  left: clamp(var(--toolbar-menu-gutter), var(--toolbar-menu-anchor), 100% - var(--toolbar-menu-gutter) - var(--toolbar-menu-width));
+  width: max-content;
+  max-width: var(--toolbar-menu-width);
+  max-height: calc(100dvh - 150px);
+  padding: 10px 14px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 28%);
+  overflow-y: auto;
+  cursor: default;
+}
+@supports (backdrop-filter: blur(14px)) {
+  .toolbarChoices {
+    background: color-mix(in oklab, var(--color-bg) 78%, transparent);
+    backdrop-filter: blur(14px) saturate(1.1);
+  }
+}
+.toolbarChoices .inst-field { display: grid; grid-template-columns: 98px minmax(0, 1fr); align-items: baseline; gap: 2px 14px; margin: 0; }
 .toolbarChoices .inst-field + .inst-field { margin-top: 6px; }
-.toolbarChoices .inst-label { margin: 0; color: #626974; font-size: 11px; font-weight: 400; letter-spacing: 0; }
-.toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 2px 26px; width: auto; overflow: visible; border: 0; border-radius: 0; }
+.toolbarChoices .inst-label { margin: 0; color: #898e97; font-size: 11px; font-weight: 400; letter-spacing: 0; }
+.toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 2px 16px; width: auto; overflow: visible; border: 0; border-radius: 0; }
 .toolbarChoices .inst-choices .inst-choice { display: inline-block; flex: none; margin: 0; padding: 4px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
 .toolbarChoices .inst-choice.active, .toolbarChoices .inst-choice:hover:not(:disabled), .toolbarChoices .inst-choice:focus-visible { color: #f1f2f5; background: transparent; }
 .toolbarChoices .inst-choice:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
-.toolbarChoices p { max-width: 800px; margin: 0 0 16px 134px; color: #626974; font-size: 11px; line-height: 1.6; }
-.toolbarChoices .inst-field p { grid-column: 2; margin: 0; }
 .toolbarChoices .inst-choice:disabled { opacity: .35; cursor: default; }
-.toolbarChoices.dataRangeChoices { padding-block: 8px; }
+.toolbarChoices.dataRangeChoices { --toolbar-menu-width: min(350px, 100% - 2 * var(--toolbar-menu-gutter)); width: var(--toolbar-menu-width); padding-block: 8px; }
 .toolbarData { --thumb-size: 22px; width: min(320px, 100%); }
 .dataRangeHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 20px; padding-inline: calc(var(--thumb-size) / 2); }
 .dataRangeValue { color: #b6bac2; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -3587,21 +3595,11 @@ onUnmounted(() => {
 .toolbarChoices-leave-active { transition: opacity 180ms ease; }
 .toolbarChoices-enter-from, .toolbarChoices-leave-to { opacity: 0; }
 .toolbarChoices-leave-active { pointer-events: none; }
-@media(max-width: 1280px) { .toolbarChoices { padding-right: 22px; } }
-@media(max-width: 600px) {
-  .toolbarChoices { max-height: calc(100dvh - 180px); }
-  .liveRun .topBar:has(.dataRangeChoices) + .main { padding-top: 32px; }
-  .toolbarChoices .inst-choices { column-gap: 20px; }
-  .toolbarChoices .inst-field p { grid-column: 1; }
-  .toolbarChoices p, .toolbarData { margin-left: 0; }
-}
 @media(prefers-reduced-motion: reduce) { .toolbarChoices-enter-active, .toolbarChoices-leave-active, .toolbarChoices .inst-choice { transition: none; } }
-.toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px 16px; width: min(100%, 560px); }
-@media(max-width: 600px) {
-  .toolbarChoices .inst-choices.hourChoices { column-gap: 4px; }
-  .toolbarChoices .hourChoices .inst-choice { font-size: 11px; }
-}
-@container toolbarChoices (max-width: 600px) {
+.toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(8, max-content); gap: 2px 8px; }
+@media(max-width: 500px) {
+  .toolbarChoices { max-height: calc(100dvh - 180px); }
   .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); }
+  .toolbarChoices .inst-choices.hourChoices { grid-template-columns: repeat(6, max-content); }
 }
 </style>

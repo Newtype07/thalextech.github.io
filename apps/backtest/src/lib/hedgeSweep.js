@@ -1,5 +1,7 @@
 import { mean, sampleStdDev } from './statistics.js';
 
+export const HEDGE_FREQUENCY_OPTIONS = [1, 2, 3, 4, 6, 8, 12, 24].map(value => ({ value, label: `${value}h` }));
+
 export function buildHedgeSweep(rows) {
   return rows.map(row => {
     const tolerance = (row.overrides?.hedgeMode ?? row.config?.hedgeMode) === 'tolerance';

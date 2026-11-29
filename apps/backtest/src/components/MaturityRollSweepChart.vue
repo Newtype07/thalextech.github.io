@@ -1,16 +1,23 @@
 <script setup>
 import "./sweepChart.css";
 import { onMounted, ref, watch } from 'vue';
-import { drawMaturityRollChart } from '../lib/maturityRollChart.js';
+import { drawMaturityRollChart, fitMaturityRollTypography } from '../lib/maturityRollChart.js';
+import { useSweepTypography } from '../lib/sweepTypography.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
 const props = defineProps({ colorBy: { type: String, default: "sharpe" }, rows: { type: Array, default: () => [] }, cells: { type: Array, default: () => [] } });
 const emit = defineEmits(['select']);
 const chartRef = ref(null);
-const draw = () => { if (chartRef.value) drawMaturityRollChart(chartRef.value, props.rows, props.cells, row => emit('select', row), props.colorBy); };
+let svg;
+const fitTypography = useSweepTypography(chartRef, fitMaturityRollTypography);
+function draw() {
+  if (!chartRef.value) return;
+  svg = drawMaturityRollChart(chartRef.value, props.rows, props.cells, row => emit('select', row), props.colorBy);
+  fitTypography();
+}
 watch(() => [props.rows, props.cells, props.colorBy], draw, { flush: 'post' });
 onMounted(draw);
 function exportPng(options = {}) {
-  exportTitledChart({ ...options, svgEl: chartRef.value?.querySelector('svg'), background: '#090b0e' });
+  exportTitledChart({ ...options, svgEl: svg, background: '#090b0e' });
 }
 defineExpose({ exportPng });
 </script>
