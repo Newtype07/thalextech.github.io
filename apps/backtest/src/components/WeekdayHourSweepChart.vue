@@ -24,13 +24,13 @@ function draw() {
   const cells = buildWeekdayHourSweep(props.rows);
   const valid = cells.filter(cell => cell.result);
   const colors = createSweepColors(props.rows, props.colorBy);
-  const size = 800, cx = 400, cy = 390, inner = 92, outer = 320;
+  const cx = 400, cy = 390, inner = 92, outer = 320;
   const gap = .46, step = (Math.PI * 2 - gap) / 24, ringWidth = (outer - inner) / 7;
-  const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} ${size}`)
+  const svg = d3.select(host).append("svg").attr("viewBox", "44 35 712 720")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", `Weekday and entry hour sweep in UTC. Color by ${metricLabel.value}.`);
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
-  const text = (parent, value, x, y, fill = "#989da7", fontSize = 13) => parent.append("text")
+  const text = (parent, value, x, y, fill = "#989da7", fontSize = 20) => parent.append("text")
     .attr("x", x).attr("y", y).attr("fill", fill).attr("font-size", fontSize).attr("text-anchor", "middle").text(value);
   const arc = d3.arc();
   const position = cell => ({ startAngle: gap / 2 + cell.hour * step,
@@ -45,13 +45,13 @@ function draw() {
     .attr("aria-label", cell => `${cell.dayLabel} ${hourLabel(cell.hour)} UTC · ${cell.result ? `${metricLabel.value} ${formatMetric(metricValue(cell.result))}. Apply result.` : 'awaiting result'}`)
     .style("cursor", cell => cell.result ? "pointer" : "default");
   paths.append("title").text(cell => `${cell.dayLabel} ${hourLabel(cell.hour)} UTC · ${cell.result ? `${metricLabel.value} ${formatMetric(metricValue(cell.result))}` : 'awaiting result'}`);
-  SWEEP_WEEKDAYS.forEach((day, ring) => text(plot, day.label, 0, -(inner + (ring + .5) * ringWidth) + 4, "#a0a6af", 12));
+  SWEEP_WEEKDAYS.forEach((day, ring) => text(plot, day.label, 0, -(inner + (ring + .5) * ringWidth) + 6, "#b0b6c0", 19));
   for (let hour = 0; hour < 24; hour += 3) {
     const angle = gap / 2 + (hour + .5) * step;
-    text(plot, String(hour).padStart(2, "0"), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 4, "#a0a6af", 13);
+    text(plot, String(hour).padStart(2, "0"), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 6, "#a0a6af", 20);
   }
-  const primary = text(plot, "", 0, 2, "#f0f1f3", 28);
-  const secondary = text(plot, "", 0, 22, "#989da7", 11);
+  const primary = text(plot, "", 0, 2, "#f0f1f3", 32);
+  const secondary = text(plot, "", 0, 25, "#a3a9b3", 18);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(cell, overview = false) {
     if (!cell) {

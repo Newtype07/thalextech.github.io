@@ -20,7 +20,7 @@ class Element {
 const doc = { createElementNS(_,tag) { return new Element(tag,doc) } };
 
 const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
-const modules=['entryHourSweep','weekdayHourSweep','strikeDeltaSweep','hedgeSweep','sweepColors','maturityRollSweep','backtestMaturities','maturityRollChart','hedgeBoxChart'];
+const modules=['entryHourSweep','weekdayHourSweep','strikeDeltaSweep','hedgeSweep','sweepColors','maturityRollSweep','backtestMaturities','maturityRollChart','hedgeFrequencyChart'];
 const bindings={d3,formatPnlUsd,ref:v=>({value:v}),computed:fn=>({get value(){return fn();}}),onMounted:()=>{},onBeforeUnmount:()=>{},watch:()=>{},defineEmits:()=>()=>{},defineExpose:()=>{},exportTitledChart:()=>{}};
 for(const name of modules) Object.assign(bindings,await import(`${root}/src/lib/${name}.js`));
 const configCells=bindings.maturityRollSweepConfigs(bindings.MATURITY_OPTIONS.slice(0,4));
@@ -31,7 +31,7 @@ EntryHourSweepChart:Array.from({length:24},(_,i)=>row(String(i),i,{entryHourUtc:
 WeekdayHourSweepChart:bindings.SWEEP_WEEKDAYS.flatMap(day=>Array.from({length:24},(_,i)=>row(`${day.value}-${i}`,i,{entryWeekday:day.value,entryHourUtc:i}))),
 StrikeDeltaSweepChart:[.1,.2,.3,.4,.5].map((delta,i)=>row(String(delta),i,{targetDelta:delta})),
 HedgeSweepChart:[.01,.05,.1,.2,.3,.5].map((t,i)=>row(String(t),i,{hedgeMode:'tolerance',hedgeDeltaTolerance:t})),
-HedgeFrequencyBoxChart:[1,2,3,4,6,8,12,24].map((h,i)=>row(`${h}h`,i,{hedgeMode:'time',hedgeIntervalHours:h})),
+HedgeFrequencyChart:[1,2,3,4,6,8,12,24].map((h,i)=>row(`${h}h`,i,{hedgeMode:'time',hedgeIntervalHours:h})),
 MaturityRollSweepChart:configCells.map((cell,i)=>row(cell.key,i,{...cell.overrides},{...cell})),
 };
 for(const [name,rows] of Object.entries(fixtures)) for(const metric of bindings.SWEEP_COLOR_OPTIONS) test(`${name}: color by ${metric.label}`, () => {
@@ -46,6 +46,23 @@ for(const [name,rows] of Object.entries(fixtures)) for(const metric of bindings.
  const nodes = node => [node, ...node.children.flatMap(nodes)];
  const expected = bindings.createSweepColors(props.rows, metric.value).color(props.rows.at(-1));
  assert.ok(nodes(target).some(node => node.attributes.fill === expected || node.attributes.stroke === expected), 'actual data marks use the shared scale, not a fixed metric');
+});
+
+test('hedge frequency rings show scheduled checks and rank thickness by signed mean P&L', () => {
+ const hourly = row('1h', 0, { hedgeIntervalHours: 1 }, { weeklyReturns: [{ pnl: 25 }] });
+ const daily = row('24h', 1, { hedgeIntervalHours: 24 }, { weeklyReturns: [{ pnl: -50 }] });
+ const host = new Element('div', doc);
+ let applied;
+ bindings.drawHedgeFrequencyChart(host, [daily, hourly], result => { applied = result; });
+ const plot = host.children[0].children.find(node => node.tagName === 'g');
+ const [inner, outer] = plot.children.filter(node => node.attributes.role === 'button');
+ const marks = ring => ring.children.filter(node => node.tagName === 'circle');
+ assert.equal(marks(inner).length, 24);
+ assert.equal(marks(outer).length, 1);
+ assert.ok(Number(inner.children[0].attributes['stroke-width']) > Number(outer.children[0].attributes['stroke-width']));
+ assert.match(outer.attributes['aria-label'], /mean −\$50 per cycle/);
+ outer.listeners.click.call(outer, {});
+ assert.equal(applied.config.hedgeIntervalHours, 24);
 });
 
 test('weekday × hour starts at best Sharpe, inspects on movement, and returns to the best', () => {

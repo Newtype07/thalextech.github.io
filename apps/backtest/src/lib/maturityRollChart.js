@@ -5,12 +5,12 @@ import { buildMaturityRollSweep } from './maturityRollSweep.js';
 export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, colorBy = 'sharpe') {
   host.replaceChildren();
   const { cells, maturities, rolls } = buildMaturityRollSweep(rows, configs);
-  const svg = d3.select(host).append('svg').attr('viewBox', '0 0 800 800')
+  const svg = d3.select(host).append('svg').attr('viewBox', '0 176 800 435')
     .attr('font-family', '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr('role', 'img').attr('aria-label', 'Maturity by roll frequency. Sectors: maturity, shorter left to longer right. Rings: roll interval, daily inside. Colour: selected sweep metric. Select a cell to apply both settings.');
-  const text = (value, x, y, color = '#858c97', size = 13, anchor = 'middle') => svg.append('text')
+  const text = (value, x, y, color = '#858c97', size = 18, anchor = 'middle') => svg.append('text')
     .attr('x', x).attr('y', y).attr('fill', color).attr('font-size', size).attr('text-anchor', anchor).text(value);
-  if (!cells.length) { text('No maturity × roll settings available', 400, 400); return; }
+  if (!cells.length) { text('No maturity × roll settings available', 400, 393); return; }
   const cx = 400, cy = 565, inner = 100, outer = 340;
   const band = (outer - inner) / rolls.length, sector = Math.PI / maturities.length;
   const colors = createSweepColors(rows, colorBy);
@@ -20,8 +20,8 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
   const geometry = cell => ({ startAngle: -Math.PI / 2 + cell.sectorIndex * sector,
     endAngle: -Math.PI / 2 + (cell.sectorIndex + 1) * sector,
     innerRadius: inner + cell.ringIndex * band, outerRadius: inner + (cell.ringIndex + 1) * band });
-  const centerSetting = text('', cx, cy - 28, '#f0f1f3', 28);
-  const centerCaption = text('', cx, cy - 10, '#989da7', 11);
+  const centerSetting = text('', cx, cy - 32, '#f0f1f3', 34);
+  const centerCaption = text('', cx, cy - 9, '#a3a9b3', 17);
   const selection = plot.append('path').attr('fill', '#ffffff').attr('fill-opacity', .08).attr('pointer-events', 'none');
   function inspect(cell) {
     const selected = cell ?? best;
@@ -62,10 +62,13 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
   });
   maturities.forEach((maturity, index) => {
     const angle = -Math.PI / 2 + (index + .5) * sector;
-    text(maturity.label, cx + Math.sin(angle) * (outer + 26), cy - Math.cos(angle) * (outer + 26), '#989da7', 13);
+    text(maturity.label, cx + Math.sin(angle) * (outer + 26), cy - Math.cos(angle) * (outer + 26), '#a3a9b3', 20);
   });
-  rolls.forEach((days, index) => text(`${days}D`, cx - inner - (index + .5) * band, cy + 20, '#858c97', 12));
-  text('Roll', cx - outer - 20, cy + 20, '#707782', 11, 'end');
+  rolls.forEach((days, index) => {
+    const labelY = cy + 20 + (index % 2) * 20;
+    text(`${days}D`, cx - inner - (index + .5) * band, labelY, '#a3a9b3', 17);
+  });
+  text('Roll', cx - outer - 20, cy + 23, '#858c97', 17, 'end');
   inspect(null);
   svg.on('pointerleave', () => inspect(null)).on('focusout', event => { if (!host.contains(event.relatedTarget)) inspect(null); });
 }

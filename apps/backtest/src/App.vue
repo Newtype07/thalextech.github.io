@@ -12,7 +12,7 @@ import HedgeSweepChart from "./components/HedgeSweepChart.vue";
 import { createSweepResultBuffer } from "./lib/sweepResultBuffer.js";
 import SweepColorControls from "./components/SweepColorControls.vue";
 import { exportViewportToPng } from "./lib/exportViewport.js";
-import HedgeFrequencyBoxChart from "./components/HedgeFrequencyBoxChart.vue";
+import HedgeFrequencyChart from "./components/HedgeFrequencyChart.vue";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
 import StrikeDeltaSweepChart from "./components/StrikeDeltaSweepChart.vue";
@@ -223,6 +223,7 @@ const displayedDataRange = computed(() => ({
       (dataRangeSpanMs.value * displayedDataRangeEnd.value) / 100,
   ),
 }));
+const dataRangeStartInput = ref(null);
 const dataRangeStartModel = computed({
   get: () => dataRangeStart.value,
   set: (value) => {
@@ -287,12 +288,13 @@ function scheduleDataRangeLabelUpdate() {
   }, DATA_RANGE_LABEL_UPDATE_MS);
 }
 
-function resetDataRange() {
+function resetDataRange(event) {
   dataRangeStart.value = 0;
   dataRangeEnd.value = 100;
   clearTimeout(dataRangeLabelUpdateTimer);
   dataRangeLabelUpdateTimer = null;
   updateDisplayedDataRange();
+  if (event.currentTarget.matches(":focus-visible")) dataRangeStartInput.value?.focus();
 }
 
 function selectMaturity(value) {
@@ -353,7 +355,7 @@ const availableSweepDimensions = computed(() =>
   ),
 );
 const sweepChartComponent = computed(() => ({
-  hedge_frequency: HedgeFrequencyBoxChart,
+  hedge_frequency: HedgeFrequencyChart,
   hedge_tolerance: HedgeSweepChart,
   maturity: MaturityRollSweepChart,
   entry_hour: EntryHourSweepChart,
@@ -467,7 +469,7 @@ const strategyLabels = computed(() => {
   }
 
   return {
-    instrument: `${underlying.value} · ${side} ${structure.label} · ${maturity.label} ${option} · ${ui.investmentMode === "btc" ? `1 ${underlying.value}` : "$100k"}`,
+    instrument: `${underlying.value} · ${side} ${structure.label} · ${maturity.label} ${option}${ui.investmentMode === "btc" ? ` · 1 ${underlying.value}` : ""}`,
     entry: entryLabel,
     weekday: weekday.label,
     hedge: holdsUnderlying.value ? "Fixed underlying" : !ui.hedgeEnabled
@@ -1325,22 +1327,35 @@ const toolbarInstrument = computed(() => strategyLabels.value.instrument
   .replace(STRUCTURE_OPTIONS.find(option => option.value === ui.structure)?.label || "",
     (STRUCTURE_OPTIONS.find(option => option.value === ui.structure)?.label || "").toLowerCase()));
 let toolbarCloseTimer;
+const instrumentTrigger = ref(null);
 function cancelToolbarClose() {
   clearTimeout(toolbarCloseTimer);
 }
 function revealToolbar(name, event) {
-  cancelToolbarClose();
   if (event?.type === "pointerenter" && event.pointerType !== "mouse") return;
-  const field = event?.currentTarget.closest(".toolbarField");
-  if (field) {
-    const bar = field.closest(".topBar").getBoundingClientRect();
-    const label = field.querySelector(".toolbarTrigger .pillLabel, .toolbarTrigger .pillValue").getBoundingClientRect();
-    const gutter = bar.width > 1280 ? 34 : 22;
-    const minimumWidth = Math.min(320, bar.width - gutter * 2);
-    const left = Math.max(gutter, Math.min(label.left - bar.left, bar.width - gutter - minimumWidth));
-    field.style.setProperty("--toolbar-menu-left", `${left}px`);
-  }
+  showToolbar(name, event.currentTarget.closest(".toolbarField"));
+}
+function showToolbar(name, field) {
+  cancelToolbarClose();
+  const bar = field.closest(".topBar").getBoundingClientRect();
+  const label = field.querySelector(".toolbarTrigger .pillLabel, .toolbarTrigger .pillValue").getBoundingClientRect();
+  const gutter = bar.width > 1280 ? 34 : 22;
+  const minimumWidth = Math.min(320, bar.width - gutter * 2);
+  const left = Math.max(gutter, Math.min(label.left - bar.left, bar.width - gutter - minimumWidth));
+  field.style.setProperty("--toolbar-menu-left", `${left}px`);
   openMenu.value = name;
+}
+function revealInstrumentFromBelow(event) {
+  if (openMenu.value || event.pointerType !== "mouse" || event.buttons || event.movementY >= 0) return;
+  if (event.target.closest("button, input, a, [role='button']")) return;
+  const trigger = instrumentTrigger.value;
+  const { left, right } = trigger.getBoundingClientRect();
+  if (event.clientX < left - 8 || event.clientX > right + 8) return;
+  const { bottom } = trigger.closest(".topBar").getBoundingClientRect();
+  // Observe the approach without placing an invisible hit target over the chart.
+  if (event.clientY >= bottom && event.clientY <= bottom + 110) {
+    showToolbar("instrument", trigger.closest(".toolbarField"));
+  }
 }
 function leaveToolbar(name, event) {
   if (event.currentTarget.querySelector(":focus-visible")) return;
@@ -1375,7 +1390,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @keydown.esc="closeToolbar(); clearCycleDetail()">
+  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @keydown.esc="closeToolbar(); clearCycleDetail()" @pointermove.passive="revealInstrumentFromBelow">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
@@ -1388,7 +1403,7 @@ onUnmounted(() => {
           @focusout="blurToolbar"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
-          <button type="button" class="toolbarTrigger instrumentTrigger"
+          <button ref="instrumentTrigger" type="button" class="toolbarTrigger instrumentTrigger"
             aria-controls="instrument-choices" :aria-expanded="openMenu === 'instrument'"
             @click="revealToolbar('instrument', $event)">
             <span class="pillValue" :title="`${strategyLabels.chart} · ${chartSubtitle}`">{{ toolbarInstrument }}</span>
@@ -1701,52 +1716,41 @@ onUnmounted(() => {
           <div
             v-if="openMenu === 'data'"
             id="data-choices"
-            class="toolbarChoices"
+            class="toolbarChoices dataRangeChoices"
             role="region"
-            aria-label="Data settings"
+            aria-label="Backtest period"
             @click.stop
           >
             <div class="toolbarData">
-            <div class="dataRangeHeader">
-              <span class="freq-row__label">Backtest period</span>
-              <button
-                type="button"
-                class="dataRangeReset"
-                :disabled="isAllDataRange"
-                @click="resetDataRange"
-              >
-                All data
-              </button>
-            </div>
-            <div class="dataRangeValue">{{ dataRangeDetailLabel }}</div>
-            <div class="dateRangeSlider dataRangeSlider" :style="dataRangeStyle">
-              <span class="dateRangeTrack" aria-hidden="true"></span>
-              <span class="dateRangeSelection" aria-hidden="true"></span>
-              <input
-                v-model.number="dataRangeStartModel"
-                class="dateRangeInput"
-                type="range"
-                min="0"
-                max="100"
-                step="0.1"
-                aria-label="Backtest period start"
-                :aria-valuetext="dataRangeDateFormatter.format(selectedDataRange.start)"
-              />
-              <input
-                v-model.number="dataRangeEndModel"
-                class="dateRangeInput"
-                type="range"
-                min="0"
-                max="100"
-                step="0.1"
-                aria-label="Backtest period end"
-                :aria-valuetext="dataRangeDateFormatter.format(selectedDataRange.end)"
-              />
-            </div>
-            <div class="dataRangeEndpoints">
-              <span>{{ dataRangeDateFormatter.format(DATA_RANGE_START) }}</span>
-              <span>{{ dataRangeDateFormatter.format(dataRangeAvailableEnd) }}</span>
-            </div>
+              <div class="dataRangeHeader">
+                <span class="dataRangeValue">{{ dataRangeDetailLabel }}</span>
+                <button v-if="!isAllDataRange" type="button" class="dataRangeReset" @click="resetDataRange">
+                  All data
+                </button>
+              </div>
+              <div class="dataRangeSlider" :style="dataRangeStyle">
+                <input
+                  ref="dataRangeStartInput"
+                  v-model.number="dataRangeStartModel"
+                  class="dateRangeInput"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  aria-label="Backtest period start"
+                  :aria-valuetext="dataRangeDateFormatter.format(selectedDataRange.start)"
+                />
+                <input
+                  v-model.number="dataRangeEndModel"
+                  class="dateRangeInput"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  aria-label="Backtest period end"
+                  :aria-valuetext="dataRangeDateFormatter.format(selectedDataRange.end)"
+                />
+              </div>
             </div>
           </div>
           </Transition>
@@ -1759,9 +1763,9 @@ onUnmounted(() => {
         <button
           type="button"
           :class="['segment', { active: mode === 'sweep' }]"
-          @click="switchMode('sweep')"
+          @click="mode === 'sweep' ? selectSingleView('weekly') : switchMode('sweep')"
         >
-          Sweep
+          {{ mode === 'sweep' ? 'Back to backtest' : 'Sweep' }}
         </button>
       </div>
       <div class="topActions">
@@ -1832,7 +1836,7 @@ onUnmounted(() => {
 
       <!-- Chart area -->
       <div class="chartColumn" :aria-busy="isMainRun && mainRunUpdating">
-        <div v-if="!isMainRun" class="backtestReturn">
+        <div v-if="mode === 'single' && !isMainRun" class="backtestReturn">
           <button type="button" @click="selectSingleView('weekly')">Back to backtest</button>
         </div>
         <div v-if="mode === 'sweep'" class="sweepVariableToolbar" role="group" aria-label="Sweep dimension">
@@ -1941,7 +1945,6 @@ onUnmounted(() => {
               :is="sweepChartComponent"
               v-else-if="sweepResults.length"
               ref="sweepChartRef"
-              class="sweepHistogram"
               :rows="sweepResults"
               :color-by="sweepColorBy"
               v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs } : {}"
@@ -2199,92 +2202,6 @@ onUnmounted(() => {
   background: #0f0f12;
   border-color: rgba(255, 255, 255, 0.09);
   border-radius: 12px;
-}
-
-.data-dropdown {
-  right: 0;
-  left: auto;
-  box-sizing: border-box;
-  width: 390px;
-  min-width: 0;
-  max-width: calc(100vw - 20px);
-  min-height: 160px;
-  padding: 15px 16px 13px;
-  border-color: rgba(255, 255, 255, 0.09);
-  border-radius: 12px;
-  background: #0f0f12;
-}
-
-.dataRangeHeader,
-.dataRangeEndpoints {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.dataRangeReset {
-  padding: 4px 7px;
-  border: 0;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.07);
-  color: #cfd2d6;
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.dataRangeReset:disabled {
-  color: #555b62;
-  cursor: default;
-}
-
-.dataRangeValue {
-  height: 18px;
-  margin-top: 13px;
-  color: #e8eaed;
-  font-size: 13px;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.dataRangeSlider {
-  margin-top: 12px;
-}
-
-.pill .data-dropdown input.dateRangeInput {
-  -webkit-appearance: none;
-  appearance: none;
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 26px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  pointer-events: none;
-}
-
-.dataRangeEndpoints {
-  margin-top: 3px;
-  color: #626870;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.dataRangeEndpoints span {
-  white-space: nowrap;
-}
-
-.dataRangeHint {
-  margin: 11px 0 0;
-  color: #777d85;
-  font-size: 11px;
-  line-height: 1.4;
 }
 
 .exit-mode-choices {
@@ -3003,40 +2920,16 @@ onUnmounted(() => {
   opacity: 0.5;
 }
 
-/* The chart, color controls, and status own separate rows in every run state. */
 .sweepPanel {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto 28px;
-  gap: 8px;
-  flex: 1;
-  min-height: 0;
+  align-content: start;
+  gap: 4px;
   min-width: 0;
-  overflow: hidden;
 }
-.sweepStage {
-  position: relative;
-  height: min(820px, max(420px, calc(100dvh - 220px)), calc(100vw - 32px));
-  min-height: 0;
-  min-width: 0;
-  overflow: hidden;
-}
-.sweepHistogram {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-}
-.sweepHistogram :deep(> div) { flex: 1; width: 100%; height: 100%; min-height: 0; min-width: 0; }
-.sweepHistogram :deep(svg) { display: block; width: 100%; height: 100%; min-width: 0; }
+.sweepStage { min-width: 0; }
 .sweepEmpty {
-  position: absolute;
-  inset: 0;
   display: grid;
+  min-height: min(72vw, var(--sweep-chart-height));
   place-items: center;
   padding: 16px;
   color: #666c73;
@@ -3046,120 +2939,12 @@ onUnmounted(() => {
 .sweepEmpty.error { color: #d99595; }
 .sweepFooter { min-width: 0; }
 .sweepPerformance {
-  height: 28px;
-  overflow: hidden;
   color: #626870;
   font-size: 10px;
   line-height: 14px;
   text-align: right;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
-}
-
-.dateRangeSlider {
-  position: relative;
-  height: 18px;
-}
-
-.dateRangeTrack,
-.dateRangeSelection {
-  position: absolute;
-  top: 7px;
-  height: 3px;
-  border-radius: 999px;
-  pointer-events: none;
-}
-
-.dateRangeTrack {
-  left: 0;
-  right: 0;
-  background: rgba(245, 245, 245, 0.2);
-}
-
-.dateRangeSelection {
-  left: var(--range-start);
-  right: calc(100% - var(--range-end));
-  background: #d8dadd;
-}
-
-.dateRangeInput {
-  -webkit-appearance: none;
-  appearance: none;
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 18px;
-  margin: 0;
-  background: transparent;
-  pointer-events: none;
-}
-
-.dateRangeInput:focus {
-  outline: none;
-}
-.dateRangeInput::-webkit-slider-runnable-track {
-  height: 3px;
-  background: transparent;
-}
-.dateRangeInput::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 8px;
-  height: 8px;
-  margin-top: -2.5px;
-  border: 0;
-  border-radius: 50%;
-  background: #f5f5f7;
-  cursor: pointer;
-  pointer-events: auto;
-}
-.dateRangeInput::-moz-range-track {
-  height: 3px;
-  background: transparent;
-}
-.dateRangeInput::-moz-range-thumb {
-  width: 8px;
-  height: 8px;
-  border: 0;
-  border-radius: 50%;
-  background: #f5f5f7;
-  cursor: pointer;
-  pointer-events: auto;
-}
-
-.dataRangeSlider {
-  height: 26px;
-}
-
-.dataRangeSlider .dateRangeTrack,
-.dataRangeSlider .dateRangeSelection {
-  top: 11px;
-  height: 4px;
-}
-
-.dataRangeSlider .dateRangeSelection {
-  background: #fff;
-}
-
-.dataRangeSlider .dateRangeInput {
-  height: 26px;
-}
-
-.dataRangeSlider .dateRangeInput::-webkit-slider-thumb {
-  width: 14px;
-  height: 14px;
-  margin-top: -5px;
-  border: 2px solid #0f0f12;
-  background: #fff;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.32);
-}
-
-.dataRangeSlider .dateRangeInput::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border: 2px solid #0f0f12;
-  background: #fff;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.32);
 }
 
 .configCluster {
@@ -3589,7 +3374,7 @@ onUnmounted(() => {
   .chartTitle { font-size: 17px; }
   .chartSubtitle, .chartSourceSubtitle { font-size: 13px; }
   .dropdown { min-width: min(340px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
-  .hedgePill .dropdown, .exitPill .dropdown, .dataPill .dropdown { left: auto; right: 0; }
+  .hedgePill .dropdown, .exitPill .dropdown { left: auto; right: 0; }
 
   .header {
     align-items: flex-start;
@@ -3690,18 +3475,21 @@ onUnmounted(() => {
 .topBar, .main { transition: filter 160ms ease; }
 .cycleCardOpen > .topBar, .cycleCardOpen > .main { filter: blur(1px) brightness(.6); }
 @media(prefers-reduced-motion: reduce) { .topBar, .main { transition: none; } }
-/* Sweep uses the page's full width and normal document scrolling. */
-.app.sweepView { height: auto; min-height: 100dvh; }
-.sweepView .main { height: auto; flex: auto; padding: 24px 36px 40px; }
-.sweepView .chartColumn { flex: auto; gap: 24px; }
+.app.sweepView {
+  --sweep-chart-height: max(500px, calc(100dvh - 194px));
+  height: auto;
+  min-height: 100dvh;
+}
+.sweepView .main { height: auto; flex: 1; padding: 4px 16px 12px; }
+.sweepView .chartColumn { gap: 4px; }
 .sweepVariableToolbar { display: flex; flex: none; justify-content: center; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 32px; }
-.sweepVariableToolbar button { font: inherit; font-size: 12px; color: #989da7; border: 0; background: transparent; padding: 6px 8px; cursor: pointer; border-radius: 4px; transition: color 120ms ease; }
+.sweepVariableToolbar button { font: inherit; font-size: 14px; color: #989da7; border: 0; background: transparent; padding: 6px 8px; cursor: pointer; border-radius: 4px; transition: color 120ms ease; }
 .sweepVariableToolbar button.active, .sweepVariableToolbar button:hover:not(:disabled) { color: #f1f2f5; }
 .sweepVariableToolbar button:focus-visible { outline: none; background: #ffffff0d; color: #f1f2f5; }
 .sweepVariableToolbar button:disabled { cursor: default; opacity: .5; }
-@media(max-width: 600px) { .sweepVariableToolbar { gap: 4px; } .sweepVariableToolbar button { font-size: 11px; padding-inline: 6px; } }
+@media(max-width: 600px) { .sweepVariableToolbar { gap: 4px; } .sweepVariableToolbar button { font-size: 12px; padding-inline: 6px; } }
 @media(prefers-reduced-motion: reduce) { .sweepVariableToolbar button { transition: none; } }
-@media(max-width: 700px) { .sweepView .main { padding: 20px 16px 32px; } }
+@media(max-width: 600px) { .sweepView .main { padding-inline: 8px; } }
 .attributionView .main { padding: 24px 36px 18px; gap: 0; }
 .attributionView .chartColumn { gap: 0; }
 @media(max-width: 960px) {
@@ -3712,13 +3500,10 @@ onUnmounted(() => {
 .bootstrapView .main { padding: 24px 36px 18px; }
 .bootstrapView .chartColumn { width: 100%; gap: 0; }
 @media(max-width: 960px) { .bootstrapView .main { padding: 20px 16px; } }
-/* Desktop charts share one viewport. Toolbars and status take their actual
-   height; the SVG uses the remaining space and preserves its aspect ratio. */
 @media (min-width: 961px) {
-  .app.sweepView, .app.bootstrapView { height: 100dvh; min-height: 0; }
-  .sweepView .main, .bootstrapView .main { flex: 1; height: 0; min-height: 0; padding: 24px 36px 18px; }
-  .sweepView .chartColumn, .bootstrapView .chartColumn { flex: 1; min-height: 0; gap: 12px; }
-  .sweepView .sweepStage { height: auto; }
+  .app.bootstrapView { height: 100dvh; min-height: 0; }
+  .bootstrapView .main { flex: 1; height: 0; min-height: 0; padding: 24px 36px 18px; }
+  .bootstrapView .chartColumn { flex: 1; min-height: 0; gap: 12px; }
 }
 /* Configuration choices live in the toolbar's whitespace, without a menu surface. */
 .topBar { position: relative; z-index: 30; background: var(--color-bg); }
@@ -3732,44 +3517,91 @@ onUnmounted(() => {
    these invisible targets, so they cannot intercept the visible choices. */
 @media (hover: hover) and (pointer: fine) {
   .toolbarTrigger::after { content: ""; position: absolute; top: 100%; left: -8px; right: -8px; height: 64px; }
+  .sweepView .toolbarTrigger::after { height: 20px; }
 }
 .toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
-.toolbarChoices { position: absolute; z-index: 2; top: 100%; left: 0; right: 0; container: toolbarChoices / inline-size; padding: 20px 34px 28px var(--toolbar-menu-left, 34px); background: var(--color-bg); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
-.toolbarChoices .inst-field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 12px 24px; margin: 0 0 14px; }
+.toolbarChoices { position: absolute; z-index: 2; top: 100%; left: 0; right: 0; container: toolbarChoices / inline-size; padding: 12px 34px 16px var(--toolbar-menu-left, 34px); background: var(--color-bg); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
+.toolbarChoices .inst-field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 2px 24px; margin: 0; }
+.toolbarChoices .inst-field + .inst-field { margin-top: 6px; }
 .toolbarChoices .inst-label { margin: 0; color: #626974; font-size: 11px; font-weight: 400; letter-spacing: 0; }
-.toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 8px 26px; width: auto; overflow: visible; border: 0; border-radius: 0; }
+.toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 2px 26px; width: auto; overflow: visible; border: 0; border-radius: 0; }
 .toolbarChoices .inst-choices .inst-choice { display: inline-block; flex: none; margin: 0; padding: 4px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
 .toolbarChoices .inst-choice.active, .toolbarChoices .inst-choice:hover:not(:disabled), .toolbarChoices .inst-choice:focus-visible { color: #f1f2f5; background: transparent; }
 .toolbarChoices .inst-choice:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
 .toolbarChoices p { max-width: 800px; margin: 0 0 16px 134px; color: #626974; font-size: 11px; line-height: 1.6; }
 .toolbarChoices .inst-field p { grid-column: 2; margin: 0; }
 .toolbarChoices .inst-choice:disabled { opacity: .35; cursor: default; }
-.toolbarData { max-width: 760px; margin-left: 0; }
-.toolbarChoices .freq-row__label { color: #626974; font-size: 11px; font-weight: 400; }
-.toolbarChoices .dataRangeReset { border: 0; border-radius: 0; background: transparent; padding: 4px 0; color: #858c97; font: inherit; font-size: 12px; }
-.toolbarChoices .dataRangeReset:hover:not(:disabled) { color: #f1f2f5; }
-.toolbarChoices .dataRangeReset:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
-.toolbarChoices .dataRangeValue { margin-top: 14px; font-size: 12px; font-weight: 400; }
-.toolbarChoices .toolbarData p { margin-left: 0; }
+.toolbarChoices.dataRangeChoices { padding-block: 8px; }
+.toolbarData { --thumb-size: 22px; width: min(320px, 100%); }
+.dataRangeHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 20px; padding-inline: calc(var(--thumb-size) / 2); }
+.dataRangeValue { color: #b6bac2; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dataRangeReset { padding: 3px 0; border: 0; background: transparent; color: #858c97; font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.dataRangeReset:hover { color: #f1f2f5; }
+.dataRangeReset:focus-visible { outline: 1px solid #898e97; outline-offset: 3px; }
+.dataRangeSlider { position: relative; height: 24px; }
+.dataRangeSlider::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  inset-inline: calc(var(--thumb-size) / 2);
+  height: 2px;
+  background: linear-gradient(to right, #353940 var(--range-start), #777d86 0 var(--range-end), #353940 0);
+  pointer-events: none;
+}
+.dateRangeInput {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  pointer-events: none;
+  --thumb-background: radial-gradient(circle, #aeb3bc 0 2.5px, transparent 3px);
+}
+.dateRangeInput:focus { outline: none; }
+.dateRangeInput:focus-visible {
+  z-index: 1;
+  --thumb-background: radial-gradient(circle, #f1f2f5 0 2.5px, transparent 3px 6px, #898e97 6px 7px, transparent 7.5px);
+}
+.dateRangeInput::-webkit-slider-runnable-track { height: var(--thumb-size); background: transparent; }
+.dateRangeInput::-moz-range-track { height: var(--thumb-size); background: transparent; }
+.dateRangeInput::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--thumb-size);
+  height: var(--thumb-size);
+  border: 0;
+  background: var(--thumb-background);
+  cursor: ew-resize;
+  pointer-events: auto;
+}
+.dateRangeInput::-moz-range-thumb {
+  width: var(--thumb-size);
+  height: var(--thumb-size);
+  border: 0;
+  background: var(--thumb-background);
+  cursor: ew-resize;
+  pointer-events: auto;
+}
 .toolbarChoices-enter-active { transition: opacity 140ms ease; }
 .toolbarChoices-leave-active { transition: opacity 180ms ease; }
 .toolbarChoices-enter-from, .toolbarChoices-leave-to { opacity: 0; }
 .toolbarChoices-leave-active { pointer-events: none; }
 @media(max-width: 1280px) { .toolbarChoices { padding-right: 22px; } }
 @media(max-width: 600px) {
-  .toolbarChoices { padding-top: 14px; max-height: calc(100dvh - 180px); }
-  .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 18px; }
-  .toolbarChoices .inst-choices { gap: 8px 20px; }
+  .toolbarChoices { max-height: calc(100dvh - 180px); }
+  .liveRun .topBar:has(.dataRangeChoices) + .main { padding-top: 32px; }
+  .toolbarChoices .inst-choices { column-gap: 20px; }
   .toolbarChoices .inst-field p { grid-column: 1; }
   .toolbarChoices p, .toolbarData { margin-left: 0; }
 }
 @media(prefers-reduced-motion: reduce) { .toolbarChoices-enter-active, .toolbarChoices-leave-active, .toolbarChoices .inst-choice { transition: none; } }
-.toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px 16px; width: min(100%, 560px); }
+.toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px 16px; width: min(100%, 560px); }
 @media(max-width: 600px) {
-  .toolbarChoices .inst-choices.hourChoices { gap: 8px 4px; }
+  .toolbarChoices .inst-choices.hourChoices { column-gap: 4px; }
   .toolbarChoices .hourChoices .inst-choice { font-size: 11px; }
 }
 @container toolbarChoices (max-width: 600px) {
-  .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 18px; }
+  .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

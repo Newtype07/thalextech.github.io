@@ -1,4 +1,8 @@
-/* Entry-hour sweep is the display-size reference for every sweep chart. */
 .sweepChartLayout { align-items: center; }
-.sweepChartCanvas { width: min(100%, 820px, max(420px, calc(100dvh - 220px))); }
-@media (max-width: 600px) { .sweepChartCanvas { width: 100%; } }
+.sweepChartCanvas { width: min(100%, 1160px); }
+.sweepChartCanvas svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: var(--sweep-chart-height, none);
+}

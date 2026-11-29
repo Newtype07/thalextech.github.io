@@ -20,7 +20,7 @@ function draw() {
   host.replaceChildren();
   const hours = buildEntryHourSweep(props.rows);
   const results = hours.flatMap(hour => hour.result ? [hour.result] : []);
-  const size = 800, cx = 400, cy = 390, outer = 340;
+  const cx = 400, cy = 390, outer = 340;
   const min = Math.min(0, d3.min(results, row => row.meanPnl) ?? 0);
   const max = Math.max(0, d3.max(results, row => row.meanPnl) ?? 0);
   // Negative results extend inward from the shared zero radius.
@@ -28,11 +28,11 @@ function draw() {
   const baseline = radius(0);
   const median = d3.median(results, row => row.meanPnl);
   const colors = createSweepColors(props.rows, props.colorBy);
-  const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} ${size}`)
+  const svg = d3.select(host).append("svg").attr("viewBox", "46 40 708 744")
     .attr("role", "img").attr("aria-label", "Entry hour sweep in UTC")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif');
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
-  const text = (parent, value, x, y, fill = "#989da7", fontSize = 13) => parent.append("text")
+  const text = (parent, value, x, y, fill = "#989da7", fontSize = 20) => parent.append("text")
     .attr("x", x).attr("y", y).attr("fill", fill).attr("font-size", fontSize).attr("text-anchor", "middle").text(value);
   const tau = Math.PI * 2, step = tau / 24;
   // Segmented outer ring follows the clock; midnight sits at twelve o'clock.
@@ -57,15 +57,15 @@ function draw() {
     .attr("stroke", "#737b87").attr("stroke-opacity", .45).attr("stroke-width", .65);
   if (Number.isFinite(median)) plot.append("circle").attr("r", radius(median)).attr("fill", "none")
     .attr("stroke", "#d8dde5").attr("stroke-opacity", .65).attr("stroke-width", .75).attr("stroke-dasharray", "1.5 4");
-  const primary = text(plot, "", 0, 2, "#f0f1f3", 28);
-  const secondary = text(plot, "", 0, 22, "#989da7", 11);
-  const footer = text(svg, "", cx, 763, "#858c97", 13);
+  const primary = text(plot, "", 0, 2, "#f0f1f3", 34);
+  const secondary = text(plot, "", 0, 25, "#a3a9b3", 18);
+  const footer = text(svg, "", cx, 765, "#a3a9b3", 18);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(hour, inspecting = false) {
     const row = hours[hour]?.result;
     primary.text(hourLabel(hour));
     secondary.text(row ? `${colors.label} ${colors.format(row)}` : "Not available");
-    footer.text(row ? `Mean weekly P&L ${formatPnlUsd(row.meanPnl)} · ${row.observations} observations · UTC · click to apply` : "No result for this hour yet");
+    footer.text(row ? `Mean P&L ${formatPnlUsd(row.meanPnl)}/wk · ${row.observations} cycles · UTC` : "No result for this hour yet");
     selection.attr("d", inspecting && row ? arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: 72, outerRadius: outer - 40 }) : null);
   }
   const best = bestEntryHourByPnl(hours) ?? results[0];

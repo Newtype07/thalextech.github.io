@@ -18,10 +18,10 @@ function draw() {
   if (!host) return;
   host.replaceChildren();
   const rows = buildHedgeSweep(props.rows);
-  const svg = d3.select(host).append("svg").attr("viewBox", "0 0 800 800")
+  const svg = d3.select(host).append("svg").attr("viewBox", "36 4 728 781")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", "Hedge sweep orbits. More frequent hedging is inside. Ring thickness is completed-cycle P&L volatility. Filled share is the percentage of profitable cycles. Blue is positive mean P&L; red is negative. Select a ring to apply its setting.");
-  const text = (value, x, y, color = "#858c97", size = 13, anchor = "middle") => svg.append("text")
+  const text = (value, x, y, color = "#858c97", size = 18, anchor = "middle") => svg.append("text")
     .attr("x", x).attr("y", y).attr("text-anchor", anchor).attr("fill", color).attr("font-size", size).text(value);
   if (!rows.length) {
     text("No hedge sweep results available", 400, 400);
@@ -38,11 +38,11 @@ function draw() {
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
   const best = rows.filter(row => Number.isFinite(colors.value(row)) && row.observations >= 2)
     .reduce((winner, row) => !winner || (props.colorBy === "volatility" ? colors.value(row) < colors.value(winner) : colors.value(row) > colors.value(winner)) ? row : winner, null);
-  const settings = text("", cx - 40, cy + 2, "#f0f1f3", 28);
-  const centerCaption = text("", cx - 40, cy - 23, "#858c97", 12);
-  const centerSharpe = text("", cx - 40, cy + 22, "#989da7", 11);
-  const detail = text("", 400, 763, "#858c97", 13);
-  text(colors.label, cx - 12, cy - outer - 24, "#707782", 12, "end");
+  const settings = text("", cx - 40, cy + 4, "#f0f1f3", 33);
+  const centerCaption = text("", cx - 40, cy - 25, "#a3a9b3", 18);
+  const centerSharpe = text("", cx - 40, cy + 26, "#a3a9b3", 17);
+  const detail = text("", 400, 763, "#a3a9b3", 18);
+  text(colors.label, cx - 12, cy - outer - 24, "#a3a9b3", 17, "end");
   const arcs = [];
   const labels = [];
   function inspect(row, inspecting = false) {
@@ -52,7 +52,7 @@ function draw() {
     settings.text(selected?.label ?? "—");
     centerSharpe.text(selected ? `${colors.label} ${colors.format(selected)}` : "Unavailable");
     detail.text(inspecting && row ? `${row.label} · mean ${usd(row.meanPnl)} / cycle · σ ${usd(row.volatility)} · ${Number.isFinite(row.winRate) ? d3.format(".0%")(row.winRate) : "—"} profitable · ${row.observations} cycles`
-      : `${rows[0].tolerance ? "Tighter tolerance" : "More frequent hedging"} inside · ${rows[0].tolerance ? "looser tolerance" : "less frequent hedging"} outside · click a ring to apply`);
+      : `${rows[0].tolerance ? "Tighter tolerance" : "More frequent hedging"} inside · ${rows[0].tolerance ? "looser tolerance" : "less frequent hedging"} outside`);
     arcs.forEach(({ row: item, path }) => path.attr("stroke", item.key === activeKey ? "#f0f1f3" : "none").attr("stroke-width", .8));
     labels.forEach(({ row: item, label }) => label.attr("fill", item.key === activeKey ? "#f0f1f3" : "#b8bdc6"));
   }
@@ -65,8 +65,8 @@ function draw() {
       .attr("fill", color(row));
     arcs.push({ row, path: fill });
     if (!measured) track.attr("fill", "#14171c");
-    labels.push({ row, label: text(row.label, cx - 52, cy - r + 4, "#b8bdc6", 13, "end") });
-    text(colors.format(row), cx - 12, cy - r + 4, "#858c97", 13, "end");
+    labels.push({ row, label: text(row.label, cx - 76, cy - r + 5, "#b8bdc6", 18, "end") });
+    text(colors.format(row), cx - 12, cy - r + 5, "#a3a9b3", 18, "end");
     const apply = () => emit("select", row);
     const hit = plot.append("g").attr("role", "button").attr("tabindex", 0).attr("data-orbit", index)
       .attr("aria-label", `${row.label}, ${row.observations} cycles, ${measured ? `${d3.format(".0%")(row.winRate)} profitable, mean P&L ${usd(row.meanPnl)}` : "P&L unavailable"}. Apply setting.`)
@@ -82,7 +82,7 @@ function draw() {
     const hitWidth = Math.min(24, rows.length > 1 ? (outer - inner) / (rows.length - 1) : 24);
     hit.append("path").attr("d", arc({ ...shape, innerRadius: r - hitWidth / 2, outerRadius: r + hitWidth / 2 }))
       .attr("fill", "transparent");
-    hit.append("rect").attr("x", -130).attr("y", -r - hitWidth / 2).attr("width", 130).attr("height", hitWidth).attr("fill", "transparent");
+    hit.append("rect").attr("x", -150).attr("y", -r - hitWidth / 2).attr("width", 150).attr("height", hitWidth).attr("fill", "transparent");
     hit.append("title").text(`${row.label} · ${row.observations} completed cycles${row.observations < 2 ? " · volatility unavailable" : ""}`);
   });
   inspect(rows.find(row => row.key === activeKey), activeKey !== undefined);
