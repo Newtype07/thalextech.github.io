@@ -55,20 +55,27 @@ const DAILY_PNL_CYCLE_THRESHOLD = 24;
 const underlying = ref("BTC");
 const currentUnderlying = computed(() => getUnderlying(underlying.value));
 
-const STRUCTURE_OPTIONS = [
-  { value: "straddle", label: "Straddle" },
-  { value: "strangle", label: "Strangle" },
-  { value: "risk_reversal", label: "Risk reversal" },
-  { value: "call", label: "Call" },
-  { value: "covered_call", label: "Covered call" },
-  { value: "collar", label: "Collar" },
-  { value: "butterfly", label: "Iron butterfly" },
-  { value: "condor", label: "Iron condor" },
-  { value: "put", label: "Put" },
-  { value: "call_spread", label: "Call spread" },
-  { value: "put_spread", label: "Put spread" },
-  { value: "calendar_spread", label: "Calendar spread" },
+const STRUCTURE_GROUPS = [
+  { label: "Volatility", options: [
+    { value: "straddle", label: "Straddle" },
+    { value: "strangle", label: "Strangle" },
+    { value: "butterfly", label: "Iron butterfly" },
+    { value: "condor", label: "Iron condor" },
+    { value: "calendar_spread", label: "Calendar spread" },
+  ] },
+  { label: "Directional", options: [
+    { value: "call", label: "Call" },
+    { value: "put", label: "Put" },
+    { value: "call_spread", label: "Call spread" },
+    { value: "put_spread", label: "Put spread" },
+    { value: "risk_reversal", label: "Risk reversal" },
+  ] },
+  { label: "Yield", options: [
+    { value: "covered_call", label: "Covered call" },
+    { value: "collar", label: "Collar" },
+  ] },
 ];
+const STRUCTURE_OPTIONS = STRUCTURE_GROUPS.flatMap(group => group.options);
 
 const DELTA_OPTIONS = [
   { value: 0.05, label: "5D" },
@@ -136,13 +143,6 @@ const ui = reactive({
   exitHourUtc: 20,
   longOption: false,
   investmentMode: "notional",
-});
-
-const hedgeToleranceIndex = computed({
-  get: () => HEDGE_TOLERANCE_OPTIONS.reduce((nearest, tolerance, index) =>
-    Math.abs(tolerance - ui.hedgeDeltaTolerance)
-      < Math.abs(HEDGE_TOLERANCE_OPTIONS[nearest] - ui.hedgeDeltaTolerance) ? index : nearest, 0),
-  set: (index) => { ui.hedgeDeltaTolerance = HEDGE_TOLERANCE_OPTIONS[Number(index)]; },
 });
 
 // Applying a sweep result also carries its expiry search window, so the
@@ -295,10 +295,6 @@ function resetDataRange() {
   updateDisplayedDataRange();
 }
 
-function toggleMenu(name) {
-  openMenu.value = openMenu.value === name ? null : name;
-}
-
 function selectMaturity(value) {
   const previous = ui.maturityDays;
   ui.maturityDays = value;
@@ -316,32 +312,9 @@ function selectMaturity(value) {
   }
 }
 
-// Close menu on outside click
-watch(openMenu, (val) => {
-  if (!val) return;
-  const handler = (e) => {
-    const targetPill = e.target.closest(".pill");
-    if (!targetPill) {
-      openMenu.value = null;
-    }
-    document.removeEventListener("click", handler);
-  };
-  setTimeout(() => {
-    document.addEventListener("click", handler, { once: true });
-  }, 0);
-});
 
 let runDebounce = null;
 let dataRangeRunDebounce = null;
-
-function updateHedgeInterval(val) {
-  ui.hedgeIntervalHours = Number(val);
-}
-
-const hedgePct = computed(() => {
-  const val = Number(ui.hedgeIntervalHours) || 1;
-  return ((val - 1) / 23) * 100 + "%";
-});
 
 const mode = ref("single");
 const sweepDimension = ref("entry_hour");
@@ -1388,41 +1361,76 @@ const toolbarInstrument = computed(() => strategyLabels.value.instrument
   .replace("Short", "short").replace("Long", "long")
   .replace(STRUCTURE_OPTIONS.find(option => option.value === ui.structure)?.label || "",
     (STRUCTURE_OPTIONS.find(option => option.value === ui.structure)?.label || "").toLowerCase()));
-function closeMenusOutside(event) {
-  if (!event.target.closest(".pill, .viewMenu")) openMenu.value = null;
+let toolbarCloseTimer;
+function cancelToolbarClose() {
+  clearTimeout(toolbarCloseTimer);
 }
-onMounted(loadBacktest);
-onUnmounted(() => clearCycleDetail({ clearCache: true }));
+function revealToolbar(name, event) {
+  cancelToolbarClose();
+  if (!event || event.pointerType === "mouse") openMenu.value = name;
+}
+function leaveToolbar(name, event) {
+  if (event.currentTarget.querySelector(":focus-visible")) return;
+  cancelToolbarClose();
+  toolbarCloseTimer = setTimeout(() => {
+    if (openMenu.value === name) openMenu.value = null;
+  }, 300);
+}
+function blurToolbar(event) {
+  if (!event.currentTarget.contains(event.relatedTarget)) closeToolbar();
+}
+function closeToolbar() {
+  cancelToolbarClose();
+  openMenu.value = null;
+}
+function dismissToolbar(event) {
+  event.currentTarget.querySelector(".toolbarTrigger")?.focus();
+  closeToolbar();
+}
+function closeMenusOutside(event) {
+  if (!event.target.closest(".toolbarField, .viewMenu")) closeToolbar();
+}
+onMounted(() => {
+  loadBacktest();
+  document.addEventListener("click", closeMenusOutside);
+});
+onUnmounted(() => {
+  cancelToolbarClose();
+  document.removeEventListener("click", closeMenusOutside);
+  clearCycleDetail({ clearCache: true });
+});
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
+  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @keydown.esc="closeToolbar(); clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
         <!-- Instrument -->
         <div
-          class="pill instrumentPill"
-          style="position: relative"
-          role="button"
-          tabindex="0"
-          aria-haspopup="dialog"
-          :aria-expanded="openMenu === 'instrument'"
-          @keydown.enter.self.prevent="toggleMenu('instrument')"
-          @keydown.space.self.prevent="toggleMenu('instrument')"
-          @keydown.esc="openMenu = null"
-          @click="toggleMenu('instrument')"
+          class="toolbarField instrumentPill"
+          @pointerenter="revealToolbar('instrument', $event)"
+          @pointerleave="leaveToolbar('instrument', $event)"
+          @focusin="revealToolbar('instrument')"
+          @focusout="blurToolbar"
+          @keydown.esc.stop.prevent="dismissToolbar"
         >
-          <span class="pillValue" :title="`${strategyLabels.chart} · ${chartSubtitle}`">{{ toolbarInstrument }}</span>
+          <button type="button" class="toolbarTrigger instrumentTrigger"
+            aria-controls="instrument-choices" :aria-expanded="openMenu === 'instrument'"
+            @click="revealToolbar('instrument')">
+            <span class="pillValue" :title="`${strategyLabels.chart} · ${chartSubtitle}`">{{ toolbarInstrument }}</span>
+          </button>
+          <Transition name="toolbarChoices">
           <div
             v-if="openMenu === 'instrument'"
-            class="dropdown instrument-dropdown"
-            role="dialog"
-            aria-label="Instrument settings"
+            id="instrument-choices"
+            class="toolbarChoices"
+            role="region"
+            aria-label="Instrument choices"
             @click.stop
           >
             <div class="inst-field">
-              <label class="inst-label">Underlying</label>
+              <span class="inst-label">Underlying</span>
               <div class="inst-choices side-choices" role="group" aria-label="Underlying">
                 <button
                   v-for="option in UNDERLYING_OPTIONS"
@@ -1437,38 +1445,38 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
               </div>
             </div>
             <div v-if="!holdsUnderlying" class="inst-field">
-              <label class="inst-label">Side</label>
-              <div class="inst-choices side-choices">
+              <span class="inst-label">Side</span>
+              <div class="inst-choices side-choices" role="group" aria-label="Side">
                 <button type="button"
                   :class="['inst-choice', { active: !ui.longOption }]"
-                  @click="ui.longOption = false"
+                  :aria-pressed="!ui.longOption" @click="ui.longOption = false"
                 >
                   Short
                 </button>
                 <button type="button"
                   :class="['inst-choice', { active: ui.longOption }]"
-                  @click="ui.longOption = true"
+                  :aria-pressed="ui.longOption" @click="ui.longOption = true"
                 >
                   Long
                 </button>
               </div>
             </div>
-            <div class="inst-field">
-              <label class="inst-label">Structure</label>
-              <div class="inst-choices structure-choices">
+            <div v-for="group in STRUCTURE_GROUPS" :key="group.label" class="inst-field">
+              <span class="inst-label">{{ group.label }}</span>
+              <div class="inst-choices structure-choices" role="group" :aria-label="`${group.label} structures`">
                 <button type="button"
-                  v-for="s in STRUCTURE_OPTIONS"
+                  v-for="s in group.options"
                   :key="s.value"
                   :class="['inst-choice', { active: ui.structure === s.value }]"
-                  @click="ui.structure = s.value"
+                  :aria-pressed="ui.structure === s.value" @click="ui.structure = s.value"
                 >
                   {{ s.label }}
                 </button>
               </div>
             </div>
             <div class="inst-field">
-              <label class="inst-label">Maturity</label>
-              <div class="inst-choices maturity-choices">
+              <span class="inst-label">Maturity</span>
+              <div class="inst-choices maturity-choices" role="group" aria-label="Maturity">
                 <button type="button"
                   v-for="m in maturityOptions"
                   :key="m.value"
@@ -1476,15 +1484,15 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                     'inst-choice',
                     { active: String(ui.maturityDays) === String(m.value) },
                   ]"
-                  @click="selectMaturity(m.value)"
+                  :aria-pressed="String(ui.maturityDays) === String(m.value)" @click="selectMaturity(m.value)"
                 >
                   {{ m.label }}
                 </button>
               </div>
             </div>
             <div v-if="showDelta" class="inst-field">
-              <label class="inst-label">{{ hasNearWingDeltas ? "Near strike delta" : "Delta" }}</label>
-              <div class="inst-choices delta-choices">
+              <span class="inst-label">{{ hasNearWingDeltas ? "Near strike delta" : "Delta" }}</span>
+              <div class="inst-choices delta-choices" role="group" :aria-label="hasNearWingDeltas ? 'Near strike delta' : 'Delta'">
                 <button type="button"
                   v-for="d in nearDeltaOptions"
                   :key="d.value"
@@ -1492,33 +1500,32 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                     'inst-choice',
                     { active: Number(ui.targetDelta) === d.value },
                   ]"
-                  @click="ui.targetDelta = d.value"
+                  :aria-pressed="Number(ui.targetDelta) === d.value" @click="ui.targetDelta = d.value"
                 >
                   {{ d.label }}
                 </button>
               </div>
             </div>
             <div v-if="hasWings" class="inst-field">
-              <label class="inst-label">Wing strike delta</label>
-              <div class="inst-choices delta-choices">
+              <span class="inst-label">Wing strike delta</span>
+              <div class="inst-choices delta-choices" role="group" aria-label="Wing strike delta">
                 <button type="button" v-for="d in wingDeltaOptions" :key="d.value"
                   :class="['inst-choice', { active: Number(ui.wingDelta) === d.value }]"
-                  @click="ui.wingDelta = d.value">{{ d.label }}</button>
+                  :aria-pressed="Number(ui.wingDelta) === d.value" @click="ui.wingDelta = d.value">{{ d.label }}</button>
               </div>
               <p v-if="isVerticalSpread">Same expiry, two distinct out-of-the-money strikes. Short sells the near strike and buys the wing; Long reverses both legs. Closest combined delta match; skips entries without a valid pair.</p>
             </div>
-            <p v-if="ui.structure === 'butterfly'">Iron butterfly: Short sells an ATM call and put and buys a call above and a put below. Long reverses all four legs. Wing delta selects the protective strikes; skips entries without all four legs.</p>
             <p v-if="ui.structure === 'condor'">Iron condor: Short sells an out-of-the-money call and put and buys farther wings. Long reverses all four legs. Closest combined delta match on each side; skips entries without four ordered strikes.</p>
             <p v-if="ui.structure === 'collar'">Own 1 {{ underlying }}, sell a call, and buy a put at the selected absolute delta. The underlying stays invested through rolls and gaps.</p>
             <div v-if="!holdsUnderlying" class="inst-field">
-              <label class="inst-label">Investment amount</label>
-              <div class="inst-choices side-choices">
+              <span class="inst-label">Investment amount</span>
+              <div class="inst-choices side-choices" role="group" aria-label="Investment amount">
                 <button type="button"
                   :class="[
                     'inst-choice',
                     { active: ui.investmentMode === 'notional' },
                   ]"
-                  @click="ui.investmentMode = 'notional'"
+                  :aria-pressed="ui.investmentMode === 'notional'" @click="ui.investmentMode = 'notional'"
                 >
                   $100k notional
                 </button>
@@ -1527,288 +1534,213 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                     'inst-choice',
                     { active: ui.investmentMode === 'btc' },
                   ]"
-                  @click="ui.investmentMode = 'btc'"
+                  :aria-pressed="ui.investmentMode === 'btc'" @click="ui.investmentMode = 'btc'"
                 >
                   1 {{ underlying }}
                 </button>
               </div>
             </div>
           </div>
+          </Transition>
         </div>
 
         <!-- Entry -->
         <div
-          class="pill entryPill"
-          style="position: relative"
-          role="button"
-          tabindex="0"
-          aria-haspopup="dialog"
-          :aria-expanded="openMenu === 'entry'"
-          @keydown.enter.self.prevent="toggleMenu('entry')"
-          @keydown.space.self.prevent="toggleMenu('entry')"
-          @keydown.esc="openMenu = null"
-          @click="toggleMenu('entry')"
+          class="toolbarField entryPill"
+          @pointerenter="revealToolbar('entry', $event)"
+          @pointerleave="leaveToolbar('entry', $event)"
+          @focusin="revealToolbar('entry')"
+          @focusout="blurToolbar"
+          @keydown.esc.stop.prevent="dismissToolbar"
         >
+          <button type="button" class="toolbarTrigger"
+            aria-controls="entry-choices" :aria-expanded="openMenu === 'entry'"
+            @click="revealToolbar('entry')">
           <span class="pillLabel">Entry</span>
           <span class="pillValue">{{ strategyLabels.entry }}</span>
+          </button>
+          <Transition name="toolbarChoices">
           <div
             v-if="openMenu === 'entry'"
-            class="dropdown entry-dropdown"
-            role="dialog"
+            id="entry-choices"
+            class="toolbarChoices"
+            role="region"
             aria-label="Entry settings"
             @click.stop
           >
-            <label class="inst-label" style="margin-bottom: 3px"
-              >Entry days</label
-            >
-            <div class="inst-choices weekday-choices">
-              <button type="button"
-                v-for="w in ENTRY_WEEKDAY_OPTIONS"
-                :key="w.value"
-                :class="[
-                  'inst-choice',
-                  { active: Number(ui.entryWeekday) === w.value },
-                ]"
-                @click="ui.entryWeekday = w.value"
-              >
-                {{
-                  w.value === ENTRY_WEEKDAY_EVERY_DAY
-                    ? "Daily"
-                    : w.label.slice(0, 3)
-                }}
-              </button>
-            </div>
-            <div class="entry-picker">
-              <div class="entry-picker__header">
-                <span class="entry-picker__day">{{
-                  strategyLabels.weekday
-                }}</span>
-                <span class="entry-picker__time"
-                  >{{ String(ui.entryHourUtc).padStart(2, "0") }}:00</span
-                >
-              </div>
-              <div class="hour-grid">
-                <button
-                  v-for="h in 24"
-                  :key="h - 1"
-                  :class="{ active: ui.entryHourUtc === h - 1 }"
-                  @click="
-                    ui.entryHourUtc = h - 1;
-                    openMenu = null;
-                  "
-                >
-                  {{ String(h - 1).padStart(2, "0") }}
+            <div class="inst-field">
+              <span class="inst-label">Entry days</span>
+              <div class="inst-choices" role="group" aria-label="Entry days">
+                <button v-for="day in ENTRY_WEEKDAY_OPTIONS" :key="day.value" type="button"
+                  class="inst-choice" :class="{ active: Number(ui.entryWeekday) === day.value }"
+                  :aria-pressed="Number(ui.entryWeekday) === day.value" @click="ui.entryWeekday = day.value">
+                  {{ day.value === ENTRY_WEEKDAY_EVERY_DAY ? 'Daily' : day.label.slice(0, 3) }}
                 </button>
               </div>
             </div>
+            <div class="inst-field">
+              <span class="inst-label">Entry hour · UTC</span>
+              <div class="inst-choices hourChoices" role="group" aria-label="Entry hour in UTC">
+                <button v-for="hour in HOUR_OPTIONS" :key="hour.value" type="button"
+                  class="inst-choice" :class="{ active: ui.entryHourUtc === hour.value }"
+                  :aria-pressed="ui.entryHourUtc === hour.value" @click="ui.entryHourUtc = hour.value">{{ hour.label }}</button>
+              </div>
+            </div>
           </div>
+          </Transition>
         </div>
 
         <!-- Hedge -->
         <div
-          class="pill hedgePill"
-          style="position: relative"
-          role="button"
-          tabindex="0"
-          aria-haspopup="dialog"
-          :aria-expanded="openMenu === 'hedge'"
-          @keydown.enter.self.prevent="toggleMenu('hedge')"
-          @keydown.space.self.prevent="toggleMenu('hedge')"
-          @keydown.esc="openMenu = null"
-          @click="toggleMenu('hedge')"
+          class="toolbarField hedgePill"
+          @pointerenter="revealToolbar('hedge', $event)"
+          @pointerleave="leaveToolbar('hedge', $event)"
+          @focusin="revealToolbar('hedge')"
+          @focusout="blurToolbar"
+          @keydown.esc.stop.prevent="dismissToolbar"
         >
+          <button type="button" class="toolbarTrigger"
+            aria-controls="hedge-choices" :aria-expanded="openMenu === 'hedge'"
+            @click="revealToolbar('hedge')">
           <span class="pillLabel">Hedge</span>
           <span class="pillValue">{{ strategyLabels.hedge }}</span>
-          <div v-if="openMenu === 'hedge'" class="dropdown" @click.stop>
+          </button>
+          <Transition name="toolbarChoices">
+          <div v-if="openMenu === 'hedge'" id="hedge-choices" class="toolbarChoices" role="region" aria-label="Hedge choices" @click.stop>
             <p v-if="holdsUnderlying">Holds 1 {{ underlying }} continuously across the selected date range, including gaps between option positions. Returns use its initial value; premiums are not reinvested.</p>
-            <div class="freq-toggle-row">
-              <span class="freq-row__label">Hedge</span>
-              <label class="toggle-switch">
-                <input type="checkbox" v-model="ui.hedgeEnabled" :disabled="holdsUnderlying" />
-                <span class="toggle-slider"></span>
-              </label>
-            </div>
-            <div v-if="!holdsUnderlying" class="hedge-mode-choices">
-              <button type="button" :class="{ active: ui.hedgeMode === 'time' }" :disabled="!ui.hedgeEnabled" @click="ui.hedgeMode = 'time'">Time-based</button>
-              <button type="button" :class="{ active: ui.hedgeMode === 'tolerance' }" :disabled="!ui.hedgeEnabled" @click="ui.hedgeMode = 'tolerance'">Delta tolerance</button>
-            </div>
-            <template v-if="ui.hedgeMode === 'time' || holdsUnderlying">
-              <label class="freq-row__label" for="freq">Frequency</label>
-              <input
-                id="freq"
-                class="freq-slider"
-                type="range"
-                min="1"
-                max="24"
-                step="1"
-                :value="ui.hedgeIntervalHours"
-                @input="updateHedgeInterval(Number($event.target.value))"
-                :style="{ '--pct': hedgePct }"
-                :disabled="!ui.hedgeEnabled"
-                @change="openMenu = null"
-              />
-              <div class="freq-footer">
-                <span class="freq-footer__edge">1h</span>
-                <span class="freq-footer__value"
-                  >Every {{ ui.hedgeIntervalHours }}h</span
-                >
-                <span class="freq-footer__edge">24h</span>
+            <div class="inst-field">
+              <span class="inst-label">Hedge</span>
+              <div class="inst-choices" role="group" aria-label="Hedge enabled">
+                <button type="button" class="inst-choice" :class="{ active: !ui.hedgeEnabled }"
+                  :aria-pressed="!ui.hedgeEnabled" :disabled="holdsUnderlying" @click="ui.hedgeEnabled = false">Off</button>
+                <button type="button" class="inst-choice" :class="{ active: ui.hedgeEnabled }"
+                  :aria-pressed="ui.hedgeEnabled" :disabled="holdsUnderlying" @click="ui.hedgeEnabled = true">On</button>
               </div>
-            </template>
+            </div>
+            <div v-if="!holdsUnderlying" class="inst-field">
+              <span class="inst-label">Method</span>
+              <div class="inst-choices" role="group" aria-label="Hedge method">
+                <button type="button" class="inst-choice" :class="{ active: ui.hedgeMode === 'time' }"
+                  :aria-pressed="ui.hedgeMode === 'time'" :disabled="!ui.hedgeEnabled" @click="ui.hedgeMode = 'time'">Time-based</button>
+                <button type="button" class="inst-choice" :class="{ active: ui.hedgeMode === 'tolerance' }"
+                  :aria-pressed="ui.hedgeMode === 'tolerance'" :disabled="!ui.hedgeEnabled" @click="ui.hedgeMode = 'tolerance'">Delta tolerance</button>
+              </div>
+            </div>
+            <div v-if="ui.hedgeMode === 'time' || holdsUnderlying" class="inst-field">
+              <span class="inst-label">Frequency</span>
+              <div class="inst-choices hourChoices" role="group" aria-label="Hedge frequency in hours">
+                <button v-for="hours in 24" :key="hours" type="button" class="inst-choice"
+                  :class="{ active: ui.hedgeIntervalHours === hours }" :aria-pressed="ui.hedgeIntervalHours === hours"
+                  :disabled="!ui.hedgeEnabled" @click="ui.hedgeIntervalHours = hours">{{ hours }}h</button>
+              </div>
+            </div>
             <template v-else>
-              <label class="freq-row__label" for="hedge-tolerance">Delta tolerance</label>
-              <input id="hedge-tolerance" class="freq-slider" type="range" min="0" :max="HEDGE_TOLERANCE_OPTIONS.length - 1" step="1"
-                v-model.number="hedgeToleranceIndex" :disabled="!ui.hedgeEnabled"
-                :aria-valuetext="`Delta tolerance ±${ui.hedgeDeltaTolerance}`"
-                :style="{ '--pct': `${hedgeToleranceIndex / (HEDGE_TOLERANCE_OPTIONS.length - 1) * 100}%` }" />
-              <div class="freq-footer">
-                <span class="freq-footer__edge">0.01</span>
-                <span class="freq-footer__value">±{{ ui.hedgeDeltaTolerance }}</span>
-                <span class="freq-footer__edge">0.5</span>
+              <div class="inst-field">
+                <span class="inst-label">Delta tolerance</span>
+                <div class="inst-choices" role="group" aria-label="Hedge delta tolerance">
+                  <button v-for="tolerance in HEDGE_TOLERANCE_OPTIONS" :key="tolerance" type="button" class="inst-choice"
+                    :class="{ active: ui.hedgeDeltaTolerance === tolerance }" :aria-pressed="ui.hedgeDeltaTolerance === tolerance"
+                    :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaTolerance = tolerance">±{{ tolerance }}</button>
+                </div>
               </div>
               <p class="hedge-model-note">Opening delta, gamma, and the existing hedge set spot-price limits. Assume the nearer touched limit fills first, flatten delta there, then recalculate the opposite limit and check the other extreme. Each hedge — at open or intrabar — flattens net delta to zero rather than returning to the band edge. Equal distances use the lower-price limit first. Maximum two hedge trades per hour, including any opening hedge.</p>
               <p v-if="hedgeDiagnostics" class="hedge-model-note">{{ hedgeDiagnostics }}</p>
             </template>
           </div>
+          </Transition>
         </div>
 
         <!-- Exit -->
         <div
-          class="pill exitPill"
-          style="position: relative"
-          role="button"
-          tabindex="0"
-          aria-haspopup="dialog"
-          :aria-expanded="openMenu === 'exit'"
-          @keydown.enter.self.prevent="toggleMenu('exit')"
-          @keydown.space.self.prevent="toggleMenu('exit')"
-          @keydown.esc="openMenu = null"
-          @click="toggleMenu('exit')"
+          class="toolbarField exitPill"
+          @pointerenter="revealToolbar('exit', $event)"
+          @pointerleave="leaveToolbar('exit', $event)"
+          @focusin="revealToolbar('exit')"
+          @focusout="blurToolbar"
+          @keydown.esc.stop.prevent="dismissToolbar"
         >
+          <button type="button" class="toolbarTrigger"
+            aria-controls="exit-choices" :aria-expanded="openMenu === 'exit'"
+            @click="revealToolbar('exit')">
           <span class="pillLabel">{{ ui.exitMode === "after_days" ? "Roll" : "Exit" }}</span>
           <span class="pillValue">{{ ui.exitMode === "after_days" ? `${ui.exitHoldDays}D` : strategyLabels.exit }}</span>
+          </button>
+          <Transition name="toolbarChoices">
           <div
             v-if="openMenu === 'exit'"
-            class="dropdown exit-dropdown"
-            role="dialog"
+            id="exit-choices"
+            class="toolbarChoices"
+            role="region"
             aria-label="Exit settings"
             @click.stop
           >
-            <label class="freq-row__label">Close position</label>
-            <div class="inst-choices exit-mode-choices">
-              <button
-                type="button"
-                :class="[
-                  'inst-choice',
-                  { active: ui.exitMode === 'after_days' },
-                ]"
-                @click="ui.exitMode = 'after_days'"
-              >
-                Roll
-              </button>
-              <button
-                type="button"
-                :class="['inst-choice', { active: ui.exitMode === 'expiry' }]"
-                @click="ui.exitMode = 'expiry'"
-              >
-                Option expiry
-              </button>
-              <button
-                type="button"
-                :class="[
-                  'inst-choice',
-                  { active: ui.exitMode === 'weekly_schedule' },
-                ]"
-                @click="ui.exitMode = 'weekly_schedule'"
-              >
-                Pick close
-              </button>
+            <div class="inst-field">
+              <span class="inst-label">Close position</span>
+              <div class="inst-choices" role="group" aria-label="Close position">
+                <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'after_days' }"
+                  :aria-pressed="ui.exitMode === 'after_days'" @click="ui.exitMode = 'after_days'">Roll</button>
+                <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'expiry' }"
+                  :aria-pressed="ui.exitMode === 'expiry'" @click="ui.exitMode = 'expiry'">Option expiry</button>
+                <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'weekly_schedule' }"
+                  :aria-pressed="ui.exitMode === 'weekly_schedule'" @click="ui.exitMode = 'weekly_schedule'">Pick close</button>
+              </div>
             </div>
             <p class="exit-mode-explanation">{{ exitModeExplanation }}</p>
-            <div v-if="ui.exitMode === 'after_days'" class="exit-mode-detail">
-              <label class="freq-row__label">Roll every</label>
-              <div class="inst-choices exit-day-choices">
-                <button
-                  v-for="days in rollDayOptions"
-                  :key="days"
-                  type="button"
-                  :class="['inst-choice', { active: ui.exitHoldDays === days }]"
-                  @click="
-                    ui.exitHoldDays = days;
-                    openMenu = null;
-                  "
-                >
-                  {{ days }}D
-                </button>
+            <div v-if="ui.exitMode === 'after_days'" class="inst-field">
+              <span class="inst-label">Roll every</span>
+              <div class="inst-choices" role="group" aria-label="Roll interval">
+                <button v-for="days in rollDayOptions" :key="days" type="button" class="inst-choice"
+                  :class="{ active: ui.exitHoldDays === days }" :aria-pressed="ui.exitHoldDays === days"
+                  @click="ui.exitHoldDays = days">{{ days }}D</button>
               </div>
             </div>
-            <div
-              v-else-if="ui.exitMode === 'weekly_schedule'"
-              class="exit-mode-detail"
-            >
-              <label class="freq-row__label">Pick close day</label>
-              <div class="inst-choices weekday-choices">
-                <button
-                  v-for="weekday in WEEKDAY_OPTIONS"
-                  :key="weekday.value"
-                  type="button"
-                  :class="[
-                    'inst-choice',
-                    { active: Number(ui.exitWeekday) === weekday.value },
-                  ]"
-                  @click="ui.exitWeekday = weekday.value"
-                >
-                  {{ weekday.label.slice(0, 3) }}
-                </button>
-              </div>
-              <div class="entry-picker exit-time-picker">
-                <div class="entry-picker__header">
-                  <span class="entry-picker__day">Pick close time</span>
-                  <span class="entry-picker__time"
-                    >{{ String(ui.exitHourUtc).padStart(2, "0") }}:00</span
-                  >
-                </div>
-                <div class="hour-grid">
-                  <button
-                    v-for="hour in 24"
-                    :key="hour - 1"
-                    type="button"
-                    :class="{ active: ui.exitHourUtc === hour - 1 }"
-                    @click="
-                      ui.exitHourUtc = hour - 1;
-                      openMenu = null;
-                    "
-                  >
-                    {{ String(hour - 1).padStart(2, "0") }}
-                  </button>
+            <template v-else-if="ui.exitMode === 'weekly_schedule'">
+              <div class="inst-field">
+                <span class="inst-label">Close day</span>
+                <div class="inst-choices" role="group" aria-label="Close day">
+                  <button v-for="day in WEEKDAY_OPTIONS" :key="day.value" type="button" class="inst-choice"
+                    :class="{ active: Number(ui.exitWeekday) === day.value }" :aria-pressed="Number(ui.exitWeekday) === day.value"
+                    @click="ui.exitWeekday = day.value">{{ day.label.slice(0, 3) }}</button>
                 </div>
               </div>
-            </div>
+              <div class="inst-field">
+                <span class="inst-label">Close hour · UTC</span>
+                <div class="inst-choices hourChoices" role="group" aria-label="Close hour in UTC">
+                  <button v-for="hour in HOUR_OPTIONS" :key="hour.value" type="button" class="inst-choice"
+                    :class="{ active: ui.exitHourUtc === hour.value }" :aria-pressed="ui.exitHourUtc === hour.value"
+                    @click="ui.exitHourUtc = hour.value">{{ hour.label }}</button>
+                </div>
+              </div>
+            </template>
           </div>
+          </Transition>
         </div>
 
         <!-- Data range -->
         <div
-          class="pill dataPill"
-          style="position: relative"
-          role="button"
-          tabindex="0"
-          aria-haspopup="dialog"
-          :aria-expanded="openMenu === 'data'"
-          @keydown.enter.self.prevent="toggleMenu('data')"
-          @keydown.space.self.prevent="toggleMenu('data')"
-          @keydown.esc="openMenu = null"
-          @click="toggleMenu('data')"
+          class="toolbarField dataPill"
+          @pointerenter="revealToolbar('data', $event)"
+          @pointerleave="leaveToolbar('data', $event)"
+          @focusin="revealToolbar('data')"
+          @focusout="blurToolbar"
+          @keydown.esc.stop.prevent="dismissToolbar"
         >
+          <button type="button" class="toolbarTrigger"
+            aria-controls="data-choices" :aria-expanded="openMenu === 'data'"
+            @click="revealToolbar('data')">
           <span class="pillLabel">Data</span>
           <span class="pillValue">{{ dataRangeLabel }}</span>
+          </button>
+          <Transition name="toolbarChoices">
           <div
             v-if="openMenu === 'data'"
-            class="dropdown data-dropdown"
-            role="dialog"
+            id="data-choices"
+            class="toolbarChoices"
+            role="region"
             aria-label="Data settings"
             @click.stop
           >
+            <div class="toolbarData">
             <div class="dataRangeHeader">
               <span class="freq-row__label">Backtest period</span>
               <button
@@ -1852,7 +1784,9 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             <p class="dataRangeHint">
               Drag either handle to limit every backtest result to that period.
             </p>
+            </div>
           </div>
+          </Transition>
         </div>
       </div>
 
@@ -2269,25 +2203,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   z-index: 10;
 }
 
-.instrument-dropdown {
-  width: min(460px, calc(100vw - 20px));
-  min-width: min(460px, calc(100vw - 20px));
-  left: -1px;
-  right: auto;
-  background: #0a0b0e;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  padding: 14px 12px;
-}
 
-/* Make the content inside instrument dropdown scale horizontally to the new width */
-.instrument-dropdown .inst-field {
-  width: 100%;
-}
-.instrument-dropdown .inst-choices {
-  width: 100%;
-}
 
 /* Ensure no inner borders on dropdown content */
 .dropdown .freq-toggle-row,
@@ -3734,7 +3650,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 .pillLabel { color: #898e97; font-size: 14px; }
 .pillValue { font-size: 14px; font-weight: 400; }
 .instrumentPill { min-width: 0; }
-.instrumentPill > .pillValue { font-weight: 650; overflow: hidden; text-overflow: ellipsis; }
 .dataPill { width: auto; }
 .segmented { background: transparent; padding: 0; gap: 8px; }
 .segment { font-weight: 400; font-size: 14px; padding-inline: 10px; transition: background 120ms, color 120ms; }
@@ -3745,7 +3660,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 .topSaveButton:hover { border-color: transparent; background: #ffffff08; color: #f0f1f3; }
 .topActions { gap: 14px; }
 .dropdown { top: calc(100% + 8px); }
-.instrument-dropdown { border: 1px solid #282b30; border-radius: 8px; background: #101216; }
 .liveRun .main { flex-direction: column; padding: 0 62px 42px; gap: 16px; }
 .liveRun .metricsColumn { display: none; }
 .liveRun .chartColumn { position: relative; gap: 0; }
@@ -3776,7 +3690,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 }
 @media(max-width: 600px) {
   .instrumentPill { flex-basis: 100%; }
-  .instrumentPill > .pillValue { font-size: 14px; }
+  .instrumentTrigger .pillValue { font-size: 14px; }
   .pillLabel, .pillValue { font-size: 12px; }
   .liveRun .main { padding-inline: 16px; }
   .liveRun .chartColumn { min-height: 400px; }
@@ -3831,5 +3745,47 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   .sweepView .sweepHistogram :deep(svg) { display: block; width: 100%; height: 100%; min-width: 0; }
   .sweepView .sweepPerformance { flex: none; margin: 8px 0 0 auto; }
   .sweepView .sweepEmpty { min-height: 0; }
+}
+/* Configuration choices live in the toolbar's whitespace, without a menu surface. */
+.topBar { position: relative; z-index: 30; }
+.topBar .configPills { position: static; }
+.toolbarField { padding: 14px 8px; margin: -14px -8px; }
+.toolbarTrigger { display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.instrumentTrigger .pillValue { font-weight: 650; }
+.toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
+.toolbarChoices { position: absolute; top: 100%; left: 34px; right: 34px; padding: 20px 0 28px; background: var(--color-bg); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
+.toolbarChoices .inst-field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 12px 24px; margin: 0 0 14px; }
+.toolbarChoices .inst-label { margin: 0; color: #626974; font-size: 11px; font-weight: 400; letter-spacing: 0; }
+.toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 8px 26px; width: auto; overflow: visible; border: 0; border-radius: 0; }
+.toolbarChoices .inst-choices .inst-choice { display: inline-block; flex: none; margin: 0; padding: 4px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 12px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
+.toolbarChoices .inst-choice.active, .toolbarChoices .inst-choice:hover:not(:disabled), .toolbarChoices .inst-choice:focus-visible { color: #f1f2f5; background: transparent; }
+.toolbarChoices .inst-choice:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
+.toolbarChoices p { max-width: 800px; margin: 0 0 16px 134px; color: #626974; font-size: 11px; line-height: 1.6; }
+.toolbarChoices .inst-field p { grid-column: 2; margin: 0; }
+.toolbarChoices .inst-choice:disabled { opacity: .35; cursor: default; }
+.toolbarData { max-width: 760px; margin-left: 134px; }
+.toolbarChoices .freq-row__label { color: #626974; font-size: 11px; font-weight: 400; }
+.toolbarChoices .dataRangeReset { border: 0; border-radius: 0; background: transparent; padding: 4px 0; color: #858c97; font: inherit; font-size: 12px; }
+.toolbarChoices .dataRangeReset:hover:not(:disabled) { color: #f1f2f5; }
+.toolbarChoices .dataRangeReset:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
+.toolbarChoices .dataRangeValue { margin-top: 14px; font-size: 12px; font-weight: 400; }
+.toolbarChoices .toolbarData p { margin-left: 0; }
+.toolbarChoices-enter-active { transition: opacity 140ms ease; }
+.toolbarChoices-leave-active { transition: opacity 180ms ease; }
+.toolbarChoices-enter-from, .toolbarChoices-leave-to { opacity: 0; }
+.toolbarChoices-leave-active { pointer-events: none; }
+@media(max-width: 1280px) { .toolbarChoices { left: 22px; right: 22px; } }
+@media(max-width: 600px) {
+  .toolbarChoices { padding-top: 14px; max-height: calc(100dvh - 180px); }
+  .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 18px; }
+  .toolbarChoices .inst-choices { gap: 8px 20px; }
+  .toolbarChoices .inst-field p { grid-column: 1; }
+  .toolbarChoices p, .toolbarData { margin-left: 0; }
+}
+@media(prefers-reduced-motion: reduce) { .toolbarChoices-enter-active, .toolbarChoices-leave-active, .toolbarChoices .inst-choice { transition: none; } }
+.toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px 16px; width: min(100%, 560px); }
+@media(max-width: 600px) {
+  .toolbarChoices .inst-choices.hourChoices { gap: 8px 4px; }
+  .toolbarChoices .hourChoices .inst-choice { font-size: 11px; }
 }
 </style>
