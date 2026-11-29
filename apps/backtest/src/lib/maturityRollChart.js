@@ -66,7 +66,7 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
   const band = (outer - inner) / rolls.length, sector = Math.PI / maturities.length;
   const colors = createSweepColors(rows, colorBy);
   const readyCells = cells.filter(cell => cell.status === 'ready');
-  const best = readyCells.filter(cell => Number.isFinite(colors.value(cell))).reduce((winner, cell) => !winner || (colorBy === 'volatility' ? colors.value(cell) < colors.value(winner) : colors.value(cell) > colors.value(winner)) ? cell : winner, null) ?? readyCells[0];
+  const best = colors.best(readyCells) ?? readyCells[0];
   const plot = svg.append('g').attr('transform', `translate(${cx},${cy})`);
   const arc = d3.arc();
   const geometry = cell => ({ startAngle: -Math.PI / 2 + cell.sectorIndex * sector,

@@ -1,4 +1,4 @@
-import { interpolateRdBu, scaleDiverging, min, max, median, format } from 'd3';
+import { interpolateRdBu, scaleDiverging, min, max, median, format, greatest, least } from 'd3';
 import { mean, sampleStdDev } from './statistics.js';
 import { formatPnlUsd } from './formatPnlUsd.js';
 
@@ -9,6 +9,12 @@ export const SWEEP_COLOR_OPTIONS = [
   { value: 'medianPnl', label: 'Median P&L' },
   { value: 'volatility', label: 'Volatility' },
 ];
+
+export function hasSweepObservations(row) {
+  return row.observations == null
+    ? Boolean(row.weeklyReturns?.some(cycle => Number.isFinite(cycle.pnl)))
+    : row.observations > 0;
+}
 
 // Results are immutable. Each metric is evaluated on first use and then kept
 // with its result; choosing Sharpe never sorts P&Ls to prepare other metrics.
@@ -55,15 +61,21 @@ export function createSweepColors(rows, metric = DEFAULT_SWEEP_COLOR) {
   if (!cached) { cached = new Map(); paletteCache.set(rows, cached); }
   if (cached.has(metric)) return cached.get(metric);
   const value = row => sweepMetricValue(row, metric);
+  const lowerIsBetter = metric === 'volatility';
+  const rank = lowerIsBetter ? least : greatest;
+  const best = (items, result = item => item) => rank(items, item => {
+    const score = value(result(item));
+    return Number.isFinite(score) ? score : undefined;
+  });
   const values = rows.map(value).filter(Number.isFinite);
   const lo = min(values) ?? 0, hi = max(values) ?? 0, mid = median(values) ?? 0;
-  const rawScale = lo === hi ? () => '#c5cbd1' : scaleDiverging(t => interpolateRdBu(.12 + .76 * (metric === 'volatility' ? 1 - t : t))).domain([lo, mid, hi]).clamp(true);
+  const rawScale = lo === hi ? () => '#c5cbd1' : scaleDiverging(t => interpolateRdBu(.12 + .76 * (lowerIsBetter ? 1 - t : t))).domain([lo, mid, hi]).clamp(true);
   const colors = new Map();
   const scale = number => {
     if (!colors.has(number)) colors.set(number, rawScale(number));
     return colors.get(number);
   };
-  const palette = { lo, hi, value, scale, label: SWEEP_COLOR_OPTIONS.find(option => option.value === metric)?.label ?? metric,
+  const palette = { lo, hi, value, scale, best, label: SWEEP_COLOR_OPTIONS.find(option => option.value === metric)?.label ?? metric,
     color: row => Number.isFinite(value(row)) ? scale(value(row)) : '#353b44',
     format: row => formatSweepMetric(value(row), metric),
   };

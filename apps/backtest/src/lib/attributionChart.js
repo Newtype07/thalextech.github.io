@@ -1,8 +1,17 @@
-// Default attribution series: entry-IV. Gamma–theta and hedge drift use σ_entry
-// (sticky strike, per leg) for the whole cycle, and the gap between the quoted
-// mark and the entry-IV model price is booked as IV mark-to-market. For every
-// completed cycle held to expiry the IV MtM bucket collapses to zero, so a
-// non-zero cumulative IV MtM is a leak check, not a risk line.
+// Entry-IV attribution holds each leg's IV fixed at entry for gamma–theta and
+// delta. The difference from the observed mark goes to IV mark-to-market. The
+// difference vanishes when the leg settles to intrinsic value at expiry.
+const VOLATILITY_PNL_CUTOFF = 0.01;
+const PNL_TOLERANCE_USD = 1e-7;
+
+export const deltaPnlLabel = hedgeEnabled => hedgeEnabled ? "Hedge drift" : "Delta P&L";
+
+export function isMaterialVolatilityPnl(volatilityPnlUsd, totalPnlUsd) {
+  return Number.isFinite(volatilityPnlUsd) && Number.isFinite(totalPnlUsd)
+    && Math.abs(volatilityPnlUsd) > PNL_TOLERANCE_USD
+    && Math.abs(volatilityPnlUsd) >= VOLATILITY_PNL_CUTOFF * Math.abs(totalPnlUsd);
+}
+
 const CUMULATIVE_ATTRIBUTION_FIELDS = [
   ["gammaThetaEntryIvPnlUsd", "cumulativeGammaThetaEntryIvPnlUsd"],
   ["netDeltaEntryIvPnlUsd", "cumulativeNetDeltaEntryIvPnlUsd"],
@@ -43,9 +52,10 @@ export function buildAttributionChart(rows, cycles, notionalUsd) {
   };
 }
 
-export function visibleAttributionPanels(cycles) {
-  const panels = ATTRIBUTION_PANELS;
-  return panels.filter(panel => cycles.some(row => Number.isFinite(row[panel.key]) && Math.abs(row[panel.key]) > 1e-7));
+export function visibleAttributionPanels(cycles, hedgeEnabled = true) {
+  return ATTRIBUTION_PANELS.filter(panel => cycles.some(row =>
+    Number.isFinite(row[panel.key]) && Math.abs(row[panel.key]) > PNL_TOLERANCE_USD))
+    .map(panel => panel.key === "netDeltaEntryIvPnlUsd" ? { ...panel, label: deltaPnlLabel(hedgeEnabled) } : panel);
 }
 
 export const ATTRIBUTION_ORDERS = [
@@ -111,8 +121,9 @@ export function buildAttributionComposition(timeline) {
       bases[index] += value;
       return { row, base, end: bases[index], value };
     });
-    const visible = points.some(point => Math.abs(point.value) > 1e-7)
-      && !(key === 'cumulativeIvMtmPnlUsd' && Math.abs(points.at(-1)?.value) < .01 * Math.abs(total));
+    const visible = key === 'cumulativeIvMtmPnlUsd'
+      ? isMaterialVolatilityPnl(points.at(-1)?.value, total)
+      : points.some(point => Math.abs(point.value) > PNL_TOLERANCE_USD);
     return { key, points, visible };
   });
 }

@@ -272,33 +272,33 @@ CLI example: `--structure collar --target-delta 0.25`.
 
 ## P&L attribution
 
-The attribution view loads hourly observations while preserving the strategy's
-hedge schedule and original holding window. A daily 08:00 hedge still trades
-only at 08:00. Each interval fully reprices the options in this fixed order:
-time (theta), implied volatility (vega), then spot. The opening option delta
-contribution plus actual hedge P&L is **Hedge drift**; the remaining spot
-revaluation is gamma. Gamma and theta share one chart row. All three rows use
-the same dollar scale, and a week's total P&L determines its color in every row.
+The attribution view loads hourly observations and preserves the strategy's
+hedge schedule and holding window. The cumulative chart values time decay,
+gamma, and delta at each leg's entry IV. **Hedge drift** is the linear delta
+contribution combined with hedge P&L. With delta hedging off, the label is
+**Delta P&L**. For covered calls and collars it also includes P&L from the
+fixed underlying holding.
 
-IV is calibrated to the observed option marks under the app's pricing model.
-Vega therefore includes volatility interactions, including vanna and volga;
-those legacy export fields are zero. The components reconcile to quoted-mark
-P&L without a Taylor residual for priceable observations. If a mark violates
-model price bounds or pricing inputs are missing, the legacy residual export field retains this adjustment and numerical roundoff
-for audit. It is not displayed as an attribution row.
+At a roll, each unexpired leg closes at its quoted mark. **IV mark-to-market**
+captures the change in the gap between that mark and the entry-IV model price
+at the same spot and time. At expiry, both prices converge to intrinsic value
+for the expiring leg. A calendar spread's longer-dated leg can therefore
+still contribute IV mark-to-market when the front leg expires. The chart
+displays the volatility band when the magnitude of cumulative IV mark-to-market
+is at least 1% of the magnitude of cumulative total P&L and exceeds numerical
+noise.
 
-Rows zero throughout the period (within $0.0000001 numerical tolerance) are
-hidden. Display amounts smaller than $0.50 are shown as $0; raw exported numbers
-retain their precision. Component totals are rounded independently for display.
+The cycle preview values time, IV, then spot using the prevailing marks at
+each hourly step. It shows **Vega P&L**, including volatility interactions,
+when its magnitude is at least 1% of that cycle's absolute total P&L and
+exceeds numerical noise. CSV exports retain the full precision of both
+attribution methods, including small contributions and residual adjustments.
 
-Attribution's centered **Order** control switches between chronological Time,
-underlying entry-to-exit price return (Move), and entry IV minus hedge-sampled
-realized volatility (IV − RV, both annualized). All views show the same cumulative
-Gamma–theta, Hedge drift, Vega, and Total P&L lines. Move and IV − RV sort whole
-cycles by the selected metric, then accumulate their contributions with equally
-spaced cycles on the x-axis. Tick labels show the ordering metric (percent return
-or vol points). Missing ordering metrics remain at the end and are counted
-explicitly; those cycles still contribute to the final totals.
+**Order** switches between chronological Time, underlying entry-to-exit price
+return (Move), and entry IV minus hedge-sampled realized volatility (IV − RV,
+both annualized). Move and IV − RV sort whole cycles by the selected metric
+and space them equally on the x-axis. Cycles with missing ordering metrics
+remain at the end and still contribute to the final totals.
 
 ### Hourly delta hedge replay
 

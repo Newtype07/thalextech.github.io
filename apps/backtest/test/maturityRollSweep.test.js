@@ -35,9 +35,8 @@ test('grid distinguishes invalid, pending, unavailable, and observed zero P&L', 
     { ...plans[0], sharpe: 0, cycles: 2, annualizedCyclesPerYear: 52, weeklyReturns: [{ pnl: -10 }, { pnl: 10 }] },
     { ...plans[1], cycles: 0, weeklyReturns: [] },
   ];
-  const { cells, best } = buildMaturityRollSweep(rows, plans);
+  const { cells } = buildMaturityRollSweep(rows, plans);
   assert.equal(cells.find(cell => cell.status === 'ready').meanWeeklyPnl, 0);
-  assert.equal(best.meanWeeklyPnl, 0);
   assert.equal(cells.filter(cell => cell.status === 'invalid').length, 1);
   assert.equal(cells.filter(cell => cell.status === 'pending').length, 1);
   assert.equal(cells.filter(cell => cell.status === 'unavailable').length, 1);

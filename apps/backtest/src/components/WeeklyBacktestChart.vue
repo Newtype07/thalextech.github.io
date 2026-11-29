@@ -147,7 +147,7 @@ function draw() {
     svg.append("rect").attr("x", hitLeft).attr("y", barZero - barRadius)
       .attr("width", hitRight - hitLeft).attr("height", barRadius * 2).attr("fill", "transparent")
       .attr("tabindex", 0).attr("role", props.granularity === "daily" ? "img" : "button")
-      .attr("aria-label", `${date(pointDate(row))}: ${usd(value)} ${props.granularity} PnL; cumulative PnL ${usd(row.endingEquityUsd)}${props.granularity === "cycle" ? "; preview weekly hedge PnL" : ""}`)
+      .attr("aria-label", `${date(pointDate(row))}: ${usd(value)} ${props.granularity} PnL; cumulative PnL ${usd(row.endingEquityUsd)}${props.granularity === "cycle" ? "; preview cycle attribution" : ""}`)
       .attr("aria-haspopup", props.granularity === "cycle" ? "dialog" : null)
       .style("cursor", "default")
       .on("pointerenter focus", preview)

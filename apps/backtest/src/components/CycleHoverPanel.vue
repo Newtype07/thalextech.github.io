@@ -1,6 +1,7 @@
 <script setup>
 import * as d3 from "d3";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { deltaPnlLabel, isMaterialVolatilityPnl } from "../lib/attributionChart.js";
 import { cyclePreviewPosition } from "../lib/cyclePreviewPosition.js";
 import { cycleCardTitle, pairedContourBands } from "../lib/cycleCard.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
@@ -24,13 +25,28 @@ const period = computed(() => `${date(new Date(props.cycle.entryTime))} – ${da
 const money = value => formatPnlUsd(value, { signed: true });
 const attribution = computed(() => {
   const last = props.rows.at(-1);
+  const { hedgeEnabled, underlyingQuantity, cyclePnlUsd } = props.cycle;
+  const holdsUnderlying = underlyingQuantity > 0;
+  let deltaHelp = "Opening option delta times the spot move, attributed hourly.";
+  let totalHelp = "Option P&L for this cycle.";
+  if (hedgeEnabled) {
+    deltaHelp = "Opening option delta times the spot move plus hedge P&L, attributed hourly.";
+    totalHelp = "Option plus hedge P&L for this cycle.";
+  } else if (holdsUnderlying) {
+    deltaHelp = "Opening option delta times the spot move plus P&L from the underlying holding, attributed hourly.";
+    totalHelp = "Option P&L plus P&L from the underlying holding for this cycle.";
+  }
   const metrics = [
-    { label: "Total P&L", value: props.cycle.cyclePnlUsd, help: "Option plus hedge P&L for this cycle." },
+    { label: "Total P&L", value: cyclePnlUsd, help: totalHelp },
     { label: "Theta", value: last?.cumulativeThetaPnlUsd, help: "Exact time revaluation from hourly observations, holding spot and IV fixed." },
     { label: "Gamma", value: last?.cumulativeGammaPnlUsd, help: "Exact nonlinear spot revaluation after time and IV, excluding the opening delta contribution." },
-    { label: "Vega", value: last?.cumulativeVegaPnlUsd, help: "Exact volatility revaluation, including vanna and volga interactions." },
   ];
-  if (Math.abs(last?.cumulativeNetDeltaMtmUsd || 0) > 1e-7) metrics.push({ label: "Hedge drift", value: last.cumulativeNetDeltaMtmUsd, help: "Opening option delta times the spot move plus actual hedge P&L, attributed hourly." });
+  if (isMaterialVolatilityPnl(last?.cumulativeVegaPnlUsd, cyclePnlUsd)) {
+    metrics.push({ label: "Vega P&L", value: last.cumulativeVegaPnlUsd, help: "Hourly volatility revaluation, including vanna and volga interactions." });
+  }
+  if (Math.abs(last?.cumulativeNetDeltaMtmUsd || 0) > 1e-7) {
+    metrics.push({ label: deltaPnlLabel(hedgeEnabled), value: last.cumulativeNetDeltaMtmUsd, help: deltaHelp });
+  }
   return metrics;
 });
 const panelBox = computed(() => cyclePreviewPosition(props.anchor, viewport));
@@ -69,9 +85,12 @@ function draw() {
   const [low, high] = d3.extent(values);
   const padding = (high - low || Math.abs(low) || 1) * .09;
   const y = d3.scaleLinear().domain([low - padding, high + padding]).range([bottom, top]);
+  const tradeDescription = trades.length
+    ? props.cycle.hedgeEnabled ? " Quantity-scaled buy and sell hedge markers." : " Underlying purchase marker."
+    : "";
   const svg = d3.select(element).append("svg").attr("width", "100%").attr("height", "100%")
     .attr("viewBox", `0 0 ${width} ${height}`).attr("role", "img")
-    .attr("aria-label", `${title.value}, ${period.value}. Hourly index price in USD, quantity-scaled buy and sell hedge markers, and sticky-strike zero-MTM contours.`);
+    .attr("aria-label", `${title.value}, ${period.value}. Hourly index price in USD and sticky-strike zero-MTM contours.${tradeDescription}`);
 
   // Fill only between an actual pair of model roots; do not bridge topology changes.
   const area = d3.area().x(point => x(new Date(point.t * 1000)))

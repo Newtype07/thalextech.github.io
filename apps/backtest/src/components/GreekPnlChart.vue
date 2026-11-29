@@ -2,7 +2,7 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
-import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution, buildAttributionComposition } from "../lib/attributionChart.js";
+import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution, buildAttributionComposition, deltaPnlLabel } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 
 const props = defineProps({
@@ -10,6 +10,7 @@ const props = defineProps({
   cycleRows: { type: Array, default: () => [] },
   underlying: { type: String, default: "BTC" },
   notionalUsd: Number,
+  hedgeEnabled: Boolean,
 });
 const chartRef = ref(null);
 const exportContainerRef = ref(null);
@@ -21,16 +22,14 @@ const compactMoney = value => formatPnlUsd(value, { compact: true, signed: true 
 let resizeObserver;
 
 const GREEK_SERIES = [
-  { key: "gammaThetaEntryIvPnlUsd", cumulativeKey: "cumulativeGammaThetaEntryIvPnlUsd", label: "Gamma–theta", positive: "#929aa7", negative: "#bf817b" },
-  { key: "netDeltaEntryIvPnlUsd", cumulativeKey: "cumulativeNetDeltaEntryIvPnlUsd", label: "Hedge drift", positive: "#78b4ff", negative: "#ed8a7e" },
-  { key: "ivMtmPnlUsd", cumulativeKey: "cumulativeIvMtmPnlUsd", label: "IV mark-to-market", positive: "#c2e1ee", negative: "#f2c3ae" },
-  { key: "totalPnlUsd", cumulativeKey: "cumulativeTotalPnlUsd", label: "Total", total: true },
+  { key: "cumulativeGammaThetaEntryIvPnlUsd", label: "Gamma–theta", positive: "#929aa7", negative: "#bf817b" },
+  { key: "cumulativeNetDeltaEntryIvPnlUsd", positive: "#78b4ff", negative: "#ed8a7e" },
+  { key: "cumulativeIvMtmPnlUsd", label: "IV mark-to-market", positive: "#c2e1ee", negative: "#f2c3ae" },
 ];
 
 // Stepwise composition: every band spans its own cumulative contribution.
-function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, small) {
-  const layers = buildAttributionComposition(timeline).map(layer => ({ ...layer, ...seriesFields.find(series => series.key === layer.key) }));
-  const values = layers.filter(layer => layer.visible).flatMap(layer => layer.points.flatMap(point => [point.base, point.end]));
+function drawAttributionSeries(svg, timeline, layers, x, pointX, height, small) {
+  const values = layers.flatMap(layer => layer.points.flatMap(point => [point.base, point.end]));
   const [low, high] = d3.extent([0, ...values, ...timeline.map(row => row.cumulativeTotalPnlUsd).filter(Number.isFinite)]);
   const padding = (high - low || 1) * .06;
   const y = d3.scaleLinear().domain([low - padding, high + padding]).range([height - 46, 24]);
@@ -43,7 +42,7 @@ function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, s
   label('$0', left - 12, y(0) + 4, '#777f8a', 11).attr('text-anchor', 'end');
   const defs = svg.append('defs');
   const endpoints = [];
-  for (const layer of layers.filter(layer => layer.visible)) {
+  for (const layer of layers) {
     for (const [sign, color] of [[1, layer.positive], [-1, layer.negative]]) {
       const id = `${clipPrefix}-${layer.key}-${sign}-composition`;
       const gradient = defs.append('linearGradient').attr('id', id).attr('gradientUnits', 'userSpaceOnUse')
@@ -60,7 +59,7 @@ function drawAttributionSeries(svg, timeline, seriesFields, x, pointX, height, s
       .attr('fill', 'none').attr('stroke', '#a1a8b3').attr('stroke-opacity', .7).attr('stroke-width', .8);
     const last = layer.points.at(-1);
     endpoints.push({ label: layer.label, value: last.value,
-      y: y(layer === layers[0] ? last.end : (last.base + last.end) / 2),
+      y: y(layer.key === "cumulativeGammaThetaEntryIvPnlUsd" ? last.end : (last.base + last.end) / 2),
       color: last.value >= 0 ? layer.positive : layer.negative });
   }
   const totalLine = d3.line().curve(d3.curveStepAfter).defined(row => Number.isFinite(row.cumulativeTotalPnlUsd))
@@ -97,9 +96,9 @@ function draw() {
   const right = width - (small ? 130 : 300);
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${width} ${height}`)
     .attr("width", "100%").attr("height", "100%").attr("font-family", FONT)
-    .attr("role", "img")
-    .attr("aria-label", `Cumulative weekly P&L attribution ordered by ${ordering.label}, in USD. Stepwise bands compose gamma–theta, hedge drift and material IV mark-to-market contributions. Right-side labels show each contribution, with blue and red for positive and negative hedge drift. The white line is total strategy P&L.`);
+    .attr("role", "img");
   if (!chronological.length) {
+    svg.attr("aria-label", "No attribution data");
     svg.append("text").attr("x", width / 2).attr("y", height / 2).attr("text-anchor", "middle")
       .attr("fill", muted).attr("font-size", 12).text("No attribution data");
     return;
@@ -107,11 +106,17 @@ function draw() {
   const label = (text, px, py, color = muted, size = 12) => svg.append("text")
     .attr("x", px).attr("y", py).attr("fill", color).attr("font-size", size).text(text);
   const points = buildOrderedCumulativeAttribution(chronological, ordering.value);
+  const layers = buildAttributionComposition(points).filter(layer => layer.visible).map(layer => {
+    const series = GREEK_SERIES.find(series => series.key === layer.key);
+    return { ...layer, ...series, label: series.label ?? deltaPnlLabel(props.hedgeEnabled) };
+  });
+  const contributions = layers.length ? ` Bands show ${layers.map(layer => layer.label).join(", ")}.` : "";
+  svg.attr("aria-label", `Cumulative P&L attribution ordered by ${ordering.label}, in USD.${contributions} The white line shows total strategy P&L.`);
   if (isTime) {
     const startTs = points[0].ts;
     const endTs = points.at(-1).ts;
     const x = d3.scaleUtc().domain([new Date(startTs * 1000), new Date((endTs > startTs ? endTs : startTs + 86400) * 1000)]).range([left, right]);
-    drawAttributionSeries(svg, points, GREEK_SERIES.map(series => ({ ...series, key: series.cumulativeKey })), x, row => x(new Date(row.ts * 1000)), height, small);
+    drawAttributionSeries(svg, points, layers, x, row => x(new Date(row.ts * 1000)), height, small);
     const years = d3.utcYear.range(x.domain()[0], new Date((endTs + 1) * 1000));
     const useYears = endTs - startTs > 365 * 86400 && years.length;
     (useYears ? years : x.ticks(small ? 3 : 6)).forEach(time =>
@@ -120,7 +125,7 @@ function draw() {
     return;
   }
   const x = d3.scaleLinear().domain([0, Math.max(1, points.length - 1)]).range([left, right]);
-  drawAttributionSeries(svg, points, GREEK_SERIES.map(series => ({ ...series, key: series.cumulativeKey })), x, row => x(row.rank), height, small);
+  drawAttributionSeries(svg, points, layers, x, row => x(row.rank), height, small);
   const finite = points.filter(point => Number.isFinite(point.axisValue));
   const missing = points.slice(1).filter(point => !Number.isFinite(point.axisValue)).length;
   const formatMetric = value => ordering.value === "iv_rv" ? `${d3.format("+.0f")(value * 100).replace("+0", "0")} vol pts`
@@ -163,7 +168,7 @@ function draw() {
 }
 onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(exportContainerRef.value); });
 onBeforeUnmount(() => resizeObserver?.disconnect());
-watch(() => [props.rows, props.cycleRows, props.notionalUsd, props.underlying, order.value], draw, { flush: "post" });
+watch(() => [props.rows, props.cycleRows, props.notionalUsd, props.underlying, props.hedgeEnabled, order.value], draw, { flush: "post" });
 function exportPng({ filename = "greek-pnl-attribution.png", scale = 4, padding = 24, title = "", subtitle = "", source = "", metrics = [], onBlob, onError } = {}) {
   const svgEl = exportContainerRef.value?.querySelector("svg");
   exportTitledChart({ svgEl, onBlob, onError, title, subtitle, source, metrics, filename, scale, padding, background: "#090b0e" });

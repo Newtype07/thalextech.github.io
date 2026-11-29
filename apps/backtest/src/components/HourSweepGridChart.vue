@@ -78,7 +78,7 @@ function draw() {
         plot.select(`[data-cell="${ring}-${hour}"]`).node()?.focus();
       }
     });
-  const best = d3.greatest(valid.filter(cell => Number.isFinite(cell.result.sharpe)), cell => cell.result.sharpe) ?? valid[0];
+  const best = colors.best(valid, cell => cell.result) ?? valid[0];
   const showBest = () => { activeKey = undefined; inspect(best, true); };
   const selected = cells.find(cell => cell.key === activeKey);
   if (selected) inspect(selected);
@@ -89,7 +89,10 @@ function draw() {
   fitTypography();
 }
 onMounted(draw);
-watch(() => [props.rows, props.colorBy], draw, { flush: "post" });
+watch(() => [props.rows, props.colorBy], ([, colorBy], [, previous]) => {
+  if (colorBy !== previous) activeKey = undefined;
+  draw();
+}, { flush: "post" });
 function exportPng(options = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
   exportTitledChart({ ...options, svgEl, background: "#090b0e" });

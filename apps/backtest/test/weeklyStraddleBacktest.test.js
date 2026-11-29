@@ -15,6 +15,8 @@ import {
   runWeeklyStraddleBacktestBatch,
 } from "../src/lib/weeklyStraddleBacktest.js";
 import { blackScholesGreeks, PRECOMPUTED_DELTA_SCALE } from "../src/lib/optionRisk.js";
+import { blackScholesPrice } from "../src/lib/optionPricing.js";
+import { markState } from "../src/lib/exactOptionAttribution.js";
 
 const DAY_SECONDS = 86_400;
 
@@ -351,6 +353,31 @@ test("fixed-day roll waits for the next configured entry slot after close", () =
   for (let index = 1; index < result.cycleSummary.length; index += 1) {
     assert.ok(result.cycleSummary[index].entryTs >= result.cycleSummary[index - 1].exitTs);
   }
+});
+
+test("early rolls realize the difference from the entry-IV model price", () => {
+  const fixture = buildParityFixture();
+  const config = { ...fixture.config, hedgeEnabled: false, includeGreekAttribution: true };
+  const rolled = runWeeklyStraddleBacktest({
+    ...fixture,
+    config: { ...config, exitMode: "after_days", exitHoldDays: 2 },
+  });
+  const [cycle] = rolled.cycleSummary;
+  const [attribution] = buildCycleAttributionRows(rolled.cycleSummary);
+  assert.equal(cycle.exitAtExpiry, false);
+  const expectedIvPnl = cycle.legs.reduce((total, leg) => {
+    const { sigma } = markState(leg, cycle.entryIndexPrice, cycle.entryTs, leg.entryPrice, leg.entryImpliedVol);
+    const modelExit = blackScholesPrice(leg, cycle.exitIndexPrice, cycle.exitTs, sigma);
+    return total + leg.quantity * (leg.exitPrice - modelExit);
+  }, 0);
+  assert.ok(Math.abs(expectedIvPnl) > 1);
+  assert.ok(Math.abs(attribution.ivMtmPnlUsd - expectedIvPnl) < 1e-7);
+  assert.ok(Math.abs(attribution.vegaPnlUsd) > 1);
+  assert.ok(Math.abs(attribution.residualEntryIvPnlUsd) < 1e-7);
+  assert.equal(cycle.hedgePnlUsd, 0);
+
+  const expired = runWeeklyStraddleBacktest({ ...fixture, config });
+  assert.ok(Math.abs(buildCycleAttributionRows(expired.cycleSummary)[0].ivMtmPnlUsd) < 1e-7);
 });
 
 test("a cached full dataset honors a narrower run end date", () => {

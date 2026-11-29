@@ -22,7 +22,5 @@ export function buildStrikeDeltaSweep(rows) {
     return { ...row, startAngle, endAngle: angle };
   });
   const bestReturn = petals.reduce((best, row) => !best || row.meanPnl > best.meanPnl ? row : best, null);
-  const bestSharpe = petals.filter(row => Number.isFinite(row.sharpe))
-    .reduce((best, row) => !best || row.sharpe > best.sharpe ? row : best, null);
-  return { petals, totalVolatility, bestReturn, bestSharpe, unavailable };
+  return { petals, totalVolatility, bestReturn, unavailable };
 }

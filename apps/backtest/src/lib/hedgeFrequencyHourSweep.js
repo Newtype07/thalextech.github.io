@@ -1,4 +1,5 @@
 import { HEDGE_FREQUENCY_OPTIONS } from './hedgeSweep.js';
+import { hasSweepObservations } from './sweepColors.js';
 
 const hourLabel = hour => `${String(hour).padStart(2, '0')}:00`;
 
@@ -25,7 +26,7 @@ export const HEDGE_FREQUENCY_HOUR_GRID = {
   buildCells(rows) {
     const results = new Map();
     for (const row of rows) {
-      if (row.config?.hedgeMode !== 'time' || !row.weeklyReturns?.some(cycle => Number.isFinite(cycle.pnl))) continue;
+      if (row.config?.hedgeMode !== 'time' || !hasSweepObservations(row)) continue;
       results.set(`${row.config.hedgeIntervalHours}-${row.config.entryHourUtc}`, row);
     }
     return intervalsByHour((interval, hour, ring) => {

@@ -37,6 +37,7 @@ test('identically zero rows and numerical noise are hidden, without hiding nonze
     { gammaThetaEntryIvPnlUsd: -1, netDeltaEntryIvPnlUsd: 0, ivMtmPnlUsd: 10, residualEntryIvPnlUsd: 0 },
   ]).map(row => row.label), ['Gamma–theta', 'IV mark-to-market']);
   assert.deepEqual(visibleAttributionPanels([{ netDeltaEntryIvPnlUsd: -100, residualEntryIvPnlUsd: 50 }]).map(row => row.label), ['Hedge drift']);
+  assert.deepEqual(visibleAttributionPanels([{ netDeltaEntryIvPnlUsd: -100 }], false).map(row => row.label), ['Delta P&L']);
 });
 
 
@@ -138,4 +139,13 @@ test('composition bands add signed contributions and retain immaterial IV in the
   assert.equal(layers[2].visible, false);
   timeline[1].cumulativeIvMtmPnlUsd = 1;
   assert.equal(buildAttributionComposition(timeline)[2].visible, true);
+});
+
+test('volatility display cutoff compares magnitudes and skips numerical noise', async () => {
+  const { isMaterialVolatilityPnl } = await import('../src/lib/attributionChart.js');
+  assert.equal(isMaterialVolatilityPnl(-1, -100), true);
+  assert.equal(isMaterialVolatilityPnl(.99, -100), false);
+  assert.equal(isMaterialVolatilityPnl(-1, 0), true);
+  assert.equal(isMaterialVolatilityPnl(1e-10, 0), false);
+  assert.equal(isMaterialVolatilityPnl(undefined, 100), false);
 });

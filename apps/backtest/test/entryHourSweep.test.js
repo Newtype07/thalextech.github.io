@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildEntryHourSweep } from '../src/lib/entryHourSweep.js';
+import { createSweepColors } from '../src/lib/sweepColors.js';
 
 test('hour dial keeps clock positions fixed while partial results arrive', () => {
   const row = { key: 'hour-4', config: { entryHourUtc: 4 }, sharpe: 2.38, weeklyReturns: [{ pnl: 100 }, { pnl: -40 }, { pnl: 0 }] };
@@ -29,13 +30,13 @@ test('hour dial retains losing and zero results and omits unavailable observatio
 });
 
 
-test('default hour follows highest cumulative P&L, not Sharpe or weekly mean, as results arrive', async () => {
-  const { bestEntryHourByPnl } = await import('../src/lib/entryHourSweep.js');
+test('default hour follows highest cumulative P&L, not Sharpe or weekly mean, as results arrive', () => {
+  const best = rows => createSweepColors(rows).best(buildEntryHourSweep(rows), slot => slot.result)?.hour;
   const first = { config: { entryHourUtc: 4 }, pnl: 100, sharpe: 3, weeklyReturns: [{ pnl: 100 }] };
   const winner = { config: { entryHourUtc: 8 }, pnl: 120, sharpe: 2, weeklyReturns: [{ pnl: 60 }, { pnl: 60 }] };
-  assert.equal(bestEntryHourByPnl(buildEntryHourSweep([first])).hour, 4);
-  assert.equal(bestEntryHourByPnl(buildEntryHourSweep([first, winner])).hour, 8);
+  assert.equal(best([first]), 4);
+  assert.equal(best([first, winner]), 8);
   const negative = { config: { entryHourUtc: 0 }, pnl: -50, weeklyReturns: [{ pnl: -50 }] };
-  assert.equal(bestEntryHourByPnl(buildEntryHourSweep([negative])).hour, 0);
-  assert.equal(bestEntryHourByPnl(buildEntryHourSweep([])), null);
+  assert.equal(best([negative]), 0);
+  assert.equal(best([]), undefined);
 });

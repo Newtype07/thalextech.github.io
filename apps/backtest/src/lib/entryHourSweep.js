@@ -12,10 +12,3 @@ export function buildEntryHourSweep(rows) {
   }
   return Array.from({ length: 24 }, (_, hour) => ({ hour, result: byHour.get(hour) ?? null }));
 }
-
-export function bestEntryHourByPnl(hours) {
-  return hours.reduce((best, { result }) => {
-    if (!Number.isFinite(result?.pnl)) return best;
-    return !best || result.pnl > best.pnl ? result : best;
-  }, null);
-}

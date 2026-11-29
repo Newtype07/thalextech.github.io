@@ -2,7 +2,7 @@
 import "./sweepChart.css";
 import { createSweepColors, DEFAULT_SWEEP_COLOR } from "../lib/sweepColors.js";
 import * as d3 from "d3";
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { buildStrikeDeltaSweep } from "../lib/strikeDeltaSweep.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
@@ -13,13 +13,14 @@ const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLO
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);
+const strikeModel = computed(() => buildStrikeDeltaSweep(props.rows));
 let activeDelta;
 const deltaLabel = value => `${d3.format('.2f')(value)}Δ`;
 function draw() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
-  const { petals, bestReturn, bestSharpe, totalVolatility, unavailable } = buildStrikeDeltaSweep(props.rows);
+  const { petals, bestReturn, totalVolatility, unavailable } = strikeModel.value;
   const svg = d3.select(host).append("svg").attr("viewBox", "-10 164 820 420")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", "Strike delta sweep. Petal length is mean weekly P&L; angular width is proportional to weekly P&L standard deviation. Colour shows the selected metric. The white arc marks the best mean P&L; dark caps show shortfall. Select a petal to apply its delta.");
@@ -39,6 +40,7 @@ function draw() {
   const radius = d3.scaleLinear().domain(lo === hi ? [0, 1] : [lo, hi]).range([inner, outer]);
   const zero = radius(0), bestRadius = radius(bestReturn.meanPnl);
   const colors = createSweepColors(props.rows, props.colorBy);
+  const best = colors.best(petals) ?? bestReturn;
   const arc = d3.arc();
   // Dark caps and filled petals use the very same radial and angular scales.
   for (const row of petals) {
@@ -74,8 +76,8 @@ function draw() {
     readout(deltaLabel(row.delta), row);
     selection.attr("d", arc({ ...row, innerRadius: inner, outerRadius: outer }));
   }
-  const showBest = () => { activeDelta = undefined; inspect(bestSharpe ?? bestReturn); };
-  inspect(petals.find(row => row.delta === activeDelta) ?? bestSharpe ?? bestReturn);
+  const showBest = () => { activeDelta = undefined; inspect(best); };
+  inspect(petals.find(row => row.delta === activeDelta) ?? best);
   svg.on("pointerleave", showBest).on("focusout", event => { if (!host.contains(event.relatedTarget)) showBest(); });
   petals.forEach((row, index) => {
     const detail = `${deltaLabel(row.delta)} · ${sweepPerformance(row, { compact: false }).join(" · ")} · mean weekly P&L ${formatPnlUsd(row.meanPnl)} · weekly volatility ${formatPnlUsd(row.volatility)} · shortfall ${formatPnlUsd(bestReturn.meanPnl - row.meanPnl)}/wk`;
@@ -97,7 +99,10 @@ function draw() {
   fitTypography();
 }
 onMounted(draw);
-watch(() => [props.rows, props.colorBy], draw, { flush: "post" });
+watch(() => [props.rows, props.colorBy], ([, colorBy], [, previous]) => {
+  if (colorBy !== previous) activeDelta = undefined;
+  draw();
+}, { flush: "post" });
 function exportPng(options = {}) {
   exportTitledChart({ ...options, svgEl: chartRef.value?.querySelector("svg"), background: "#090b0e" });
 }

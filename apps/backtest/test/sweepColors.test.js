@@ -43,6 +43,19 @@ test('unavailable metrics are neutral and finite zeros remain valid', () => {
   assert.equal(formatSweepMetric(NaN), '—');
 });
 
+test('ranking follows the color metric and favors lower volatility', () => {
+  const row = (pnl, sharpe, values) => ({ pnl, sharpe, weeklyReturns: values.map(pnl => ({ pnl })) });
+  const total = row(900, 1, [-30, 20]);
+  const sharpe = row(700, 4, [-20, 60]);
+  const median = row(600, 2, [30, 100]);
+  const lowRisk = row(100, 0, [-4, -4]);
+  const rows = [{ pnl: Infinity }, total, sharpe, median, lowRisk];
+  assert.equal(createSweepColors(rows).best(rows), total);
+  assert.equal(createSweepColors(rows, 'sharpe').best(rows), sharpe);
+  assert.equal(createSweepColors(rows, 'medianPnl').best(rows), median);
+  assert.equal(createSweepColors(rows, 'volatility').best(rows), lowRisk);
+});
+
 test('only requested metrics are evaluated and palettes survive redraws and switching back', () => {
   let pnlReads = 0;
   const rows = [withSweepMetrics({ pnl: 12500, sharpe: 2, cycles: 3, weeklyReturns: [-10, 0, 40].map(pnl => ({ get pnl() { pnlReads++; return pnl; } })) })];

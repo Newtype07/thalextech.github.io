@@ -2,8 +2,8 @@
 import "./sweepChart.css";
 import { createSweepColors, DEFAULT_SWEEP_COLOR } from "../lib/sweepColors.js";
 import * as d3 from "d3";
-import { onMounted, ref, watch } from "vue";
-import { buildEntryHourSweep, bestEntryHourByPnl } from "../lib/entryHourSweep.js";
+import { computed, onMounted, ref, watch } from "vue";
+import { buildEntryHourSweep } from "../lib/entryHourSweep.js";
 import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
 import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
@@ -12,6 +12,7 @@ const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLO
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);
+const hourSlots = computed(() => buildEntryHourSweep(props.rows));
 let activeHour;
 const hourLabel = hour => `${String(hour).padStart(2, "0")}:00`;
 
@@ -19,7 +20,7 @@ function draw() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
-  const hours = buildEntryHourSweep(props.rows);
+  const hours = hourSlots.value;
   const results = hours.flatMap(hour => hour.result ? [hour.result] : []);
   const cx = 400, cy = 390, inner = 84, outer = 340;
   const min = Math.min(0, d3.min(results, row => row.meanPnl) ?? 0);
@@ -66,7 +67,7 @@ function draw() {
     readout(hourLabel(hour), row);
     selection.attr("d", inspecting && row ? arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: inner, outerRadius: outer - 40 }) : null);
   }
-  const best = bestEntryHourByPnl(hours) ?? results[0];
+  const best = colors.best(results) ?? results[0];
   const showBest = () => { activeHour = undefined; inspect(best?.hour ?? 0); };
   inspect(hours[activeHour]?.result ? activeHour : best?.hour ?? 0, activeHour !== undefined);
   svg.on("pointerleave", showBest).on("focusout", event => {
@@ -96,7 +97,10 @@ function draw() {
   fitTypography();
 }
 onMounted(draw);
-watch(() => [props.rows, props.colorBy], draw, { flush: "post" });
+watch(() => [props.rows, props.colorBy], ([, colorBy], [, previous]) => {
+  if (colorBy !== previous) activeHour = undefined;
+  draw();
+}, { flush: "post" });
 function exportPng(options = {}) {
   const svgEl = chartRef.value?.querySelector("svg");
   exportTitledChart({ ...options, svgEl, background: "#090b0e" });

@@ -73,14 +73,39 @@ test('hedge frequency sweeps every interval and hour and indexes results by both
  assert.equal(cells.at(-1).ring, 7);
 });
 
-test('weekday × hour starts at best Sharpe, inspects on movement, and returns to the best', () => {
- const props = { colorBy: 'volatility', rows: [
+test('weekday grid defers reading cycle P&L until a sample-based metric is selected', () => {
+ let reads = 0;
+ const props = { colorBy: 'totalPnl', rows: [bindings.withSweepMetrics(row('mon', 0, {
+  entryWeekday: 1, entryHourUtc: 8,
+ }, { observations: 3, weeklyReturns: [0, 10, 20].map(value => ({ get pnl() { reads++; return value; } })) }))] };
+ const src = fs.readFileSync(`${root}/src/components/HourSweepGridChart.vue`, 'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
+ const env = {...bindings, defineProps: () => props};
+ const chart = new Function(...Object.keys(env), src + '\nreturn {draw,chartRef};')(...Object.values(env));
+ chart.chartRef.value = new Element('div', doc);
+ chart.draw();
+ assert.equal(reads, 0, 'Total P&L uses the existing run total');
+ props.colorBy = 'sharpe';
+ chart.draw();
+ assert.equal(reads, 0, 'Sharpe uses the existing run result');
+ props.colorBy = 'medianPnl';
+ chart.draw();
+ assert.equal(reads, 3, 'The sample is read only when a sample-based metric is selected');
+ props.colorBy = 'totalPnl';
+ chart.draw();
+ props.colorBy = 'medianPnl';
+ chart.draw();
+ assert.equal(reads, 3, 'Switching back reuses the cached metric');
+});
+
+test('weekday × hour follows the active ranking and returns to it after inspection', () => {
+ const props = { colorBy: 'sharpe', rows: [
   row('first', 0, {entryWeekday:1,entryHourUtc:0}, {sharpe:1}),
   row('best', 1, {entryWeekday:3,entryHourUtc:14}, {sharpe:4}),
   row('fixed', 2, {entryWeekday:5,entryHourUtc:8}, {sharpe:2}),
  ] };
  const src = fs.readFileSync(`${root}/src/components/HourSweepGridChart.vue`, 'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
- const env = {...bindings, defineProps: () => props};
+ let redraw;
+ const env = {...bindings, defineProps: () => props, watch: (_, update) => { redraw = update; }};
  const chart = new Function(...Object.keys(env), src + '\nreturn {draw,chartRef};')(...Object.values(env));
  const target = new Element('div', doc);
  chart.chartRef.value = target;
@@ -90,6 +115,11 @@ test('weekday × hour starts at best Sharpe, inspects on movement, and returns t
  assert.ok(labels().includes('Wed 14:00'));
  assert.ok(labels().includes('Sharpe 4.00'));
  assert.ok(labels().includes('Total $5.1k'));
+ props.colorBy = 'totalPnl';
+ redraw([props.rows, props.colorBy], [props.rows, 'sharpe']);
+ assert.ok(labels().includes('Fri 08:00'));
+ props.colorBy = 'sharpe';
+ redraw([props.rows, props.colorBy], [props.rows, 'totalPnl']);
  // Streaming results update the overview rather than pinning the first result.
  props.rows[0].sharpe = 5;
  chart.draw();

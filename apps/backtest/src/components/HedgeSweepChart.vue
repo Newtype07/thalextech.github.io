@@ -2,7 +2,7 @@
 import "./sweepChart.css";
 import { createSweepColors, DEFAULT_SWEEP_COLOR } from "../lib/sweepColors.js";
 import * as d3 from "d3";
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { buildHedgeSweep } from "../lib/hedgeSweep.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { appendSweepReadout, sweepPerformance } from "../lib/sweepReadout.js";
@@ -13,6 +13,7 @@ const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLO
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);
+const hedgeRows = computed(() => buildHedgeSweep(props.rows));
 let activeKey;
 const usd = value => formatPnlUsd(value, { compact: true });
 
@@ -20,7 +21,7 @@ function draw() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
-  const rows = buildHedgeSweep(props.rows);
+  const rows = hedgeRows.value;
   const svg = d3.select(host).append("svg").attr("viewBox", "36 4 728 781")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", "Hedge sweep orbits. More frequent hedging is inside. Ring thickness is completed-cycle P&L volatility. Filled share is the percentage of profitable cycles. Blue is positive mean P&L; red is negative. Select a ring to apply its setting.");
@@ -39,9 +40,8 @@ function draw() {
   const color = colors.color;
   const arc = d3.arc();
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
-  const best = rows.filter(row => Number.isFinite(colors.value(row)) && row.observations >= 2)
-    .reduce((winner, row) => !winner || (props.colorBy === "volatility" ? colors.value(row) < colors.value(winner) : colors.value(row) > colors.value(winner)) ? row : winner, null)
-    ?? rows.find(row => row.observations > 0);
+  const measuredRows = rows.filter(row => row.observations > 0);
+  const best = colors.best(measuredRows) ?? measuredRows[0];
   const readout = appendSweepReadout(plot);
   const arcs = [];
   const labels = [];
@@ -90,7 +90,10 @@ function draw() {
   fitTypography();
 }
 onMounted(draw);
-watch(() => [props.rows, props.colorBy], draw, { flush: "post" });
+watch(() => [props.rows, props.colorBy], ([, colorBy], [, previous]) => {
+  if (colorBy !== previous) activeKey = undefined;
+  draw();
+}, { flush: "post" });
 function exportPng(options = {}) {
   exportTitledChart({ ...options, svgEl: chartRef.value?.querySelector("svg"), background: "#090b0e" });
 }

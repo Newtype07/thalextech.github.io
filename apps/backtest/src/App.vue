@@ -670,6 +670,7 @@ const runSweep = async () => {
         averageEntryIv: run.summary.meanEntryImpliedVol,
         maxDrawdown: computeMaxDrawdown(run.cycleSummary),
         cycles: run.counts.closedCycles,
+        observations: weeklyReturns.length,
         returnOnNotional: run.summary.cumulativeReturnOnNotional,
         weeklyReturns,
       };
@@ -1849,6 +1850,7 @@ onUnmounted(() => {
           :cycle-rows="attributionCycleRows"
           :notional-usd="result?.summary?.initialInvestmentUsd"
           :underlying="underlying"
+          :hedge-enabled="result?.cycleSummary?.[0]?.hedgeEnabled"
         />
         <div v-else-if="mode === 'sweep'" class="sweepPanel">
           <div class="sweepStage" :aria-busy="sweepRunning">

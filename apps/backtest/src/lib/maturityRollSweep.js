@@ -1,5 +1,5 @@
 import { maturityConfigOverrides } from './backtestMaturities.js';
-import { mean } from './statistics.js';
+import { hasSweepObservations, sweepMetricValue } from './sweepColors.js';
 
 export const ROLL_DAYS = [1, 2, 3, 4, 5, 6, 7, 14, 30, 60, 90, 180];
 
@@ -22,12 +22,12 @@ export function buildMaturityRollSweep(rows, configs) {
   const cells = rolls.flatMap((rollDays, ringIndex) => maturities.map((maturity, sectorIndex) => {
     const plan = planned.get(`${maturity.value}|${rollDays}`);
     const row = plan && results.get(plan.key);
-    const pnl = (row?.weeklyReturns ?? []).map(cycle => cycle.pnl).filter(Number.isFinite);
     const cyclesPerYear = row?.annualizedCyclesPerYear;
-    const meanWeeklyPnl = pnl.length && Number.isFinite(cyclesPerYear) && cyclesPerYear > 0 ? mean(pnl) * cyclesPerYear / 52 : NaN;
-    return { ...plan, ...row, maturity, rollDays, ringIndex, sectorIndex, meanWeeklyPnl,
-      status: !plan ? 'invalid' : !row ? 'pending' : !Number.isFinite(meanWeeklyPnl) ? 'unavailable' : 'ready' };
+    const ready = row && Number.isFinite(cyclesPerYear) && cyclesPerYear > 0 && hasSweepObservations(row);
+    return { ...plan, ...row, maturity, rollDays, ringIndex, sectorIndex,
+      status: !plan ? 'invalid' : !row ? 'pending' : ready ? 'ready' : 'unavailable',
+      get meanWeeklyPnl() { return ready ? sweepMetricValue(row, 'meanPnl') * cyclesPerYear / 52 : NaN; },
+    };
   }));
-  const best = cells.filter(cell => cell.status === 'ready' && Number.isFinite(cell.sharpe)).reduce((winner, cell) => !winner || cell.sharpe > winner.sharpe ? cell : winner, null);
-  return { cells, maturities, rolls, best };
+  return { cells, maturities, rolls };
 }

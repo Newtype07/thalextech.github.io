@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildWeekdayHourSweep, weekdayHourSweepConfigs, SWEEP_WEEKDAYS } from '../src/lib/weekdayHourSweep.js';
+import { sweepMetricValue } from '../src/lib/sweepColors.js';
 
 test('color metrics distinguish median from mean and use sample P&L volatility', () => {
   const cells = buildWeekdayHourSweep([{
@@ -8,11 +9,11 @@ test('color metrics distinguish median from mean and use sample P&L volatility',
     weeklyReturns: [0, 0, 30, NaN].map(pnl => ({ pnl })),
   }]);
   const result = cells.find(cell => cell.key === '1-8').result;
-  assert.equal(result.meanPnl, 10);
-  assert.equal(result.medianPnl, 0);
-  assert.equal(result.volatility, Math.sqrt(300));
+  assert.equal(sweepMetricValue(result, 'meanPnl'), 10);
+  assert.equal(sweepMetricValue(result, 'medianPnl'), 0);
+  assert.equal(sweepMetricValue(result, 'volatility'), Math.sqrt(300));
   assert.equal(result.sharpe, 1.7);
-  assert.equal(result.winRate, 1 / 3);
+  assert.equal(sweepMetricValue(result, 'winRate'), 1 / 3);
 });
 
 test('day sweep runs every weekday and hour with matching data offsets', () => {
@@ -36,12 +37,9 @@ test('ring keeps Monday inside and Sunday outside regardless of result arrival o
   assert.equal(cells[0].result, null);
   const selected = cells.find(cell => cell.key === '5-8');
   assert.equal(selected.ring, 4);
-  assert.equal(selected.result.meanPnl, 20);
-  assert.equal(selected.result.observations, 3);
-  assert.equal(selected.result.config, friday.config);
+  assert.equal(selected.result, friday);
   assert.equal(cells.at(-1).ring, 6);
-  assert.equal(cells.at(-1).result.meanPnl, -200);
-  assert.equal(friday.meanPnl, undefined);
+  assert.equal(cells.at(-1).result, sunday);
 });
 
 test('zero P&L is a valid observation; missing data is not a zero cell', () => {
@@ -50,7 +48,7 @@ test('zero P&L is a valid observation; missing data is not a zero cell', () => {
     { config: { entryWeekday: 2, entryHourUtc: 0 }, weeklyReturns: [{ pnl: NaN }] },
     { config: { entryWeekday: -1, entryHourUtc: 0 }, weeklyReturns: [{ pnl: 500 }] },
   ]);
-  assert.equal(cells[0].result.meanPnl, 0);
+  assert.equal(sweepMetricValue(cells[0].result, 'meanPnl'), 0);
   assert.equal(cells.filter(cell => cell.result).length, 1);
 });
 

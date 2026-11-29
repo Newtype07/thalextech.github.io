@@ -30,7 +30,7 @@ test('best mean return sets the circle independently of best Sharpe and cumulati
   const model = buildStrikeDeltaSweep([highReturn, highSharpe]);
   assert.equal(model.bestReturn.delta, .45);
   assert.equal(model.bestReturn.meanPnl, 300);
-  assert.equal(model.bestSharpe.delta, .35);
+  assert.equal(model.petals.find(row => row.sharpe === 3).delta, .35);
 });
 
 test('butterfly settings use the varied wing delta and retain original configuration for apply', () => {
