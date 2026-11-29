@@ -67,10 +67,9 @@ const STRUCTURE_GROUPS = [
   { label: "Volatility", options: [
     { value: "straddle", label: "Straddle" },
     { value: "strangle", label: "Strangle" },
-    { value: "butterfly", label: "Iron butterfly" },
-    { value: "condor", label: "Iron condor" },
+    { value: "butterfly", label: "Butterfly" },
+    { value: "condor", label: "Condor" },
     { value: "calendar_spread", label: "Calendar spread" },
-    { value: "collar", label: "Collar" },
   ] },
   { label: "Directional", options: [
     { value: "call", label: "Call" },
@@ -78,7 +77,10 @@ const STRUCTURE_GROUPS = [
     { value: "call_spread", label: "Call spread" },
     { value: "put_spread", label: "Put spread" },
     { value: "risk_reversal", label: "Risk reversal" },
+  ] },
+  { label: "With underlying", options: [
     { value: "covered_call", label: "Covered call" },
+    { value: "collar", label: "Collar" },
   ] },
 ];
 const STRUCTURE_OPTIONS = STRUCTURE_GROUPS.flatMap(group => group.options);
@@ -1395,7 +1397,7 @@ onUnmounted(() => {
             </div>
             <div class="inst-field">
               <span class="inst-label">Maturity</span>
-              <div class="inst-choices maturity-choices" role="group" aria-label="Maturity">
+              <div class="inst-choices maturity-choices" :class="{ 'calendar-maturities': ui.structure === 'calendar_spread' }" role="group" aria-label="Maturity">
                 <button type="button"
                   v-for="m in maturityOptions"
                   :key="m.value"
@@ -2262,82 +2264,6 @@ onUnmounted(() => {
 }
 .delta-choices .inst-choice + .inst-choice {
   margin-left: -1px;
-}
-
-.structure-choices,
-.maturity-choices {
-  gap: 0;
-}
-.structure-choices .inst-choice,
-.maturity-choices .inst-choice {
-  font-family: inherit;
-  flex: 1;
-  border-radius: 0;
-}
-.structure-choices .inst-choice {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1.15;
-}
-.structure-choices .inst-choice:first-child,
-.maturity-choices .inst-choice:first-child {
-  border-radius: 3px 0 0 3px;
-}
-.structure-choices .inst-choice:last-child,
-.maturity-choices .inst-choice:last-child {
-  border-radius: 0 3px 3px 0;
-  border-left: none;
-}
-.structure-choices .inst-choice + .inst-choice,
-.maturity-choices .inst-choice + .inst-choice {
-  margin-left: -1px;
-}
-
-.structure-choices {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 4px;
-}
-.structure-choices .inst-choice {
-  margin: 0;
-  border-radius: 0;
-  border: 0;
-}
-.structure-choices .inst-choice:nth-child(3n + 2),
-.structure-choices .inst-choice:nth-child(3n + 3) {
-  margin-left: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
-}
-.structure-choices .inst-choice:nth-child(n + 4) {
-  margin-top: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.18);
-}
-
-.maturity-choices {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 4px;
-}
-.maturity-choices .inst-choice {
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-}
-.maturity-choices .inst-choice:nth-child(3n + 2),
-.maturity-choices .inst-choice:nth-child(3n + 3) {
-  margin-left: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
-}
-.maturity-choices .inst-choice:nth-child(n + 4) {
-  margin-top: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.18);
 }
 
 .weekday-choices .inst-choice {
@@ -3439,10 +3365,23 @@ onUnmounted(() => {
   overflow-y: auto;
   cursor: default;
 }
-#instrument-choices { --toolbar-menu-preferred-width: 670px; }
-#hedge-choices { --toolbar-menu-preferred-width: 500px; }
+#instrument-choices { --toolbar-menu-preferred-width: 410px; }
+#instrument-choices .inst-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+#instrument-choices .maturity-choices { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#instrument-choices .calendar-maturities { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#instrument-choices .delta-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#instrument-choices .inst-choice {
+  padding: 5px 6px;
+  text-align: center;
+  white-space: normal;
+}
+#instrument-choices .inst-choice:focus-visible { outline-offset: 0; }
+#entry-choices, #hedge-choices { --toolbar-menu-preferred-width: 500px; }
 #instrument-choices, #hedge-choices, #entry-choices { width: var(--toolbar-menu-width); }
-.toolbarChoices .inst-choices.maturity-choices { column-gap: 10px; }
 #entry-choices .inst-field + .inst-field { margin-top: 20px; }
 .toolbarChoices .inst-choices.entryWeekdays {
   display: grid;
@@ -3529,7 +3468,7 @@ onUnmounted(() => {
 .toolbarChoices-leave-active { pointer-events: none; }
 @media(prefers-reduced-motion: reduce) { .toolbarChoices-enter-active, .toolbarChoices-leave-active, .toolbarChoices .inst-choice { transition: none; } }
 .toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(6, max-content); gap: 4px 12px; }
-#hedge-choices .hourChoices { column-gap: 20px; }
+#entry-choices .hourChoices, #hedge-choices .hourChoices { column-gap: min(20px, 6%); }
 @media(max-width: 500px) {
   .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); }
   .toolbarChoices .inst-choices { column-gap: 14px; }
