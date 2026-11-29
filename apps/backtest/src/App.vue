@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import CycleHoverPanel from "./components/CycleHoverPanel.vue";
 import { computeZeroMtmContours } from "./lib/zeroMtmContours.js";
 import { blackScholesPrice } from "./lib/optionPricing.js";
@@ -13,8 +13,9 @@ import SweepResultsChart from "./components/SweepResultsChart.vue";
 import MaturityRollSweepChart from "./components/MaturityRollSweepChart.vue";
 import { maturityRollSweepConfigs } from "./lib/maturityRollSweep.js";
 import HedgeSweepChart from "./components/HedgeSweepChart.vue";
+import { createSweepResultBuffer } from "./lib/sweepResultBuffer.js";
 import SweepColorControls from "./components/SweepColorControls.vue";
-import { withSweepMetrics, SWEEP_COLOR_OPTIONS } from "./lib/sweepColors.js";
+import { SWEEP_COLOR_OPTIONS } from "./lib/sweepColors.js";
 import HedgeFrequencyBoxChart from "./components/HedgeFrequencyBoxChart.vue";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
@@ -442,12 +443,6 @@ const ivRvRangeLabel = computed(() => {
     ? `${formatIvRvRangeDate(range.start)} – ${formatIvRvRangeDate(range.end)}`
     : "No range";
 });
-const ivRvSourceLatestLabel = computed(() => {
-  const ts = ivRvSourceRows.value.at(-1)?.ts;
-  return Number.isFinite(ts)
-    ? `${new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
-    : "—";
-});
 const rvHourlyRows = computed(() =>
   buildHourlyParkinsonRows(ivRvSourceRows.value),
 );
@@ -517,9 +512,8 @@ const rvWeekdayInsights = computed(() =>
   summarizeRvWeekdayGroups(rvWeekdayGroups.value),
 );
 const sweepDimension = ref("entry_hour");
-const sweepResults = ref([]);
+const sweepResults = shallowRef([]);
 const sweepColorBy = ref("sharpe");
-const sweepDisplayResults = computed(() => sweepResults.value.map(withSweepMetrics));
 const sweepRunning = ref(false);
 const sweepProgress = ref("");
 const sweepTiming = ref(null);
@@ -948,6 +942,7 @@ const runSweep = async () => {
   const sweepMaxDteDays = Math.max(...configs.map(requiredQuoteDteDays));
   const sweepDataKey = `${requestedUnderlying}|${sweepHoursKey}|dte:${sweepMaxDteDays}`;
   const startedAt = performance.now();
+  let resultBuffer;
   try {
     const loadRequest = {
       start: DATA_RANGE_START,
@@ -957,7 +952,9 @@ const runSweep = async () => {
       dataRoot: requestedDataRoot,
     };
 
-    const progressiveResults = new Array(cells.length);
+    resultBuffer = createSweepResultBuffer(cells.length, rows => {
+      if (requestedUnderlying === underlying.value) sweepResults.value = rows;
+    });
     const buildSweepResult = (run, index) => {
       const cell = cells[index];
       const thisConfig = configs[index];
@@ -1004,9 +1001,8 @@ const runSweep = async () => {
         if (requestedUnderlying !== underlying.value) return;
         const row = buildSweepResult(run, index);
         if (row.cycles > 0 || row.rollDays != null) {
-          progressiveResults[index] = row;
+          resultBuffer.push(index, row);
         }
-        sweepResults.value = progressiveResults.filter(Boolean);
         sweepProgress.value = `Completed ${index + 1}/${cells.length} configurations`;
       },
     });
@@ -1026,6 +1022,7 @@ const runSweep = async () => {
       state.error = error?.message || "Sweep failed";
     }
   } finally {
+    resultBuffer?.flush();
     sweepRunning.value = false;
     if (requestedUnderlying !== underlying.value) sweepRerunPending = true;
     if (sweepRerunPending && mode.value === "sweep") {
@@ -2303,13 +2300,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           </button>
         </div>
         <div v-else-if="mode === 'iv-rv'" class="sweepHeader">
-          <div>
-            <div class="chartTitle">{{ underlying }} ATM IV vs Parkinson RV</div>
-            <div class="chartSubtitle">
-              Hourly source data through {{ ivRvSourceLatestLabel }} · RV uses the
-              {{ ivRvAlignForward ? "following" : "trailing" }} tenor window
-            </div>
-          </div>
           <div class="ivRvRangeInline">
             <span class="ivRvRangeLabel">{{ ivRvRangeLabel }}</span>
             <div class="ivRvRangeControl">
@@ -2343,11 +2333,13 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
               role="group"
               aria-label="Volatility tenor"
             >
+              <span class="studyControlLabel">Tenor</span>
               <button
                 v-for="tenor in IV_RV_TENORS"
                 :key="tenor"
                 type="button"
                 :class="{ active: ivRvTenor === tenor }"
+                :aria-pressed="ivRvTenor === tenor"
                 @click="ivRvTenor = tenor"
               >
                 {{ tenor }}D
@@ -2358,11 +2350,13 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
               role="group"
               aria-label="Chart sampling resolution"
             >
+              <span class="studyControlLabel">Sampling</span>
               <button
                 v-for="resolution in IV_RV_RESOLUTIONS"
                 :key="resolution"
                 type="button"
                 :class="{ active: ivRvResolution === resolution }"
+                :aria-pressed="ivRvResolution === resolution"
                 @click="ivRvResolution = resolution"
               >
                 {{ resolution }}h
@@ -2488,7 +2482,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             v-else-if="sweepResults.length"
             ref="sweepChartRef"
             class="sweepHistogram"
-            :rows="sweepDisplayResults"
+            :rows="sweepResults"
             :color-by="sweepColorBy"
             v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs } : {}"
             @select="applySweepResult"
@@ -2497,7 +2491,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
             No sweep results are available. Results include PnL, Sharpe,
             drawdown, and sample size.
           </div>
-          <SweepColorControls v-model="sweepColorBy" :rows="sweepDisplayResults" />
+          <SweepColorControls v-model="sweepColorBy" :rows="sweepResults" />
           <div v-if="sweepTiming" class="sweepPerformance">
             {{ sweepTiming.cells }} runs in
             {{ (sweepTiming.totalMs / 1000).toFixed(2) }}s · strategy
@@ -2566,13 +2560,15 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                     <button
                       type="button"
                       :class="{ active: rvHeatmapMetric === 'average' }"
+                      :aria-pressed="rvHeatmapMetric === 'average'"
                       @click="rvHeatmapMetric = 'average'"
                     >
-                      Avg
+                      Mean
                     </button>
                     <button
                       type="button"
                       :class="{ active: rvHeatmapMetric === 'median' }"
+                      :aria-pressed="rvHeatmapMetric === 'median'"
                       @click="rvHeatmapMetric = 'median'"
                     >
                       Median
@@ -2590,7 +2586,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                   </button>
                   <CopyChartButton class="rvScreenshotButton"
                     :disabled="ivRvLoading || !rvWeekdayInsights"
-                    title="Copy hourly RV heatmap to clipboard" text="Screenshot"
+                    title="Copy hourly RV heatmap to clipboard"
                     :render-png="saveRvHeatmap" @error="state.error = $event.message" />
                 </div>
               </div>
@@ -2608,8 +2604,8 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                 "
                 :measure-label="`${rvHeatmapMetric === 'median' ? 'Median' : 'Mean'} annualized hourly RV`"
                 :show-data-labels="showHeatmapDataLabels"
-                chart-title="HOURLY REALIZED VOLATILITY · WEEKDAY × UTC HOUR"
-                :methodology="`Method: ${rvHeatmapMetric === 'median' ? 'median' : 'mean'} annualized Parkinson RV within each UTC weekday/hour bucket; raw 1h observations.`"
+                chart-title="Hourly RV"
+
               />
             </section>
             <section class="rvChartSection rvBoxplotSection">
@@ -2624,12 +2620,14 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
                   />
                   <CopyChartButton class="rvScreenshotButton"
                     :disabled="ivRvLoading || !rvWeekdayInsights"
-                    title="Copy weekday RV boxplot to clipboard" text="Screenshot"
+                    title="Copy weekday RV boxplot to clipboard"
                     :render-png="saveRvBoxplot" @error="state.error = $event.message" />
                 </div>
               </div>
               <WeekdayRvBoxplot
                 ref="rvBoxplotRef"
+                chart-title="Weekday RV"
+                methodology=""
                 :groups="rvBoxplotGroups"
                 :loading="ivRvLoading"
               />
@@ -4564,6 +4562,21 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 @media(max-width: 960px) {
   .studyView .main { padding: 20px 16px; }
 }
+
+/* Study uses the same quiet text controls as the other views. */
+.studyView .sweepHeader { justify-content: center; gap: 12px 24px; padding: 0 0 10px; }
+.studyView .sweepControls { order: 0; justify-content: center; flex-wrap: wrap; gap: 20px; }
+.studyView .sweepHeader > .ivRvRangeInline { order: 1; }
+.studyView .sweepDimensionControl { height: 30px; padding: 0; gap: 4px; border: 0; border-radius: 0; background: transparent; }
+.studyView .sweepDimensionControl button, .studyView .rvScreenshotButton { height: 30px; border: 0; border-radius: 4px; padding: 6px 8px; background: transparent; color: #989da7; font: inherit; font-size: 12px; font-weight: 400; }
+.studyView .sweepDimensionControl button.active, .studyView .rvScreenshotButton.active,
+.studyView .sweepDimensionControl button:hover:not(:disabled), .studyView .rvScreenshotButton:hover:not(:disabled) { background: transparent; color: #f0f1f3; }
+.studyView .sweepDimensionControl button:focus-visible, .studyView .rvScreenshotButton:focus-visible { outline: none; background: #ffffff0d; color: #f0f1f3; }
+.studyControlLabel { color: #69717c; font-size: 11px; padding-right: 4px; }
+.studyView :deep(.styledSelect) { height: 30px; padding: 0; gap: 4px; border: 0; background: transparent; backdrop-filter: none; font: inherit; font-size: 12px; }
+.studyView :deep(.styledSelectLabel) { color: #69717c; font-size: 11px; }
+.studyView :deep(.styledSelectTrigger) { height: 30px; background: transparent; color: #989da7; font: inherit; }
+.studyView :deep(.styledSelectTrigger:hover), .studyView :deep(.styledSelectTrigger:focus-visible) { color: #f0f1f3; background: transparent; }
 
 /* Desktop charts share one viewport. Toolbars and status take their actual
    height; the SVG uses the remaining space and preserves its aspect ratio. */

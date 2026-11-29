@@ -5,7 +5,7 @@ import { buildMaturityRollSweep } from './maturityRollSweep.js';
 export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, colorBy = 'sharpe') {
   host.replaceChildren();
   const { cells, maturities, rolls } = buildMaturityRollSweep(rows, configs);
-  const svg = d3.select(host).append('svg').attr('viewBox', '0 0 1200 700')
+  const svg = d3.select(host).append('svg').attr('viewBox', '0 0 1200 560')
     .attr('font-family', '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr('role', 'img').attr('aria-label', 'Maturity by roll frequency. Sectors: maturity, shorter left to longer right. Rings: roll interval, daily inside. Colour: selected sweep metric. Select a cell to apply both settings.');
   const text = (value, x, y, color = '#858c97', size = 12, anchor = 'middle') => svg.append('text')

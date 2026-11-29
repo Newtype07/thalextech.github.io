@@ -8,17 +8,36 @@ export const SWEEP_COLOR_OPTIONS = [
   { value: 'volatility', label: 'Volatility' },
 ];
 
+// Results are immutable. Each metric is evaluated on first use and then kept
+// with its result; choosing Sharpe never sorts P&Ls to prepare other metrics.
 export function withSweepMetrics(row) {
-  const values = (row.weeklyReturns || []).map(cycle => cycle.pnl).filter(Number.isFinite);
-  const sorted = values.slice().sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
-  return { ...row, sweepMetrics: {
-    sharpe: values.length && Number.isFinite(row.sharpe) ? row.sharpe : NaN,
-    meanPnl: mean(values),
-    medianPnl: values.length ? values.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2 : NaN,
-    winRate: values.length ? values.filter(value => value > 0).length / values.length : NaN,
-    volatility: sampleStdDev(values),
-  } };
+  if (row.sweepMetrics) return row;
+  let values;
+  const sample = () => values ??= (row.weeklyReturns || []).map(cycle => cycle.pnl).filter(Number.isFinite);
+  const calculations = {
+    sharpe: () => Number.isFinite(row.sharpe) && (Number.isFinite(row.cycles) ? row.cycles > 0 : sample().length > 0) ? row.sharpe : NaN,
+    meanPnl: () => mean(sample()),
+    medianPnl: () => {
+      const sorted = sample().slice().sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
+      return sorted.length ? sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2 : NaN;
+    },
+    winRate: () => sample().length ? sample().filter(value => value > 0).length / sample().length : NaN,
+    volatility: () => sampleStdDev(sample()),
+  };
+  const sweepMetrics = {};
+  for (const [key, calculate] of Object.entries(calculations)) {
+    let ready = false, value;
+    Object.defineProperty(sweepMetrics, key, { enumerable: true, get() {
+      if (!ready) { value = calculate(); ready = true; }
+      return value;
+    } });
+  }
+  return { ...row, sweepMetrics };
 }
+
+// One palette per metric and immutable result snapshot. Chart redraws and the
+// shared legend reuse it; new snapshots can be collected with their caches.
+const paletteCache = new WeakMap();
 
 export function sweepMetricValue(row, metric = 'sharpe') {
   return row ? (row.sweepMetrics ?? withSweepMetrics(row).sweepMetrics)[metric] : NaN;
@@ -29,12 +48,22 @@ export function formatSweepMetric(value, metric = 'sharpe') {
 }
 
 export function createSweepColors(rows, metric = 'sharpe') {
+  let cached = paletteCache.get(rows);
+  if (!cached) { cached = new Map(); paletteCache.set(rows, cached); }
+  if (cached.has(metric)) return cached.get(metric);
   const value = row => sweepMetricValue(row, metric);
   const values = rows.map(value).filter(Number.isFinite);
   const lo = min(values) ?? 0, hi = max(values) ?? 0, mid = median(values) ?? 0;
-  const scale = lo === hi ? () => '#c5cbd1' : scaleDiverging(t => interpolateRdBu(.12 + .76 * (metric === 'volatility' ? 1 - t : t))).domain([lo, mid, hi]).clamp(true);
-  return { lo, hi, value, scale, label: SWEEP_COLOR_OPTIONS.find(option => option.value === metric)?.label ?? metric,
+  const rawScale = lo === hi ? () => '#c5cbd1' : scaleDiverging(t => interpolateRdBu(.12 + .76 * (metric === 'volatility' ? 1 - t : t))).domain([lo, mid, hi]).clamp(true);
+  const colors = new Map();
+  const scale = number => {
+    if (!colors.has(number)) colors.set(number, rawScale(number));
+    return colors.get(number);
+  };
+  const palette = { lo, hi, value, scale, label: SWEEP_COLOR_OPTIONS.find(option => option.value === metric)?.label ?? metric,
     color: row => Number.isFinite(value(row)) ? scale(value(row)) : '#353b44',
     format: row => formatSweepMetric(value(row), metric),
   };
+  cached.set(metric, palette);
+  return palette;
 }

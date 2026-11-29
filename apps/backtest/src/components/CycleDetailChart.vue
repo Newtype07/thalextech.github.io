@@ -297,7 +297,7 @@ const draw = () => {
     .append("title")
     .text((row) => {
       const trade = row.hedgeTrade
-        ? `\n${row.hedgeTrade.side.toUpperCase()} ${row.hedgeTrade.quantity.toFixed(4)} ${props.underlying} @ ${formatUsd(row.hedgeTrade.price)}${row.hedgeTrade.intrabar ? " (estimated intrabar fill; time within hour unknown)" : ""}`
+        ? `\n${row.hedgeTrade.side} ${row.hedgeTrade.quantity.toFixed(4)} ${props.underlying} @ ${formatUsd(row.hedgeTrade.price)}${row.hedgeTrade.intrabar ? " (estimated intrabar fill; time within hour unknown)" : ""}`
         : "";
       return `${formatTime(new Date(row.dateTime))}\nIndex ${formatUsd(row.indexPrice)}${trade}`;
     });

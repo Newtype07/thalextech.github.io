@@ -338,8 +338,8 @@ const draw = () => {
 
   appendPanelHeading({
     y: mapHeaderY,
-    title: "COMPARISON ·",
-    subtitle: "SHARPE SCATTER · X = WEEKLY PNL σ · Y = MEAN WEEKLY PNL · COLOR = CUMULATIVE PNL",
+    title: "Comparison ·",
+    subtitle: "Sharpe scatter · x = weekly PnL σ · y = mean weekly PnL · color = cumulative PnL",
   });
 
   const [minWeeklySigma = 0, maxWeeklySigma = 1] = d3.extent(

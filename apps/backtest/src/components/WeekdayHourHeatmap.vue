@@ -146,8 +146,7 @@ function render() {
       .attr("x", gridX)
       .attr("y", 17)
       .attr("fill", "#777d84")
-      .attr("letter-spacing", "1px")
-      .style("font", `${RV_CHART_TITLE_FONT_SIZE}px ${font}`)
+            .style("font", `${RV_CHART_TITLE_FONT_SIZE}px ${font}`)
       .text(props.chartTitle);
   }
   if (props.methodology) {

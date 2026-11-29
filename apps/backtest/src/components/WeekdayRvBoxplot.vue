@@ -15,11 +15,11 @@ const props = defineProps({
   loading: { type: Boolean, default: false },
   chartTitle: {
     type: String,
-    default: "HOURLY REALIZED VOLATILITY · DISTRIBUTION BY WEEKDAY",
+    default: "Weekday RV",
   },
   methodology: {
     type: String,
-    default: "Box = middle 50% · line = median · whiskers = 1.5× IQR · fill = mean RV",
+    default: "",
   },
   yAxisLabel: { type: String, default: "Annualized hourly RV" },
   loadingMessage: { type: String, default: "Loading weekday realized volatility…" },
@@ -123,7 +123,7 @@ function render() {
   }
 
   const layout = calculateRvPlotLayout(width);
-  const margin = { top: 66, right: width - layout.plotLeft - layout.plotWidth, bottom: 54, left: layout.plotLeft };
+  const margin = { top: props.methodology ? 66 : 44, right: width - layout.plotLeft - layout.plotWidth, bottom: 54, left: layout.plotLeft };
   const plotWidth = layout.plotWidth;
   const plotHeight = height - margin.top - margin.bottom;
   const x = d3.scaleBand()
@@ -141,15 +141,16 @@ function render() {
     .attr("x", margin.left)
     .attr("y", 18)
     .attr("fill", "#777d84")
-    .attr("letter-spacing", "1px")
-    .style("font", `${RV_CHART_TITLE_FONT_SIZE}px ${font}`)
+        .style("font", `${RV_CHART_TITLE_FONT_SIZE}px ${font}`)
     .text(props.chartTitle);
+  if (props.methodology) {
   svg.append("text")
     .attr("x", margin.left)
     .attr("y", 40)
     .attr("fill", "#9aa0a6")
     .style("font", `${RV_CHART_DESCRIPTION_FONT_SIZE}px ${font}`)
     .text(props.methodology);
+  }
 
   const chart = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
   chart.append("g")

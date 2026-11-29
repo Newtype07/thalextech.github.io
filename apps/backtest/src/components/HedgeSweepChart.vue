@@ -1,5 +1,5 @@
 <script setup>
-import { createSweepColors, sweepMetricValue, formatSweepMetric, SWEEP_COLOR_OPTIONS } from "../lib/sweepColors.js";
+import { createSweepColors } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
 import { buildHedgeSweep } from "../lib/hedgeSweep.js";

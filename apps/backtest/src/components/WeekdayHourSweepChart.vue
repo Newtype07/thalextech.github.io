@@ -25,7 +25,7 @@ function draw() {
   const colors = createSweepColors(props.rows, props.colorBy);
   const size = 800, cx = 400, cy = 365, inner = 92, outer = 320;
   const gap = .46, step = (Math.PI * 2 - gap) / 24, ringWidth = (outer - inner) / 7;
-  const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} 780`)
+  const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} 720`)
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", `Weekday and entry hour sweep in UTC. Color by ${metricLabel.value}.`);
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
@@ -97,8 +97,5 @@ defineExpose({ exportPng });
 .ringCanvas { width: min(100%, 820px, max(420px, calc(100dvh - 180px))); }
 .ringCanvas :deep(svg) { display: block; width: 100%; height: auto; }
 .ringCanvas :deep(path:focus) { outline: none; }
-.ringCanvas :deep(.colorOption:focus-visible) { outline: none; }
-.ringCanvas :deep(.colorOption:focus-visible rect) { stroke: #989da7; stroke-width: 1; }
-.ringCanvas :deep(.colorOption:hover text) { fill: #f0f1f3; }
 @media(max-width: 600px) { .ringCanvas { width: 100%; } }
 </style>

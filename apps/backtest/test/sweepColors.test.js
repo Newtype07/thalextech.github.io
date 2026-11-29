@@ -41,3 +41,20 @@ test('unavailable metrics are neutral and finite zeros remain valid', () => {
   assert.notEqual(colors.color(empty), colors.color(zero));
   assert.equal(formatSweepMetric(NaN), '—');
 });
+
+test('only requested metrics are evaluated and palettes survive redraws and switching back', () => {
+  let pnlReads = 0;
+  const rows = [withSweepMetrics({ sharpe: 2, cycles: 3, weeklyReturns: [-10, 0, 40].map(pnl => ({ get pnl() { pnlReads++; return pnl; } })) })];
+  assert.equal(pnlReads, 0);
+  const sharpe = createSweepColors(rows, 'sharpe');
+  sharpe.color(rows[0]);
+  assert.equal(pnlReads, 0, 'Sharpe comes from the engine without touching P&Ls');
+  const median = createSweepColors(rows, 'medianPnl');
+  assert.equal(median.value(rows[0]), 0);
+  assert.equal(pnlReads, 3);
+  assert.equal(createSweepColors(rows, 'medianPnl'), median, 'resizing/redrawing reuses the palette');
+  assert.equal(createSweepColors(rows, 'sharpe'), sharpe, 'switching back reuses the previous palette');
+  assert.equal(createSweepColors(rows, 'meanPnl').value(rows[0]), 10);
+  assert.equal(pnlReads, 3, 'new metrics reuse the finite sample already extracted');
+  assert.notEqual(createSweepColors(rows.slice(), 'sharpe'), sharpe, 'new result snapshots get a recalibrated scale');
+});
