@@ -3721,7 +3721,7 @@ onUnmounted(() => {
   .sweepView .sweepStage { height: auto; }
 }
 /* Configuration choices live in the toolbar's whitespace, without a menu surface. */
-.topBar { position: relative; z-index: 30; }
+.topBar { position: relative; z-index: 30; background: var(--color-bg); }
 .topBar .configPills { position: static; }
 .toolbarField { padding: 14px 8px; margin: -14px -8px; }
 .toolbarTrigger { position: relative; display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: visible; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -3734,7 +3734,7 @@ onUnmounted(() => {
   .toolbarTrigger::after { content: ""; position: absolute; top: 100%; left: -8px; right: -8px; height: 64px; }
 }
 .toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
-.toolbarChoices { position: absolute; z-index: 2; top: 100%; left: var(--toolbar-menu-left, 34px); right: 34px; container: toolbarChoices / inline-size; padding: 20px 0 28px; background: var(--color-bg); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
+.toolbarChoices { position: absolute; z-index: 2; top: 100%; left: 0; right: 0; container: toolbarChoices / inline-size; padding: 20px 34px 28px var(--toolbar-menu-left, 34px); background: var(--color-bg); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
 .toolbarChoices .inst-field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 12px 24px; margin: 0 0 14px; }
 .toolbarChoices .inst-label { margin: 0; color: #626974; font-size: 11px; font-weight: 400; letter-spacing: 0; }
 .toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 8px 26px; width: auto; overflow: visible; border: 0; border-radius: 0; }
@@ -3755,7 +3755,7 @@ onUnmounted(() => {
 .toolbarChoices-leave-active { transition: opacity 180ms ease; }
 .toolbarChoices-enter-from, .toolbarChoices-leave-to { opacity: 0; }
 .toolbarChoices-leave-active { pointer-events: none; }
-@media(max-width: 1280px) { .toolbarChoices { right: 22px; } }
+@media(max-width: 1280px) { .toolbarChoices { padding-right: 22px; } }
 @media(max-width: 600px) {
   .toolbarChoices { padding-top: 14px; max-height: calc(100dvh - 180px); }
   .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 18px; }
