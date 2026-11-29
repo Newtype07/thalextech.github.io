@@ -19,14 +19,18 @@ test("relative periods use asset coverage, including leap days and shorter histo
     start: new Date("2023-12-02T00:00:00Z"),
     end,
   });
+  assert.deepEqual(resolveBacktestPeriod({ id: "180d" }, { start, end }), {
+    start: new Date("2023-09-03T00:00:00Z"),
+    end,
+  });
   assert.deepEqual(resolveBacktestPeriod({ id: "12m" }, { start, end }), {
     start: new Date("2023-02-28T00:00:00Z"),
     end,
   });
   const shortStart = new Date("2024-02-01T10:00:00Z");
-  assert.deepEqual(resolveBacktestPeriod({ id: "90d" }, { start: shortStart, end }), {
+  assert.deepEqual(resolveBacktestPeriod({ id: "180d" }, { start: shortStart, end }), {
     start: shortStart,
     end,
   });
-  assert.equal(resolveBacktestPeriod({ id: "90d" }, null), null);
+  assert.equal(resolveBacktestPeriod({ id: "180d" }, null), null);
 });

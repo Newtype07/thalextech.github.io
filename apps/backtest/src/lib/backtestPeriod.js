@@ -2,7 +2,8 @@ const DAY_MS = 86_400_000;
 
 export const BACKTEST_PERIOD_PRESETS = [
   { id: "all", label: "All history" },
-  { id: "90d", label: "Last 90 days" },
+  { id: "90d", label: "Last 90 days", days: 90 },
+  { id: "180d", label: "Last 180 days", days: 180 },
   { id: "12m", label: "Last 12 months" },
 ];
 
@@ -38,8 +39,9 @@ export function resolveBacktestPeriod(selection, coverage) {
   const end = coverage.end;
   const endDay = new Date(`${utcDate(end)}T00:00:00.000Z`);
   let start;
-  if (selection.id === "90d") {
-    start = new Date(endDay.getTime() - 89 * DAY_MS);
+  const preset = BACKTEST_PERIOD_PRESETS.find(({ id }) => id === selection.id);
+  if (preset?.days) {
+    start = new Date(endDay.getTime() - (preset.days - 1) * DAY_MS);
   } else {
     const year = endDay.getUTCFullYear() - 1;
     const month = endDay.getUTCMonth();

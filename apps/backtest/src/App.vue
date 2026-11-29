@@ -1262,7 +1262,6 @@ const toolbarInstrument = computed(() => strategyLabels.value.instrument
   .replace(STRUCTURE_OPTIONS.find(option => option.value === ui.structure)?.label || "",
     (STRUCTURE_OPTIONS.find(option => option.value === ui.structure)?.label || "").toLowerCase()));
 let toolbarCloseTimer;
-const instrumentTrigger = ref(null);
 function cancelToolbarClose() {
   clearTimeout(toolbarCloseTimer);
 }
@@ -1277,18 +1276,6 @@ function showToolbar(name, field) {
   const label = field.querySelector(".toolbarTrigger .pillLabel, .toolbarTrigger .pillValue").getBoundingClientRect();
   field.style.setProperty("--toolbar-menu-anchor", `${label.left - bar.left}px`);
   openMenu.value = name;
-}
-function revealInstrumentFromBelow(event) {
-  if (openMenu.value || event.pointerType !== "mouse" || event.buttons || event.movementY >= 0) return;
-  if (event.target.closest("button, input, a, [role='button']")) return;
-  const trigger = instrumentTrigger.value;
-  const { left, right } = trigger.getBoundingClientRect();
-  if (event.clientX < left - 8 || event.clientX > right + 8) return;
-  const { bottom } = trigger.closest(".topBar").getBoundingClientRect();
-  // Observe the approach without placing an invisible hit target over the chart.
-  if (event.clientY >= bottom && event.clientY <= bottom + 110) {
-    showToolbar("instrument", trigger.closest(".toolbarField"));
-  }
 }
 function leaveToolbar(name, event) {
   if (event.buttons || event.currentTarget.querySelector(":focus-visible")) return;
@@ -1323,21 +1310,22 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @keydown.esc="closeToolbar(); clearCycleDetail()" @pointermove.passive="revealInstrumentFromBelow">
+  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @keydown.esc="closeToolbar(); clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
         <!-- Instrument -->
         <div
           class="toolbarField instrumentPill"
-          @pointerenter="revealToolbar('instrument', $event)"
+          @pointerenter="cancelToolbarClose()"
           @pointerleave="leaveToolbar('instrument', $event)"
           @focusin="revealToolbar('instrument', $event)"
           @focusout="blurToolbar('instrument', $event)"
           @keydown.esc.stop.prevent="dismissToolbar"
         >
-          <button ref="instrumentTrigger" type="button" class="toolbarTrigger instrumentTrigger"
+          <button type="button" class="toolbarTrigger instrumentTrigger"
             aria-controls="instrument-choices" :aria-expanded="openMenu === 'instrument'"
+            @pointerenter="revealToolbar('instrument', $event)"
             @click="revealToolbar('instrument', $event)">
             <span class="pillValue" :title="`${strategyLabels.chart} · ${chartSubtitle}`">{{ toolbarInstrument }}</span>
           </button>
@@ -1465,7 +1453,7 @@ onUnmounted(() => {
         <!-- Entry -->
         <div
           class="toolbarField entryPill"
-          @pointerenter="revealToolbar('entry', $event)"
+          @pointerenter="cancelToolbarClose()"
           @pointerleave="leaveToolbar('entry', $event)"
           @focusin="revealToolbar('entry', $event)"
           @focusout="blurToolbar('entry', $event)"
@@ -1473,6 +1461,7 @@ onUnmounted(() => {
         >
           <button type="button" class="toolbarTrigger"
             aria-controls="entry-choices" :aria-expanded="openMenu === 'entry'"
+            @pointerenter="revealToolbar('entry', $event)"
             @click="revealToolbar('entry', $event)">
           <span class="pillLabel">Entry</span>
           <span class="pillValue">{{ strategyLabels.entry }}</span>
@@ -1511,7 +1500,7 @@ onUnmounted(() => {
         <!-- Hedge -->
         <div
           class="toolbarField hedgePill"
-          @pointerenter="revealToolbar('hedge', $event)"
+          @pointerenter="cancelToolbarClose()"
           @pointerleave="leaveToolbar('hedge', $event)"
           @focusin="revealToolbar('hedge', $event)"
           @focusout="blurToolbar('hedge', $event)"
@@ -1519,6 +1508,7 @@ onUnmounted(() => {
         >
           <button type="button" class="toolbarTrigger"
             aria-controls="hedge-choices" :aria-expanded="openMenu === 'hedge'"
+            @pointerenter="revealToolbar('hedge', $event)"
             @click="revealToolbar('hedge', $event)">
           <span class="pillLabel">Hedge</span>
           <span class="pillValue">{{ strategyLabels.hedge }}</span>
@@ -1568,7 +1558,7 @@ onUnmounted(() => {
         <!-- Exit -->
         <div
           class="toolbarField exitPill"
-          @pointerenter="revealToolbar('exit', $event)"
+          @pointerenter="cancelToolbarClose()"
           @pointerleave="leaveToolbar('exit', $event)"
           @focusin="revealToolbar('exit', $event)"
           @focusout="blurToolbar('exit', $event)"
@@ -1576,6 +1566,7 @@ onUnmounted(() => {
         >
           <button type="button" class="toolbarTrigger"
             aria-controls="exit-choices" :aria-expanded="openMenu === 'exit'"
+            @pointerenter="revealToolbar('exit', $event)"
             @click="revealToolbar('exit', $event)">
           <span class="pillLabel">{{ ui.exitMode === "after_days" ? "Roll" : "Exit" }}</span>
           <span class="pillValue">{{ ui.exitMode === "after_days" ? `${ui.exitHoldDays}D` : strategyLabels.exit }}</span>
@@ -1674,13 +1665,14 @@ onUnmounted(() => {
           @error="state.error = $event.message" />
       </div>
       <div class="toolbarField periodPill"
-        @pointerenter="revealToolbar('period', $event)"
+        @pointerenter="cancelToolbarClose()"
         @pointerleave="leaveToolbar('period', $event)"
         @focusin="revealToolbar('period', $event)"
         @focusout="blurToolbar('period', $event)"
         @keydown.esc.stop.prevent="dismissToolbar">
         <button type="button" class="toolbarTrigger"
           aria-controls="period-choices" :aria-expanded="openMenu === 'period'"
+          @pointerenter="revealToolbar('period', $event)"
           @click="revealToolbar('period', $event)">
           <span class="pillLabel">Period</span>
           <span class="pillValue">{{ periodLabel }}</span>
@@ -1692,7 +1684,7 @@ onUnmounted(() => {
               <button v-for="{ id, label } in BACKTEST_PERIOD_PRESETS" :key="id" type="button"
                 class="inst-choice" :class="{ active: id === appliedPeriod.id }"
                 :aria-pressed="id === appliedPeriod.id"
-                :disabled="(id === '90d' || id === '12m') && !historyCoverage"
+                :disabled="id !== 'all' && !historyCoverage"
                 @click="selectPeriodPreset(id)">
                 {{ label }}
               </button>
@@ -1850,7 +1842,7 @@ onUnmounted(() => {
           ref="chartRef"
           :rows="attributionRows"
           :cycle-rows="attributionCycleRows"
-          :notional-usd="result?.summary?.initialInvestmentUsd"
+          :granularity="showDailyPnl ? 'daily' : 'cycle'"
           :underlying="underlying"
           :hedge-enabled="result?.cycleSummary?.[0]?.hedgeEnabled"
         />
@@ -3337,20 +3329,13 @@ onUnmounted(() => {
 .toolbarTrigger .pillValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .instrumentTrigger .pillValue { font-weight: 650; }
 .toolbarTrigger:hover .pillLabel, .toolbarTrigger[aria-expanded="true"] .pillLabel { color: #f1f2f5; }
-/* Each discovery strip follows its own trigger's column. Menus paint above
-   these invisible targets, so they cannot intercept the visible choices. */
-@media (hover: hover) and (pointer: fine) {
-  .toolbarTrigger::after { content: ""; position: absolute; top: 100%; left: -8px; right: -8px; height: 64px; }
-  .sweepView .toolbarTrigger::after { height: 20px; }
-}
 .toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
 .toolbarChoices {
   --toolbar-menu-width: min(var(--toolbar-menu-preferred-width, 460px), 100% - 2 * var(--toolbar-menu-gutter));
-  --toolbar-menu-offset: 8px;
+  --toolbar-menu-offset: 3px;
   --toolbar-menu-max-height: calc(100dvh - 100% - var(--toolbar-menu-offset) - var(--toolbar-menu-gutter));
   position: absolute;
   z-index: 2;
-  /* Keep a pointer path along the trigger strips above the open card. */
   top: calc(100% + var(--toolbar-menu-offset));
   left: clamp(var(--toolbar-menu-gutter), var(--toolbar-menu-anchor), 100% - var(--toolbar-menu-gutter) - var(--toolbar-menu-width));
   width: max-content;

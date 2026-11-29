@@ -1,6 +1,6 @@
 const DAY_SECONDS = 86_400;
 
-const utcDayTs = (value) => {
+export const utcDayTs = (value) => {
   const timestamp = value instanceof Date
     ? value.getTime() / 1_000
     : Number(value);

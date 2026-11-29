@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAttributionChart } from '../src/lib/attributionChart.js';
+import { buildAttributionChart, buildDailyAttributionPoints } from '../src/lib/attributionChart.js';
+import { buildDailyPnlRows } from '../src/lib/dailyPnl.js';
 test('strategy index uses PnL on notional while underlying index uses price returns', () => {
   const rows = [
     { ts: 1, indexPrice: 100000, cumulativeTotalPnlUsd: 0 },
@@ -139,6 +140,23 @@ test('composition bands add signed contributions and retain immaterial IV in the
   assert.equal(layers[2].visible, false);
   timeline[1].cumulativeIvMtmPnlUsd = 1;
   assert.equal(buildAttributionComposition(timeline)[2].visible, true);
+});
+
+test('daily attribution uses the last UTC mark and matches cumulative backtest PnL', () => {
+  const timestamp = time => Date.parse(time) / 1000;
+  const timeline = [
+    { ts: timestamp('2026-09-04T08:00:00Z'), cumulativeTotalPnlUsd: 1, cumulativeGammaThetaEntryIvPnlUsd: 2 },
+    { ts: timestamp('2026-09-04T23:00:00Z'), cumulativeTotalPnlUsd: 5, cumulativeGammaThetaEntryIvPnlUsd: 8 },
+    { ts: timestamp('2026-09-06T08:00:00Z'), cumulativeTotalPnlUsd: 3, cumulativeGammaThetaEntryIvPnlUsd: 7 },
+  ];
+  const [zero, ...points] = buildDailyAttributionPoints(timeline);
+  const equity = new Map(buildDailyPnlRows({ rows: timeline }).map(row => [row.dayTs, row.endingEquityUsd]));
+  assert.equal(zero.cumulativeTotalPnlUsd, 0);
+  assert.equal(zero.ts, timestamp('2026-09-04T00:00:00Z'));
+  assert.deepEqual(points.map(point => point.cumulativeGammaThetaEntryIvPnlUsd), [8, 7]);
+  assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [5, 3]);
+  assert.ok(points.every(point => point.cumulativeTotalPnlUsd === equity.get(point.ts)));
+  assert.deepEqual(buildDailyAttributionPoints([]), []);
 });
 
 test('volatility display cutoff compares magnitudes and skips numerical noise', async () => {

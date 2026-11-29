@@ -5,6 +5,7 @@ import { exportTitledChart } from "../lib/exportTitledChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { pnlBarSlots } from "../lib/pnlBarSlots.js";
 import { equityDrawdown } from "../lib/equityDrawdown.js";
+import { pnlTimeTicks } from "../lib/pnlTimeTicks.js";
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
@@ -87,10 +88,9 @@ function draw() {
   svg.append("circle").attr("cx", x(last.time)).attr("cy", y(last.value)).attr("r", 3).attr("fill", "#f0f1f3");
   svg.append("text").attr("x", right + 12).attr("y", y(last.value) + 5)
     .attr("font-size", small ? 13 : 17).attr("font-weight", 600).attr("fill", "#f0f1f3").text(compactUsd(last.value));
-  const years = d3.utcYear.range(start, new Date(+end + 1));
-  const ticks = years.length && +end - +start > 365 * 86400000 ? years : x.ticks(small ? 3 : 5);
-  ticks.forEach(time => labels.append("text").attr("x", x(time)).attr("y", height - 12)
-    .attr("text-anchor", "middle").text(d3.utcFormat(years.length && +end - +start > 365 * 86400000 ? "%Y" : "%b %y")(time)));
+  pnlTimeTicks(x, Math.max(2, Math.floor((right - left) / 115))).forEach(({ time, label }) =>
+    labels.append("text").attr("x", x(time)).attr("y", height - 12)
+      .attr("text-anchor", "middle").text(label));
 
   // A separate symmetric scale keeps cycle gains/losses legible without
   // implying their heights share the cumulative PnL scale above.

@@ -1,3 +1,5 @@
+import { utcDayTs } from "./dailyPnl.js";
+
 // Entry-IV attribution holds each leg's IV fixed at entry for gamma–theta and
 // delta. The difference from the observed mark goes to IV mark-to-market. The
 // difference vanishes when the leg settles to intrinsic value at expiry.
@@ -92,11 +94,27 @@ export function orderAttributionCycles(cycles, order) {
   });
 }
 
-// Accumulate complete weeks after sorting; unavailable ordering metrics stay at
+// The portfolio timeline is chronological and cumulative. Keep the last
+// observation per UTC day, including the final mark of a partial day.
+export function buildDailyAttributionPoints(timeline) {
+  const byDay = new Map();
+  for (const row of timeline) {
+    if (!Number.isFinite(row.ts) || !Number.isFinite(row.cumulativeTotalPnlUsd)) continue;
+    const ts = utcDayTs(row.ts);
+    byDay.set(ts, { ...row, ts });
+  }
+  const firstDay = byDay.keys().next().value;
+  if (firstDay === undefined) return [];
+  const zero = Object.fromEntries(CUMULATIVE_ATTRIBUTION_FIELDS.map(([, key]) => [key, 0]));
+  return [{ ts: firstDay, ...zero }, ...byDay.values()];
+}
+
+// Accumulate complete cycles after sorting; unavailable ordering metrics stay at
 // the right and still contribute to the final portfolio totals.
 export function buildOrderedCumulativeAttribution(cycles, order) {
   const key = order === "time" ? "exitTs" : ATTRIBUTION_ORDERS.find(option => option.value === order)?.key;
-  const ordered = orderAttributionCycles(cycles, order);
+  const ordered = orderAttributionCycles(cycles.filter(row =>
+    Number.isFinite(row.entryTs) && Number.isFinite(row.exitTs) && Number.isFinite(row.totalPnlUsd)), order);
   if (!key || !ordered.length) return [];
   const sums = Object.fromEntries(CUMULATIVE_ATTRIBUTION_FIELDS.map(([, cumulative]) => [cumulative, 0]));
   const points = [{ rank: 0, ts: ordered[0].entryTs, axisValue: ordered[0][key], ...sums }];

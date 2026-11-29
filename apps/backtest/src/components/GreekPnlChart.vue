@@ -2,14 +2,15 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
-import { ATTRIBUTION_ORDERS, buildAttributionChart, buildOrderedCumulativeAttribution, buildAttributionComposition, deltaPnlLabel } from "../lib/attributionChart.js";
+import { ATTRIBUTION_ORDERS, buildDailyAttributionPoints, buildOrderedCumulativeAttribution, buildAttributionComposition, deltaPnlLabel } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
+import { pnlTimeTicks } from "../lib/pnlTimeTicks.js";
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
   cycleRows: { type: Array, default: () => [] },
   underlying: { type: String, default: "BTC" },
-  notionalUsd: Number,
+  granularity: { type: String, default: "cycle" },
   hedgeEnabled: Boolean,
 });
 const chartRef = ref(null);
@@ -85,9 +86,12 @@ function draw() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
-  const { cycles: chronological } = buildAttributionChart([], props.cycleRows, props.notionalUsd);
   const ordering = ATTRIBUTION_ORDERS.find(option => option.value === order.value) || ATTRIBUTION_ORDERS[0];
   const isTime = ordering.value === "time";
+  const daily = isTime && props.granularity === "daily";
+  const points = daily
+    ? buildDailyAttributionPoints(props.rows)
+    : buildOrderedCumulativeAttribution(props.cycleRows, ordering.value);
   const bounds = host.getBoundingClientRect();
   const width = Math.max(320, bounds.width);
   const height = Math.max(500, bounds.height);
@@ -97,7 +101,7 @@ function draw() {
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${width} ${height}`)
     .attr("width", "100%").attr("height", "100%").attr("font-family", FONT)
     .attr("role", "img");
-  if (!chronological.length) {
+  if (!points.length) {
     svg.attr("aria-label", "No attribution data");
     svg.append("text").attr("x", width / 2).attr("y", height / 2).attr("text-anchor", "middle")
       .attr("fill", muted).attr("font-size", 12).text("No attribution data");
@@ -105,22 +109,19 @@ function draw() {
   }
   const label = (text, px, py, color = muted, size = 12) => svg.append("text")
     .attr("x", px).attr("y", py).attr("fill", color).attr("font-size", size).text(text);
-  const points = buildOrderedCumulativeAttribution(chronological, ordering.value);
   const layers = buildAttributionComposition(points).filter(layer => layer.visible).map(layer => {
     const series = GREEK_SERIES.find(series => series.key === layer.key);
     return { ...layer, ...series, label: series.label ?? deltaPnlLabel(props.hedgeEnabled) };
   });
   const contributions = layers.length ? ` Bands show ${layers.map(layer => layer.label).join(", ")}.` : "";
-  svg.attr("aria-label", `Cumulative P&L attribution ordered by ${ordering.label}, in USD.${contributions} The white line shows total strategy P&L.`);
+  svg.attr("aria-label", `Cumulative P&L attribution ordered by ${ordering.label}, in USD.${daily ? " One step per UTC day." : ""}${contributions} The white line shows total strategy P&L.`);
   if (isTime) {
     const startTs = points[0].ts;
     const endTs = points.at(-1).ts;
     const x = d3.scaleUtc().domain([new Date(startTs * 1000), new Date((endTs > startTs ? endTs : startTs + 86400) * 1000)]).range([left, right]);
     drawAttributionSeries(svg, points, layers, x, row => x(new Date(row.ts * 1000)), height, small);
-    const years = d3.utcYear.range(x.domain()[0], new Date((endTs + 1) * 1000));
-    const useYears = endTs - startTs > 365 * 86400 && years.length;
-    (useYears ? years : x.ticks(small ? 3 : 6)).forEach(time =>
-      label(d3.utcFormat(useYears ? "%Y" : "%b %y")(time), x(time), height - 8)
+    pnlTimeTicks(x, Math.max(2, Math.floor((right - left) / 115))).forEach(({ time, label: date }) =>
+      label(date, x(time), height - 8)
         .attr("text-anchor", "middle"));
     return;
   }
@@ -168,7 +169,7 @@ function draw() {
 }
 onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(exportContainerRef.value); });
 onBeforeUnmount(() => resizeObserver?.disconnect());
-watch(() => [props.rows, props.cycleRows, props.notionalUsd, props.underlying, props.hedgeEnabled, order.value], draw, { flush: "post" });
+watch(() => [props.rows, props.cycleRows, props.granularity, props.underlying, props.hedgeEnabled, order.value], draw, { flush: "post" });
 function exportPng({ filename = "greek-pnl-attribution.png", scale = 4, padding = 24, title = "", subtitle = "", source = "", metrics = [], onBlob, onError } = {}) {
   const svgEl = exportContainerRef.value?.querySelector("svg");
   exportTitledChart({ svgEl, onBlob, onError, title, subtitle, source, metrics, filename, scale, padding, background: "#090b0e" });
