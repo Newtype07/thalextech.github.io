@@ -1,3 +1,5 @@
+import { visitIntrabarPrices } from "./intrabarPath.js";
+
 export const buildDecisionTimes = (plan, config) => {
   const times = new Set();
   const intervalMs =
@@ -42,103 +44,89 @@ export const advanceHedgePosition = ({
   };
 };
 
-// Freeze opening delta and gamma for one bar. The sign of gamma determines
-// whether a buy or sell trigger is above the open; price direction does not.
-export const toleranceTriggers = ({ open, delta, gamma, quantity, tolerance, high, low }) => {
-  if (![open, delta, gamma, quantity, tolerance, high, low].every(Number.isFinite)
-    || open <= 0 || low <= 0 || low > open || high < open || tolerance <= 0
-    || Math.abs(gamma) < 1e-14) return [];
-  const netDelta = delta + quantity;
-  return [-tolerance, tolerance].map((boundary) => ({
-    price: open + (boundary - netDelta) / gamma,
-    netDelta: boundary,
-    targetQuantity: quantity - boundary,
-  })).filter(({ price }) => Number.isFinite(price) && price >= low && price <= high);
-};
-
-// Opening delta/gamma define intrabar limits. The primary replay assumes the
-// nearest touched limit first, then a reversal toward the opposite extreme.
-// An opening fill counts toward the maximum of two hedge trades per hour.
-export const createHedgeReplay = ({ plan, config, intrabarPath = null }) => {
-  const toleranceMode = config.hedgeMode === "tolerance";
-  const intrabarMode = toleranceMode;
-  const scheduled = new Set(toleranceMode ? [] : buildDecisionTimes(plan, config).map(date => date.getTime() / 1000));
-  const tolerance = config.hedgeDeltaTolerance * plan.optionQuantityBtc;
+export const createHedgeReplay = ({ plan, config }) => {
+  const thresholdMode = config.hedgeMode === "threshold";
+  const intrabar = config.hedgeEnabled && !plan.underlyingQuantity
+    && (thresholdMode || config.hedgeMode === "tolerance");
+  const scheduled = new Set(intrabar ? [] : buildDecisionTimes(plan, config).map(date => date.getTime() / 1000));
+  const band = config.hedgeDeltaTolerance * plan.optionQuantityBtc;
+  const threshold = config.hedgeDeltaThreshold * plan.optionQuantityBtc;
+  const period = config.hedgeThresholdPeriodHours * 3600;
+  const seconds = config.hedgeMonitorSeconds ?? 60;
   let state = { quantity: 0, previousPrice: null, pnlUsd: 0 };
-  let previousTs = null;
+  let pending, previousTs, breachSince;
   return (row, risk = {}) => {
-    const isEntry = row.ts === plan.entryTs;
-    const isExit = row.ts === plan.exitTs;
     const trades = [];
-    const validPrice = Number.isFinite(row.indexPrice) && row.indexPrice > 0;
-    const dataGap = previousTs != null && toleranceMode && row.ts - previousTs !== 3_600;
-    previousTs = row.ts;
-    if (!validPrice) return {
-      hedgePnlUsd: state.pnlUsd, hedgeQuantity: state.quantity,
-      hedgeTrades: trades, hedgeTrade: null, invalidPrice: true, dataGap,
-    };
-    const execute = (price, targetQuantity, reason, netDeltaBefore) => {
+    let hedgeCostUsd = 0, intrabarGammaPnlUsd = 0;
+    const execute = (price, targetQuantity, reason, ts, netDeltaBefore) => {
       state = advanceHedgePosition({ ...state, indexPrice: price, targetQuantity });
-      if (state.trade) trades.push({
-        ...state.trade, ts: row.ts, reason, intrabar: reason === "tolerance_trigger",
-        netDeltaBefore, netDeltaAfter: Number.isFinite(netDeltaBefore) ? 0 : null,
-      });
+      if (!state.trade) return;
+      const cost = state.trade.quantity * price * (config.hedgeCostBps ?? 0) / 10000;
+      state.pnlUsd -= cost;
+      hedgeCostUsd += cost;
+      trades.push({ ...state.trade, ts, reason, intrabar: reason === "tolerance_trigger",
+        netDeltaBefore, netDeltaAfter: Number.isFinite(netDeltaBefore) ? 0 : null });
     };
-    execute(row.indexPrice, state.quantity, "mark");
-    if (plan.underlyingQuantity > 0) {
-      execute(row.indexPrice, isExit ? 0 : plan.underlyingQuantity, isExit ? "exit" : "entry");
-    } else if (config.hedgeEnabled) {
-      const netDelta = risk.delta + state.quantity;
-      if (isExit) execute(row.indexPrice, 0, "exit", netDelta);
-      else if (Number.isFinite(risk.delta)
-        && (toleranceMode
-          ? isEntry || Math.abs(netDelta) >= tolerance
-          : scheduled.has(row.ts))) {
-        execute(row.indexPrice, -risk.delta, isEntry ? "entry" : toleranceMode ? "tolerance_open" : "scheduled", netDelta);
+    const dataGap = intrabar && previousTs != null && row.ts - previousTs !== 3600;
+    const priorTs = previousTs;
+    previousTs = row.ts;
+    const invalidPrice = !(Number.isFinite(row.indexPrice) && row.indexPrice > 0);
+    if (pending && !dataGap && !invalidPrice) {
+      const { bar, delta, gamma } = pending;
+      const close = Number.isFinite(bar.close) && bar.close > 0 ? bar.close : row.indexPrice;
+      const high = Math.max(bar.high, close), low = Math.min(bar.low, close);
+      const openingQuantity = state.quantity;
+      const maxNet = Math.max(...[low, high].map(price =>
+        Math.abs(delta + openingQuantity + gamma * (price - bar.indexPrice))));
+      if (thresholdMode || maxNet >= band) {
+        visitIntrabarPrices({ ...bar, high, low }, close, seconds, config.hedgePathSeed ?? 1, (price, ts) => {
+          const optionDelta = delta + gamma * (price - bar.indexPrice);
+          const net = optionDelta + state.quantity;
+          if (band > 0 && Math.abs(net) >= band) {
+            execute(price, -optionDelta, "tolerance_trigger", ts, net);
+            intrabarGammaPnlUsd -= net * (row.indexPrice - price);
+            breachSince = null;
+          } else if (thresholdMode) {
+            if (Math.abs(net) <= threshold) breachSince = null;
+            else breachSince ??= ts;
+          }
+        });
+      }
+    } else breachSince = null;
+    pending = null;
+    const exit = row.ts === plan.exitTs;
+    const missingHedgeRange = intrabar && !exit && !(Number.isFinite(row.low) && Number.isFinite(row.high)
+      && row.low > 0 && row.low <= row.indexPrice && row.high >= row.indexPrice);
+    const missingHedgeRisk = intrabar && !exit && ![risk.delta, risk.gamma].every(Number.isFinite);
+    if (!invalidPrice) {
+      execute(row.indexPrice, state.quantity, "mark", row.ts);
+      const net = risk.delta + state.quantity;
+      let reason;
+      if (exit) reason = "exit";
+      else if (plan.underlyingQuantity > 0) reason = "entry";
+      else if (config.hedgeEnabled && Number.isFinite(net)) {
+        if (row.ts === plan.entryTs) reason = "entry";
+        else if (!intrabar && scheduled.has(row.ts)) reason = "scheduled";
+        else if (intrabar && band > 0 && Math.abs(net) >= band) reason = "tolerance_open";
+        else if (thresholdMode && Math.abs(net) > threshold) {
+          breachSince ??= row.ts;
+          const due = config.hedgeThresholdTiming === "scheduled"
+            ? Math.floor((row.ts - plan.entryTs) / period) > Math.floor((priorTs - plan.entryTs) / period)
+            : row.ts - breachSince >= period;
+          if (due) reason = "threshold";
+        } else if (thresholdMode) breachSince = null;
+      }
+      if (reason) {
+        execute(row.indexPrice, exit ? 0 : plan.underlyingQuantity || -risk.delta, reason, row.ts, net);
+        breachSince = null;
+      }
+      if (intrabar && !exit && !missingHedgeRange && !missingHedgeRisk) {
+        pending = { bar: row, delta: risk.delta, gamma: risk.gamma };
       }
     }
-    const marked = { hedgePnlUsd: state.pnlUsd, hedgeQuantity: state.quantity };
-    let ambiguous = false;
-    const missingRange = intrabarMode && config.hedgeEnabled && !isExit
-      && !([row.high, row.low].every(Number.isFinite)
-        && row.low > 0 && row.low <= row.indexPrice && row.high >= row.indexPrice);
-    if (intrabarMode && config.hedgeEnabled && !isExit && !(plan.underlyingQuantity > 0)
-      && row.ts + 3_600 <= plan.exitTs && !missingRange) {
-      const triggers = toleranceTriggers({
-        open: row.indexPrice, high: row.high, low: row.low,
-        delta: risk.delta, gamma: risk.gamma, quantity: state.quantity, tolerance,
-      });
-      ambiguous = triggers.length > 1;
-      if (triggers.length && trades.length < 2) {
-        const nearest = [...triggers].sort((a, b) =>
-          Math.abs(a.price - row.indexPrice) - Math.abs(b.price - row.indexPrice)
-            || a.price - b.price);
-        const firstDirection = intrabarPath === "high_first" ? 1 : -1;
-        const trigger = intrabarPath
-          ? triggers.find(trigger => (trigger.price - row.indexPrice) * firstDirection >= 0) || nearest[0]
-          : nearest[0];
-        execute(trigger.price, trigger.targetQuantity, "tolerance_trigger", trigger.netDelta);
-        // Keep opening risk fixed, but include the newly flattened hedge when
-        // solving the next boundary. Only the opposite path leg can fill again.
-        if (ambiguous && trades.length < 2) {
-          const extreme = trigger.price > row.indexPrice ? row.low : row.high;
-          const direction = Math.sign(extreme - trigger.price);
-          const next = toleranceTriggers({
-            open: row.indexPrice, high: row.high, low: row.low,
-            delta: risk.delta, gamma: risk.gamma, quantity: state.quantity, tolerance,
-          }).filter(candidate => (candidate.price - trigger.price) * direction > 1e-10
-            && (extreme - candidate.price) * direction >= -1e-10)
-            .sort((a, b) => Math.abs(a.price - trigger.price) - Math.abs(b.price - trigger.price))[0];
-          if (next) execute(next.price, next.targetQuantity, "tolerance_trigger", next.netDelta);
-        }
-      }
-    }
-    return {
-      ...marked, intervalEndHedgeQuantity: state.quantity,
-      hedgeTrades: trades, hedgeTrade: trades[0] || null,
-      ambiguousHedgeBar: ambiguous, missingHedgeRange: missingRange, dataGap,
-      missingHedgeRisk: toleranceMode && config.hedgeEnabled && !isExit
-        && !(intrabarMode ? [risk.delta, risk.gamma] : [risk.delta]).every(Number.isFinite),
-    };
+    return { hedgePnlUsd: state.pnlUsd, hedgeQuantity: state.quantity,
+      intervalEndHedgeQuantity: state.quantity, hedgeCostUsd, intrabarGammaPnlUsd,
+      hedgeTrades: trades, hedgeTrade: trades[0] || null, dataGap, invalidPrice,
+      missingHedgeRange, missingHedgeRisk };
   };
 };

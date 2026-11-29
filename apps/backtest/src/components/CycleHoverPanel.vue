@@ -60,7 +60,7 @@ function draw() {
   const bands = pairedContourBands(contourRows);
   const contourLines = buildContourPolylines(contourRows, "base");
   const trades = rows.flatMap(row => (row.hedgeTrades || (row.hedgeTrade ? [row.hedgeTrade] : []))
-    .map(trade => ({ ...trade, ts: row.ts }))).filter(trade => Number.isFinite(trade.price));
+    .map(trade => ({ ...trade, ts: trade.ts ?? row.ts }))).filter(trade => Number.isFinite(trade.price));
   const values = [
     ...rows.map(row => row.indexPrice),
     ...trades.map(trade => trade.price),

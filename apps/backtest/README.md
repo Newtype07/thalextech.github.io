@@ -299,3 +299,13 @@ cycles by the selected metric, then accumulate their contributions with equally
 spaced cycles on the x-axis. Tick labels show the ordering metric (percent return
 or vol points). Missing ordering metrics remain at the end and are counted
 explicitly; those cycles still contribute to the final totals.
+
+### Hourly delta hedge replay
+
+Tolerance hedging uses a reproducible simulated intrahour tape. The model matches the opening and closing prices within the hourly range and uses the Garman–Klass range and endpoint variance estimate (in price units) to select a one-second Brownian template. A piecewise linear transformation pins the template to the candle's open, high, low and close. If the close is unavailable, the next hourly mark supplies it. Missing ranges, missing Greeks and gaps skip the affected intrabar simulation.
+
+The replay monitors that tape every `hedgeMonitorSeconds` (default 60), freezes the opening option delta and gamma, and executes each detected breach at the sampled price. The next hour inherits the resulting position. Fees use `hedgeCostBps` per side (default 0). The detail ledger records simulated trade times and quantities. The cycle reports turnover, fees and the incremental gross hedge P&L relative to holding the opening hedge. A run uses one path per candle. Vary `hedgePathSeed` to measure sensitivity to that choice.
+
+The CLI and config also support `hedgeMode: "threshold"`. The inner threshold defaults to 0.05 times the option quantity. The outer tolerance defaults to 0.25 and can be disabled with zero. With timer timing, a monitored return inside the inner band or an outer fill resets the breach clock. With scheduled timing, the threshold is checked at period boundaries anchored to entry. Both execute inner-threshold trades at hourly marks.
+
+Run `node scripts/validate-intrabar-hedge.mjs` to compare against minute-monitored hedges on independent one-second Brownian paths across consecutive hours. Intrabar volatility dynamics and the accuracy of frozen Greeks near expiry require separate validation on market data.

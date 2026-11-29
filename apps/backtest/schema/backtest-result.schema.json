@@ -113,12 +113,13 @@
         "hedgeMode": {
           "enum": [
             "time",
-            "tolerance"
+            "tolerance",
+            "threshold"
           ]
         },
         "hedgeDeltaTolerance": {
           "type": "number",
-          "exclusiveMinimum": 0
+          "minimum": 0
         },
         "exitMode": {
           "enum": [
@@ -205,6 +206,35 @@
         },
         "includeGreekAttribution": {
           "type": "boolean"
+        },
+        "hedgeDeltaThreshold": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "hedgeThresholdPeriodHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 168
+        },
+        "hedgeThresholdTiming": {
+          "enum": [
+            "timer",
+            "scheduled"
+          ]
+        },
+        "hedgeCostBps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "hedgeMonitorSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "hedgePathSeed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
         }
       },
       "required": [
@@ -234,7 +264,13 @@
         "structure",
         "targetDelta",
         "wingDelta",
-        "includeGreekAttribution"
+        "includeGreekAttribution",
+        "hedgeDeltaThreshold",
+        "hedgeThresholdPeriodHours",
+        "hedgeThresholdTiming",
+        "hedgeCostBps",
+        "hedgeMonitorSeconds",
+        "hedgePathSeed"
       ]
     },
     "report": {
@@ -379,8 +415,7 @@
             "notionalUsdPerCycle",
             "btcQuantity",
             "maxDrawdownUsd",
-            "sizingMode",
-            "hedgePathScenarios"
+            "sizingMode"
           ],
           "properties": {
             "finalEquityUsd": {
@@ -500,103 +535,6 @@
                 "notional",
                 "btc"
               ]
-            },
-            "hedgePathScenarios": {
-              "oneOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "high_first",
-                    "low_first"
-                  ],
-                  "properties": {
-                    "high_first": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": [
-                        "pnlUsd",
-                        "ambiguousBars",
-                        "missingRangeBars",
-                        "missingRiskBars"
-                      ],
-                      "properties": {
-                        "pnlUsd": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                        },
-                        "ambiguousBars": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                        },
-                        "missingRangeBars": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                        },
-                        "missingRiskBars": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                        }
-                      }
-                    },
-                    "low_first": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": [
-                        "pnlUsd",
-                        "ambiguousBars",
-                        "missingRangeBars",
-                        "missingRiskBars"
-                      ],
-                      "properties": {
-                        "pnlUsd": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                        },
-                        "ambiguousBars": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                        },
-                        "missingRangeBars": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                        },
-                        "missingRiskBars": {
-                          "type": [
-                            "number",
-                            "null"
-                          ],
-                          "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                        }
-                      }
-                    }
-                  }
-                }
-              ]
             }
           }
         },
@@ -651,14 +589,12 @@
               "sampledReturnCount",
               "sampledPathIntervalHours",
               "hedgeTradeCount",
-              "ambiguousHedgeBars",
               "missingHedgeRangeBars",
               "missingHedgeRiskBars",
               "hedgeDataGapCount",
               "cyclePnlUsd",
               "cycleReturnOnNotional",
               "endingEquityUsd",
-              "hedgeAmbiguousBarPolicy",
               "hedgeModel",
               "entryTime",
               "expiration",
@@ -666,7 +602,12 @@
               "exitAtExpiry",
               "closed",
               "legs",
-              "hedgePathScenarios"
+              "hedgeMonitorSeconds",
+              "hedgePathSeed",
+              "hedgeCostBps",
+              "hedgeDeltaThreshold",
+              "hedgeThresholdPeriodHours",
+              "hedgeThresholdTiming"
             ],
             "properties": {
               "hourlyOffset": {
@@ -695,12 +636,13 @@
               "hedgeMode": {
                 "enum": [
                   "time",
-                  "tolerance"
+                  "tolerance",
+                  "threshold"
                 ]
               },
               "hedgeDeltaTolerance": {
                 "type": "number",
-                "exclusiveMinimum": 0
+                "minimum": 0
               },
               "exitMode": {
                 "enum": [
@@ -951,13 +893,6 @@
                 ],
                 "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
               },
-              "ambiguousHedgeBars": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-              },
               "missingHedgeRangeBars": {
                 "type": [
                   "number",
@@ -1000,13 +935,10 @@
                 ],
                 "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
               },
-              "hedgeAmbiguousBarPolicy": {
-                "const": "nearest_first"
-              },
               "hedgeModel": {
                 "enum": [
                   "scheduled",
-                  "nearest_trigger_two_trade"
+                  "ohlc_sampled_band_v1"
                 ]
               },
               "entryTime": {
@@ -1134,103 +1066,6 @@
                   }
                 }
               },
-              "hedgePathScenarios": {
-                "oneOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "high_first",
-                      "low_first"
-                    ],
-                    "properties": {
-                      "high_first": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": [
-                          "hedgePnlUsd",
-                          "ambiguousBars",
-                          "missingRangeBars",
-                          "missingRiskBars"
-                        ],
-                        "properties": {
-                          "hedgePnlUsd": {
-                            "type": [
-                              "number",
-                              "null"
-                            ],
-                            "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                          },
-                          "ambiguousBars": {
-                            "type": [
-                              "number",
-                              "null"
-                            ],
-                            "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                          },
-                          "missingRangeBars": {
-                            "type": [
-                              "number",
-                              "null"
-                            ],
-                            "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                          },
-                          "missingRiskBars": {
-                            "type": [
-                              "number",
-                              "null"
-                            ],
-                            "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                          }
-                        }
-                      },
-                      "low_first": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": [
-                          "hedgePnlUsd",
-                          "ambiguousBars",
-                          "missingRangeBars",
-                          "missingRiskBars"
-                        ],
-                        "properties": {
-                          "hedgePnlUsd": {
-                            "type": [
-                              "number",
-                              "null"
-                            ],
-                            "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                          },
-                          "ambiguousBars": {
-                            "type": [
-                              "number",
-                              "null"
-                            ],
-                            "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                          },
-                          "missingRangeBars": {
-                            "type": [
-                              "number",
-                              "null"
-                            ],
-                            "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                          },
-                          "missingRiskBars": {
-                            "type": [
-                              "number",
-                              "null"
-                            ],
-                            "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
-                          }
-                        }
-                      }
-                    }
-                  }
-                ]
-              },
               "holdingStartTs": {
                 "type": [
                   "number",
@@ -1348,7 +1183,7 @@
                       "number",
                       "null"
                     ],
-                    "description": "Theta attributed under the entry-IV waterfall (sticky-strike σ_entry)."
+                    "description": "Theta attributed under the entry-IV waterfall (sticky-strike \u03c3_entry)."
                   },
                   "gammaEntryIv": {
                     "type": [
@@ -1362,14 +1197,14 @@
                       "number",
                       "null"
                     ],
-                    "description": "Hedge drift under the entry-IV waterfall: hedge ledger increments plus the σ_entry linear delta term."
+                    "description": "Hedge drift under the entry-IV waterfall: hedge ledger increments plus the \u03c3_entry linear delta term."
                   },
                   "ivMtm": {
                     "type": [
                       "number",
                       "null"
                     ],
-                    "description": "Quoted mark minus the σ_entry model price; zero at expiry for every completed cycle by construction."
+                    "description": "Quoted mark minus the \u03c3_entry model price; zero at expiry for every completed cycle by construction."
                   },
                   "residual": {
                     "type": [
@@ -1476,21 +1311,21 @@
                         "number",
                         "null"
                       ],
-                      "description": "Entry-IV hedge drift increment: hedge ledger change plus the σ_entry linear delta term."
+                      "description": "Entry-IV hedge drift increment: hedge ledger change plus the \u03c3_entry linear delta term."
                     },
                     "gammaThetaEntryIvPnlUsd": {
                       "type": [
                         "number",
                         "null"
                       ],
-                      "description": "Entry-IV gamma plus theta increment, evaluated at the cycle-entry σ."
+                      "description": "Entry-IV gamma plus theta increment, evaluated at the cycle-entry \u03c3."
                     },
                     "ivMtmPnlUsd": {
                       "type": [
                         "number",
                         "null"
                       ],
-                      "description": "Change in the quoted mark minus the σ_entry model price over the interval."
+                      "description": "Change in the quoted mark minus the \u03c3_entry model price over the interval."
                     },
                     "residualEntryIvPnlUsd": {
                       "type": [
@@ -1501,6 +1336,44 @@
                     }
                   }
                 }
+              },
+              "hedgeCostUsd": {
+                "type": "number"
+              },
+              "intrabarGammaPnlUsd": {
+                "type": "number"
+              },
+              "hedgeTurnoverBtc": {
+                "type": "number"
+              },
+              "hedgeMonitorSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600
+              },
+              "hedgePathSeed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "hedgeCostBps": {
+                "type": "number",
+                "minimum": 0
+              },
+              "hedgeDeltaThreshold": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "hedgeThresholdPeriodHours": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 168
+              },
+              "hedgeThresholdTiming": {
+                "enum": [
+                  "timer",
+                  "scheduled"
+                ]
               }
             }
           }

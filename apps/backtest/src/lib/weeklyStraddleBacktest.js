@@ -22,6 +22,12 @@ export const DEFAULT_BACKTEST_CONFIG = {
   hedgeIntervalHours: 24,
   hedgeMode: "time",
   hedgeDeltaTolerance: 0.05,
+  hedgeDeltaThreshold: 0.05,
+  hedgeThresholdPeriodHours: 24,
+  hedgeThresholdTiming: "timer",
+  hedgeMonitorSeconds: 60,
+  hedgePathSeed: 1,
+  hedgeCostBps: 0,
   exitMode: "after_days",
   holdToExpiry: false,
   exitHoldDays: 7,
@@ -77,10 +83,23 @@ export const normalizeBacktestConfig = (input = {}) => {
     1,
     Math.min(24, Math.round(Number(config.hedgeIntervalHours) || 24)),
   );
-  config.hedgeMode = config.hedgeMode === "tolerance" ? "tolerance" : "time";
-  const tolerance = Number(config.hedgeDeltaTolerance);
-  config.hedgeDeltaTolerance = Number.isFinite(tolerance) && tolerance > 0
+  config.hedgeMode = ["threshold", "tolerance"].includes(config.hedgeMode) ? config.hedgeMode : "time";
+  const thresholdMode = config.hedgeMode === "threshold";
+  const tolerance = Number(input.hedgeDeltaTolerance ?? (thresholdMode ? 0.25 : 0.05));
+  config.hedgeDeltaTolerance = Number.isFinite(tolerance) && (tolerance > 0 || (thresholdMode && tolerance === 0))
     ? tolerance : DEFAULT_BACKTEST_CONFIG.hedgeDeltaTolerance;
+  for (const [field, min, max] of [
+    ["hedgeMonitorSeconds", 1, 3600], ["hedgeThresholdPeriodHours", 1, 168],
+    ["hedgePathSeed", 0, 0xffffffff],
+  ]) {
+    if (!Number.isInteger(config[field]) || config[field] < min || config[field] > max)
+      throw new RangeError(`Invalid ${field}`);
+  }
+  if (!Number.isFinite(config.hedgeCostBps) || config.hedgeCostBps < 0
+    || !Number.isFinite(config.hedgeDeltaThreshold) || config.hedgeDeltaThreshold <= 0
+    || !["scheduled", "timer"].includes(config.hedgeThresholdTiming)
+    || (thresholdMode && tolerance !== 0 && !(tolerance >= config.hedgeDeltaThreshold)))
+    throw new RangeError("Invalid hedge cost, threshold or timing");
   const requestedExitMode = input.exitMode;
   config.exitMode = ["after_days", "weekly_schedule", "expiry"].includes(requestedExitMode)
     ? requestedExitMode
@@ -657,8 +676,13 @@ const buildEntryPlan = ({
         hedgeIntervalHours: config.hedgeIntervalHours,
         hedgeMode: config.hedgeMode,
         hedgeDeltaTolerance: config.hedgeDeltaTolerance,
-        hedgeAmbiguousBarPolicy: "nearest_first",
-        hedgeModel: config.hedgeMode === "tolerance" ? "nearest_trigger_two_trade" : "scheduled",
+        hedgeMonitorSeconds: config.hedgeMonitorSeconds,
+        hedgePathSeed: config.hedgePathSeed,
+        hedgeCostBps: config.hedgeCostBps,
+        hedgeDeltaThreshold: config.hedgeDeltaThreshold,
+        hedgeThresholdPeriodHours: config.hedgeThresholdPeriodHours,
+        hedgeThresholdTiming: config.hedgeThresholdTiming,
+        hedgeModel: config.hedgeMode === "time" ? "scheduled" : "ohlc_sampled_band_v1",
         exitMode: config.exitMode,
         holdToExpiry: config.holdToExpiry,
         exitHoldDays: config.exitHoldDays,
@@ -771,7 +795,7 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
       return { leg, quote: { ...risk, ...quote } };
     });
     const hedgeStep = replayHedge(indexRow, openingPortfolioRisk(
-      legQuotes, indexRow, config.hedgeMode === "tolerance",
+      legQuotes, indexRow, config.hedgeMode !== "time",
     ));
     const { hedgePnlUsd } = hedgeStep;
 
@@ -811,7 +835,10 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
       // an entry-IV waterfall that freezes σ at its cycle-entry value. The
       // hedge drift bucket combines the hedge ledger increment with the linear
       // delta term from each convention respectively.
-      deltaPnlIncrementUsd = hedgePnlUsd - previousHedgePnlUsd;
+      const fixedHedgePnl = hedgePnlUsd - previousHedgePnlUsd - hedgeStep.intrabarGammaPnlUsd + hedgeStep.hedgeCostUsd;
+      deltaPnlIncrementUsd = fixedHedgePnl;
+      gammaPnlIncrementUsd = hedgeStep.intrabarGammaPnlUsd;
+      gammaEntryIvIncrementUsd = hedgeStep.intrabarGammaPnlUsd;
       deltaEntryIvLinearIncrementUsd = 0;
       plan.legs.forEach((leg, index) => {
         const previousQuote = previousLegQuotes[index];
@@ -848,7 +875,7 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
       cumulativeNetDeltaMtmUsd += deltaPnlIncrementUsd;
       cumulativeThetaEntryIvPnlUsd += thetaEntryIvIncrementUsd;
       cumulativeGammaEntryIvPnlUsd += gammaEntryIvIncrementUsd;
-      cumulativeNetDeltaEntryIvMtmUsd += (hedgePnlUsd - previousHedgePnlUsd) + deltaEntryIvLinearIncrementUsd;
+      cumulativeNetDeltaEntryIvMtmUsd += fixedHedgePnl + deltaEntryIvLinearIncrementUsd;
       cumulativeIvMtmUsd += ivMtmIncrementUsd;
       if (Number.isFinite(previousTotalPnlUsd) && Number.isFinite(totalPnlUsd)) {
         cumulativeResidualPnlUsd +=
@@ -858,6 +885,7 @@ const buildOptionCycleDetail = ({ plan, preparedData, config: inc = {} }) => {
       }
     }
 
+    if (previousIndexPrice == null) cumulativeResidualPnlUsd -= hedgeStep.hedgeCostUsd;
     previousIndexPrice = indexRow.indexPrice;
     previousTs = indexRow.ts;
     previousLegQuotes = legQuotes.map(({ quote }) => quote);
@@ -1179,21 +1207,16 @@ const buildPathMetricsByCycle = ({
     // distribution benchmark only consumes the resulting cycle state, not the
     // historical path itself.
     const pathIntervalHours = config.hedgeEnabled
-      ? (config.hedgeMode === "tolerance" ? 1 : config.hedgeIntervalHours)
+      ? (config.hedgeMode !== "time" ? 1 : config.hedgeIntervalHours)
       : 24;
     const decisions = buildDecisionTimes(plan, {
       ...config,
       hedgeIntervalHours: pathIntervalHours,
     });
     const replayHedge = createHedgeReplay({ plan, config });
-    const scenarioReplays = config.hedgeEnabled && config.hedgeMode === "tolerance"
-      ? ["high_first", "low_first"].map(intrabarPath => ({
-          path: intrabarPath, replay: createHedgeReplay({ plan, config, intrabarPath }),
-          hedgePnlUsd: 0, ambiguousBars: 0, missingRangeBars: 0, missingRiskBars: 0,
-        })) : [];
     let hedgePnlUsd = 0;
     let hedgeTradeCount = 0;
-    let ambiguousHedgeBars = 0;
+    let hedgeCostUsd = 0, intrabarGammaPnlUsd = 0, hedgeTurnoverBtc = 0;
     let missingHedgeRangeBars = 0;
     let missingHedgeRiskBars = 0;
     let hedgeDataGapCount = 0;
@@ -1215,24 +1238,19 @@ const buildPathMetricsByCycle = ({
         previousSamplePrice = null;
       }
     }
-    const hedgeRows = config.hedgeMode === "tolerance" && config.hedgeEnabled
+    const hedgeRows = config.hedgeMode !== "time" && config.hedgeEnabled
       ? indexRows.filter(row => row.ts >= plan.entryTs && row.ts <= plan.exitTs).sort((a, b) => a.ts - b.ts)
       : decisions.map(date => indexMap.get(date.getTime() / 1000)).filter(Boolean);
     for (const row of hedgeRows) {
       if (!config.hedgeEnabled) break;
       const legQuotes = plan.legs.map(leg => ({ leg, quote: quoteAt(qmap, row.ts, leg.instrumentId) }));
-      const risk = openingPortfolioRisk(legQuotes, row, config.hedgeMode === "tolerance");
+      const risk = openingPortfolioRisk(legQuotes, row, config.hedgeMode !== "time");
       const step = replayHedge(row, risk);
-      for (const scenario of scenarioReplays) {
-        const alternative = scenario.replay(row, risk);
-        scenario.hedgePnlUsd = alternative.hedgePnlUsd;
-        scenario.ambiguousBars += Number(Boolean(alternative.ambiguousHedgeBar));
-        scenario.missingRangeBars += Number(Boolean(alternative.missingHedgeRange));
-        scenario.missingRiskBars += Number(Boolean(alternative.missingHedgeRisk));
-      }
       hedgePnlUsd = step.hedgePnlUsd;
       hedgeTradeCount += step.hedgeTrades.length;
-      ambiguousHedgeBars += Number(Boolean(step.ambiguousHedgeBar));
+      hedgeCostUsd += step.hedgeCostUsd;
+      intrabarGammaPnlUsd += step.intrabarGammaPnlUsd;
+      hedgeTurnoverBtc += step.hedgeTrades.reduce((sum, trade) => sum + trade.quantity, 0);
       missingHedgeRangeBars += Number(Boolean(step.missingHedgeRange));
       missingHedgeRiskBars += Number(Boolean(step.missingHedgeRisk));
       hedgeDataGapCount += Number(Boolean(step.dataGap));
@@ -1248,15 +1266,10 @@ const buildPathMetricsByCycle = ({
       sampledReturnCount,
       sampledPathIntervalHours: pathIntervalHours,
       hedgeTradeCount,
-      ambiguousHedgeBars,
+      hedgeCostUsd, intrabarGammaPnlUsd, hedgeTurnoverBtc,
       missingHedgeRangeBars,
       missingHedgeRiskBars,
       hedgeDataGapCount,
-      hedgePathScenarios: scenarioReplays.length ? Object.fromEntries(scenarioReplays.map(scenario =>
-        [scenario.path, {
-          hedgePnlUsd: scenario.hedgePnlUsd, ambiguousBars: scenario.ambiguousBars,
-          missingRangeBars: scenario.missingRangeBars, missingRiskBars: scenario.missingRiskBars,
-        }])) : null,
     });
     // The fixed underlying is carried for the entire cycle, without rebalancing.
     const underlyingPnl = plan.underlyingQuantity > 0
@@ -1534,14 +1547,6 @@ export const runWeeklyStraddleBacktest = ({
       finalEquityUsd,
       initialInvestmentUsd,
       cumulativeReturnOnNotional: finalEquityUsd / initialInvestmentUsd,
-      hedgePathScenarios: c.hedgeEnabled && c.hedgeMode === "tolerance" && closedCycles.length
-        ? Object.fromEntries(["high_first", "low_first"].map(path => [path, {
-            pnlUsd: closedCycles.reduce((sum, cycle) => sum + cycle.shortOptionPnlUsd
-              + cycle.hedgePathScenarios[path].hedgePnlUsd, 0),
-            ambiguousBars: closedCycles.reduce((sum, cycle) => sum + cycle.hedgePathScenarios[path].ambiguousBars, 0),
-            missingRangeBars: closedCycles.reduce((sum, cycle) => sum + cycle.hedgePathScenarios[path].missingRangeBars, 0),
-            missingRiskBars: closedCycles.reduce((sum, cycle) => sum + cycle.hedgePathScenarios[path].missingRiskBars, 0),
-          }])) : null,
       annualizedMeanReturn,
       annualizedReturnVolatility,
       sharpeRatio:

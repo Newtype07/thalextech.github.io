@@ -1152,23 +1152,12 @@ test("tolerance summary, detail, execution ledger and attribution agree on hourl
   const detail = buildCycleDetail({ plan: cycle, preparedData: detailPrepared, config: fixture.config });
   const trades = detail.flatMap(row => row.hedgeTrades);
   assert.ok(trades.some(trade => trade.intrabar));
-  assert.ok(detail.every(row => row.hedgeTrades.length <= 2));
+  assert.ok(detail.some(row => row.hedgeTrades.length > 2));
   assert.equal(cycle.hedgeTradeCount, trades.length);
-  assert.equal(cycle.ambiguousHedgeBars, detail.filter(row => row.ambiguousHedgeBar).length);
-  assert.ok(cycle.ambiguousHedgeBars > 0);
   assert.equal(cycle.missingHedgeRangeBars, 1);
-  assert.ok(cycle.hedgePathScenarios.high_first.ambiguousBars > 0);
-  assert.equal(cycle.hedgePathScenarios.high_first.missingRangeBars, 1);
-  assert.equal(cycle.hedgePathScenarios.low_first.missingRangeBars, 1);
-  assert.equal(cycle.hedgePathScenarios.high_first.missingRiskBars, 1);
-  for (const path of ["high_first", "low_first"]) {
-    assert.ok(Math.abs(result.summary.hedgePathScenarios[path].pnlUsd
-      - cycle.shortOptionPnlUsd - cycle.hedgePathScenarios[path].hedgePnlUsd) < 1e-8);
-  }
   assert.equal(cycle.missingHedgeRiskBars, 1);
   assert.equal(cycle.sampledPathIntervalHours, 1);
-  assert.equal(cycle.hedgeAmbiguousBarPolicy, "nearest_first");
-  assert.equal(cycle.hedgeModel, "nearest_trigger_two_trade");
+  assert.equal(cycle.hedgeModel, "ohlc_sampled_band_v1");
   assert.ok(Math.abs(detail.at(-1).hedgePnlUsd - cycle.hedgePnlUsd) < 1e-9);
   assert.ok(Math.abs(detail.at(-1).totalPnlUsd - cycle.cyclePnlUsd) < 1e-9);
   const ledgerPnl = trades.reduce((sum, trade) => sum
@@ -1219,9 +1208,18 @@ test("tolerance primary uses OHLC trigger fills and reports missing ranges", () 
   });
   assert.notEqual(openingOnly.summary.cumulativeHedgePnlUsd, observed.summary.cumulativeHedgePnlUsd);
   assert.ok(openingOnly.cycleSummary[0].missingHedgeRangeBars > 0);
-  for (const path of ["high_first", "low_first"]) {
-    const scenario = openingOnly.summary.hedgePathScenarios[path];
-    assert.ok(scenario.missingRangeBars > 0);
-    assert.equal(scenario.pnlUsd, openingOnly.summary.finalEquityUsd);
-  }
+  assert.equal(openingOnly.cycleSummary[0].intrabarGammaPnlUsd, 0);
+
+});
+
+test("threshold summary and detail agree with nonzero fees and custom monitoring", () => {
+  const data = buildToleranceFixture();
+  const config = { ...data.config, hedgeMode: "threshold", hedgeCostBps: 3,
+    hedgeMonitorSeconds: 10, hedgeDeltaThreshold: 0.02, hedgeThresholdPeriodHours: 1, hedgePathSeed: 19 };
+  const cycle = runWeeklyStraddleBacktest({ ...data, config }).cycleSummary[0];
+  const detail = buildCycleDetail({ plan: cycle, config,
+    preparedData: prepareCycleDetailData({ ...data, config, plan: cycle }) });
+  assert.ok(cycle.hedgeCostUsd > 0);
+  assert.ok(Math.abs(cycle.hedgePnlUsd - detail.at(-1).hedgePnlUsd) < 1e-8);
+  assert.ok(Math.abs(cycle.hedgeCostUsd - detail.reduce((sum, r) => sum + r.hedgeCostUsd, 0)) < 1e-8);
 });

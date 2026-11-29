@@ -23,8 +23,14 @@ export const BACKTEST_CONFIG_SCHEMA = {
     entryWeekday: integer(-1, 6),
     hedgeEnabled: { type: "boolean" },
     hedgeIntervalHours: integer(1, 24),
-    hedgeMode: choice("time", "tolerance"),
-    hedgeDeltaTolerance: number(),
+    hedgeMode: choice("time", "tolerance", "threshold"),
+    hedgeDeltaTolerance: { type: "number", minimum: 0 },
+    hedgeDeltaThreshold: number(),
+    hedgeThresholdPeriodHours: integer(1, 168),
+    hedgeThresholdTiming: choice("timer", "scheduled"),
+    hedgeCostBps: { type: "number", minimum: 0 },
+    hedgeMonitorSeconds: integer(1, 3600),
+    hedgePathSeed: integer(0, 0xffffffff),
     exitMode: choice("after_days", "weekly_schedule", "expiry"),
     holdToExpiry: { type: "boolean" },
     exitHoldDays: integer(1),
@@ -101,6 +107,9 @@ export function parseBacktestConfig(input = {}, now = new Date()) {
   if (overrides.exitMode != null && overrides.holdToExpiry != null
     && overrides.holdToExpiry !== (overrides.exitMode === "expiry")) invalid("exitMode and holdToExpiry must agree");
 
+  const band = overrides.hedgeDeltaTolerance ?? 0.25;
+  if (overrides.hedgeMode === "threshold" ? band > 0 && band < (overrides.hedgeDeltaThreshold ?? 0.05) : band === 0)
+    invalid("Invalid hedgeDeltaTolerance for hedge mode");
   const target = overrides.targetDteDays ?? DEFAULT_BACKTEST_CONFIG.targetDteDays;
   const structure = overrides.structure ?? DEFAULT_BACKTEST_CONFIG.structure;
   const far = overrides.farTargetDteDays ?? DEFAULT_BACKTEST_CONFIG.farTargetDteDays;
@@ -132,7 +141,7 @@ export function parseBacktestConfig(input = {}, now = new Date()) {
 /** Required quote sampling belongs to the strategy, independent of transport. */
 export function hoursForConfig(config) {
   if (isUnderlyingHoldingStructure(config.structure)
-    || (config.hedgeEnabled && config.hedgeMode === "tolerance")) {
+    || (config.hedgeEnabled && config.hedgeMode !== "time")) {
     return Array.from({ length: 24 }, (_, hour) => hour);
   }
   const hours = new Set([config.entryHourUtc, 8]);

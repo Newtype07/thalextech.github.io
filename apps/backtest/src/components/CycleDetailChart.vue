@@ -270,7 +270,7 @@ const draw = () => {
   // executions legible.
   const hedgeTrades = rows.flatMap(row =>
     (row.hedgeTrades || (row.hedgeTrade ? [row.hedgeTrade] : []))
-      .map(trade => ({ ...row, hedgeTrade: trade })),
+      .map(trade => ({ ...row, dateTime: trade.ts == null ? row.dateTime : new Date(trade.ts * 1000), hedgeTrade: trade })),
   ).filter(
     (row) => row.hedgeTrade && !isHidden(`hedge_${row.hedgeTrade.side}`),
   );
@@ -297,9 +297,9 @@ const draw = () => {
     .append("title")
     .text((row) => {
       const trade = row.hedgeTrade
-        ? `\n${row.hedgeTrade.side} ${row.hedgeTrade.quantity.toFixed(4)} ${props.underlying} @ ${formatUsd(row.hedgeTrade.price)}${row.hedgeTrade.intrabar ? " (estimated intrabar fill; time within hour unknown)" : ""}`
+        ? `\n${row.hedgeTrade.side} ${row.hedgeTrade.quantity.toFixed(4)} ${props.underlying} @ ${formatUsd(row.hedgeTrade.price)}${row.hedgeTrade.intrabar ? " (simulated intrabar fill)" : ""}`
         : "";
-      return `${formatTime(new Date(row.dateTime))}\nIndex ${formatUsd(row.indexPrice)}${trade}`;
+      return `${formatTime(new Date(row.dateTime))}${trade}`;
     });
 
   const legend = price.append("g").attr("transform", "translate(0,-18)");

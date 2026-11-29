@@ -428,43 +428,6 @@ const entryWeekdayOption = computed(
     ) || WEEKDAY_OPTIONS[4],
 );
 
-const exitModeExplanation = computed(() => {
-  const entryWeekday = entryWeekdayOption.value;
-  const exitWeekday =
-    WEEKDAY_OPTIONS.find((option) => option.value === Number(ui.exitWeekday)) ||
-    WEEKDAY_OPTIONS[0];
-  const hourLabel = `${String(ui.entryHourUtc).padStart(2, "0")}:00`;
-  const entryTime =
-    entryWeekday.value === ENTRY_WEEKDAY_EVERY_DAY
-      ? `daily ${hourLabel}`
-      : `${entryWeekday.label.slice(0, 3)} ${hourLabel}`;
-  const exitTime = `${exitWeekday.label.slice(0, 3)} ${String(ui.exitHourUtc).padStart(2, "0")}:00`;
-
-  if (ui.exitMode === "expiry") {
-    return `Keep each position open until its option expiry. Re-enter only at the first ${entryTime} UTC entry after it has closed.`;
-  }
-  if (ui.exitMode === "weekly_schedule") {
-    if (entryWeekday.value === ENTRY_WEEKDAY_EVERY_DAY) {
-      return `Close at the next ${exitTime} UTC after entry, then re-enter at the next daily ${hourLabel} UTC slot. If the option expires first, close at expiry.`;
-    }
-    const entryHourOfWeek =
-      Number(ui.entryWeekday) * 24 + Number(ui.entryHourUtc);
-    const exitHourOfWeek = Number(ui.exitWeekday) * 24 + Number(ui.exitHourUtc);
-    let holdingHours = (exitHourOfWeek - entryHourOfWeek + 7 * 24) % (7 * 24);
-    if (holdingHours === 0) holdingHours = 7 * 24;
-    const days = Math.floor(holdingHours / 24);
-    const hours = holdingHours % 24;
-    const duration = [days ? `${days}d` : "", hours ? `${hours}h` : ""]
-      .filter(Boolean)
-      .join(" ");
-    return `Close at the next ${exitTime} UTC after entry (${duration} later), then stay in cash until the next ${entryTime} entry. If the option expires first, close at expiry.`;
-  }
-  if (entryWeekday.value === ENTRY_WEEKDAY_EVERY_DAY) {
-    return `Target a roll every ${ui.exitHoldDays} calendar day${ui.exitHoldDays === 1 ? "" : "s"} at ${hourLabel} UTC every day. If the option expires first, close at expiry and reopen at the next daily entry hour.`;
-  }
-  return `Target a roll every ${ui.exitHoldDays} calendar day${ui.exitHoldDays === 1 ? "" : "s"} at the configured entry hour, re-entering only on ${entryWeekday.label}s. If the option expires first, close at expiry and wait until that entry hour before reopening.`;
-});
-
 const strategyLabels = computed(() => {
   const maturity = currentMaturity.value;
   const structure =
@@ -524,17 +487,6 @@ const strategyLabels = computed(() => {
       ? chartStrategy
       : `${chartStrategy}, ${ui.hedgeEnabled ? (ui.hedgeMode === "tolerance" ? `delta tolerance ±${ui.hedgeDeltaTolerance}` : `hedged every ${ui.hedgeIntervalHours}h`) : "unhedged"}`,
   };
-});
-
-const hedgeDiagnostics = computed(() => {
-  if (result.value?.cycleSummary?.[0]?.hedgeMode !== "tolerance") return "";
-  const cycles = result.value?.cycleSummary || [];
-  const total = key => cycles.reduce((sum, cycle) => sum + (Number(cycle[key]) || 0), 0);
-  const messages = [];
-  if (total("missingHedgeRangeBars")) messages.push(`${total("missingHedgeRangeBars")} hours without usable high/low for trigger execution.`);
-  if (total("missingHedgeRiskBars")) messages.push(`${total("missingHedgeRiskBars")} hours without usable opening delta/gamma.`);
-  if (total("hedgeDataGapCount")) messages.push(`${total("hedgeDataGapCount")} gaps in hourly observations.`);
-  return messages.join(" ");
 });
 
 // Single-run performance metrics
@@ -761,7 +713,6 @@ const runSweep = async () => {
       return {
         ...cell,
         config: thisConfig,
-        hedgePathScenarios: run.summary.hedgePathScenarios,
         missingHedgeRiskBars: run.cycleSummary.reduce((sum, cycle) => sum + cycle.missingHedgeRiskBars, 0),
         hedgeDataGapCount: run.cycleSummary.reduce((sum, cycle) => sum + cycle.hedgeDataGapCount, 0),
         sharpe: run.summary.sharpeRatio,
@@ -1067,6 +1018,12 @@ const loadCyclePreview = async (cycle) => {
     cycle.hedgeIntervalHours,
     cycle.hedgeMode,
     cycle.hedgeDeltaTolerance,
+    cycle.hedgeMonitorSeconds,
+    cycle.hedgePathSeed,
+    cycle.hedgeCostBps,
+    cycle.hedgeDeltaThreshold,
+    cycle.hedgeThresholdPeriodHours,
+    cycle.hedgeThresholdTiming,
   ].join("|");
   if (cycleDetailCache.has(cacheKey)) {
     const cached = cycleDetailCache.get(cacheKey);
@@ -1085,6 +1042,12 @@ const loadCyclePreview = async (cycle) => {
       hedgeMode: cycle.hedgeMode,
       hedgeIntervalHours: cycle.hedgeIntervalHours,
       hedgeDeltaTolerance: cycle.hedgeDeltaTolerance,
+      hedgeMonitorSeconds: cycle.hedgeMonitorSeconds,
+      hedgePathSeed: cycle.hedgePathSeed,
+      hedgeCostBps: cycle.hedgeCostBps,
+      hedgeDeltaThreshold: cycle.hedgeDeltaThreshold,
+      hedgeThresholdPeriodHours: cycle.hedgeThresholdPeriodHours,
+      hedgeThresholdTiming: cycle.hedgeThresholdTiming,
       start: new Date((cycle.holdingStartTs ?? cycle.entryTs) * 1000),
       end: new Date((cycle.holdingEndTs ?? cycle.exitTs) * 1000),
     });
@@ -1513,10 +1476,7 @@ onUnmounted(() => {
                   :class="['inst-choice', { active: Number(ui.wingDelta) === d.value }]"
                   :aria-pressed="Number(ui.wingDelta) === d.value" @click="ui.wingDelta = d.value">{{ d.label }}</button>
               </div>
-              <p v-if="isVerticalSpread">Same expiry, two distinct out-of-the-money strikes. Short sells the near strike and buys the wing; Long reverses both legs. Closest combined delta match; skips entries without a valid pair.</p>
             </div>
-            <p v-if="ui.structure === 'condor'">Iron condor: Short sells an out-of-the-money call and put and buys farther wings. Long reverses all four legs. Closest combined delta match on each side; skips entries without four ordered strikes.</p>
-            <p v-if="ui.structure === 'collar'">Own 1 {{ underlying }}, sell a call, and buy a put at the selected absolute delta. The underlying stays invested through rolls and gaps.</p>
             <div v-if="!holdsUnderlying" class="inst-field">
               <span class="inst-label">Investment amount</span>
               <div class="inst-choices side-choices" role="group" aria-label="Investment amount">
@@ -1607,7 +1567,6 @@ onUnmounted(() => {
           </button>
           <Transition name="toolbarChoices">
           <div v-if="openMenu === 'hedge'" id="hedge-choices" class="toolbarChoices" role="region" aria-label="Hedge choices" @click.stop>
-            <p v-if="holdsUnderlying">Holds 1 {{ underlying }} continuously across the selected date range, including gaps between option positions. Returns use its initial value; premiums are not reinvested.</p>
             <div class="inst-field">
               <span class="inst-label">Hedge</span>
               <div class="inst-choices" role="group" aria-label="Hedge enabled">
@@ -1643,8 +1602,6 @@ onUnmounted(() => {
                     :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaTolerance = tolerance">±{{ tolerance }}</button>
                 </div>
               </div>
-              <p class="hedge-model-note">Opening delta, gamma, and the existing hedge set spot-price limits. Assume the nearer touched limit fills first, flatten delta there, then recalculate the opposite limit and check the other extreme. Each hedge — at open or intrabar — flattens net delta to zero rather than returning to the band edge. Equal distances use the lower-price limit first. Maximum two hedge trades per hour, including any opening hedge.</p>
-              <p v-if="hedgeDiagnostics" class="hedge-model-note">{{ hedgeDiagnostics }}</p>
             </template>
           </div>
           </Transition>
@@ -1685,7 +1642,6 @@ onUnmounted(() => {
                   :aria-pressed="ui.exitMode === 'weekly_schedule'" @click="ui.exitMode = 'weekly_schedule'">Pick close</button>
               </div>
             </div>
-            <p class="exit-mode-explanation">{{ exitModeExplanation }}</p>
             <div v-if="ui.exitMode === 'after_days'" class="inst-field">
               <span class="inst-label">Roll every</span>
               <div class="inst-choices" role="group" aria-label="Roll interval">
@@ -1781,9 +1737,6 @@ onUnmounted(() => {
               <span>{{ dataRangeDateFormatter.format(DATA_RANGE_START) }}</span>
               <span>{{ dataRangeDateFormatter.format(dataRangeAvailableEnd) }}</span>
             </div>
-            <p class="dataRangeHint">
-              Drag either handle to limit every backtest result to that period.
-            </p>
             </div>
           </div>
           </Transition>
@@ -3764,7 +3717,7 @@ onUnmounted(() => {
 .toolbarTrigger { display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .instrumentTrigger .pillValue { font-weight: 650; }
 .toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
-.toolbarChoices { position: absolute; top: 100%; left: 34px; right: 34px; padding: 20px 0 28px; background: var(--color-bg); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
+.toolbarChoices { position: absolute; top: 100%; left: 34px; right: 34px; padding: 20px 0 28px; background: rgba(9, 11, 14, .82); max-height: calc(100dvh - 150px); overflow-y: auto; cursor: default; }
 .toolbarChoices .inst-field { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 12px 24px; margin: 0 0 14px; }
 .toolbarChoices .inst-label { margin: 0; color: #626974; font-size: 11px; font-weight: 400; letter-spacing: 0; }
 .toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 8px 26px; width: auto; overflow: visible; border: 0; border-radius: 0; }

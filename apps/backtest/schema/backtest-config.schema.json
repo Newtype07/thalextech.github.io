@@ -44,12 +44,42 @@
     "hedgeMode": {
       "enum": [
         "time",
-        "tolerance"
+        "tolerance",
+        "threshold"
       ]
     },
     "hedgeDeltaTolerance": {
       "type": "number",
+      "minimum": 0
+    },
+    "hedgeDeltaThreshold": {
+      "type": "number",
       "exclusiveMinimum": 0
+    },
+    "hedgeThresholdPeriodHours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 168
+    },
+    "hedgeThresholdTiming": {
+      "enum": [
+        "timer",
+        "scheduled"
+      ]
+    },
+    "hedgeCostBps": {
+      "type": "number",
+      "minimum": 0
+    },
+    "hedgeMonitorSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600
+    },
+    "hedgePathSeed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
     },
     "exitMode": {
       "enum": [

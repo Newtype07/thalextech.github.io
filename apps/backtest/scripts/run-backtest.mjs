@@ -142,7 +142,10 @@ const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function printText(report) {
   const config = report.config;
   console.log(`${config.underlying} ${config.longOption ? "long" : "short"} ${config.structure} ${config.targetDteDays}D | ${config.start} → ${config.end}`);
-  console.log(`Entry: ${weekdays[config.entryWeekday] ?? "daily"} ${String(config.entryHourUtc).padStart(2, "0")}:00 UTC | Hedge: ${config.hedgeEnabled ? config.hedgeMode === "tolerance" ? `delta ±${config.hedgeDeltaTolerance}` : `${config.hedgeIntervalHours}h` : "off"} | Exit: ${config.exitMode}`);
+  const hedge = config.hedgeMode === "threshold"
+    ? `delta threshold ${config.hedgeDeltaThreshold}, ${config.hedgeThresholdPeriodHours}h ${config.hedgeThresholdTiming}`
+    : config.hedgeMode === "tolerance" ? `delta ±${config.hedgeDeltaTolerance}` : `${config.hedgeIntervalHours}h`;
+  console.log(`Entry: ${weekdays[config.entryWeekday] ?? "daily"} ${String(config.entryHourUtc).padStart(2, "0")}:00 UTC | Hedge: ${config.hedgeEnabled ? hedge : "off"} | Exit: ${config.exitMode}`);
   console.log(`Closed cycles: ${report.counts.closedCycles}`);
   for (const [label, key] of [["Final PnL (USD)", "finalEquityUsd"], ["Sharpe ratio", "sharpeRatio"], ["Max drawdown (USD)", "maxDrawdownUsd"], ["Option PnL (USD)", "cumulativeOptionPnlUsd"], ["Hedge PnL (USD)", "cumulativeHedgePnlUsd"], ["Mean entry IV (decimal)", "meanEntryImpliedVol"], ["Mean sampled RV (decimal)", "meanSampledRealizedVol"]]) {
     console.log(`${label}: ${format(report.summary[key])}`);

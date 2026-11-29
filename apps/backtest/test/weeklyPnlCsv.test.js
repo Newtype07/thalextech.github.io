@@ -130,25 +130,20 @@ test("ETH exports name underlying-unit columns without BTC leakage", () => {
 });
 
 
-test("tolerance exports distinguish primary execution from intrahour scenarios", () => {
+test("tolerance exports sampled hedge turnover and fees", () => {
   const [row] = buildWeeklyPnlExportRows([{ ...cycle, hedgeEnabled: true,
     hedgeMode: "tolerance", hedgeDeltaTolerance: 0.025, hedgeIntervalHours: 24,
-    hedgeModel: "nearest_trigger_two_trade",
-    hedgePathScenarios: {
-      high_first: { hedgePnlUsd: 20, ambiguousBars: 3, missingRangeBars: 2, missingRiskBars: 1 },
-      low_first: { hedgePnlUsd: -10, ambiguousBars: 4, missingRangeBars: 2, missingRiskBars: 1 },
-    },
-    hedgeTradeCount: 12, ambiguousHedgeBars: 0, missingHedgeRangeBars: 0,
+    hedgeModel: "ohlc_sampled_band_v1",
+    hedgeCostUsd: 2, hedgeTurnoverBtc: 0.4, intrabarGammaPnlUsd: -10,
+    hedgeTradeCount: 12, missingHedgeRangeBars: 0,
     missingHedgeRiskBars: 1, hedgeDataGapCount: 1,
   }]);
   assert.equal(row.hedge_mode, "tolerance");
   assert.equal(row.hedge_delta_tolerance, 0.025);
   assert.equal(row.hedge_interval_hours, "");
   assert.equal(row.hedge_trade_count, 12);
-  assert.equal(row.hedge_model, "nearest_trigger_two_trade");
-  assert.equal(row.intrahour_high_first_ambiguous_hours, 3);
-  assert.equal(row.intrahour_low_first_ambiguous_hours, 4);
-  assert.equal(row.intrahour_high_first_total_pnl_usd, cycle.shortOptionPnlUsd + 20);
-  assert.equal(row.intrahour_low_first_total_pnl_usd, cycle.shortOptionPnlUsd - 10);
-  assert.equal("ambiguous_hedge_hours_skipped" in row, false);
+  assert.equal(row.hedge_model, "ohlc_sampled_band_v1");
+  assert.equal(row.hedge_cost_usd, 2);
+  assert.equal(row.hedge_turnover_btc, 0.4);
+  assert.equal(row.intrabar_gamma_pnl_usd, -10);
 });
