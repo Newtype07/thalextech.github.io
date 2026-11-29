@@ -5,13 +5,13 @@ import { buildMaturityRollSweep } from './maturityRollSweep.js';
 export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, colorBy = 'sharpe') {
   host.replaceChildren();
   const { cells, maturities, rolls } = buildMaturityRollSweep(rows, configs);
-  const svg = d3.select(host).append('svg').attr('viewBox', '0 0 1200 560')
+  const svg = d3.select(host).append('svg').attr('viewBox', '0 0 800 800')
     .attr('font-family', '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr('role', 'img').attr('aria-label', 'Maturity by roll frequency. Sectors: maturity, shorter left to longer right. Rings: roll interval, daily inside. Colour: selected sweep metric. Select a cell to apply both settings.');
-  const text = (value, x, y, color = '#858c97', size = 12, anchor = 'middle') => svg.append('text')
+  const text = (value, x, y, color = '#858c97', size = 11, anchor = 'middle') => svg.append('text')
     .attr('x', x).attr('y', y).attr('fill', color).attr('font-size', size).attr('text-anchor', anchor).text(value);
-  if (!cells.length) { text('No maturity × roll settings available', 600, 400); return; }
-  const cx = 600, cy = 520, inner = 100, outer = 390;
+  if (!cells.length) { text('No maturity × roll settings available', 400, 400); return; }
+  const cx = 400, cy = 565, inner = 100, outer = 340;
   const band = (outer - inner) / rolls.length, sector = Math.PI / maturities.length;
   const colors = createSweepColors(rows, colorBy);
   const best = cells.filter(cell => cell.status === 'ready' && Number.isFinite(colors.value(cell))).reduce((winner, cell) => !winner || (colorBy === 'volatility' ? colors.value(cell) < colors.value(winner) : colors.value(cell) > colors.value(winner)) ? cell : winner, null);
@@ -20,17 +20,17 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
   const geometry = cell => ({ startAngle: -Math.PI / 2 + cell.sectorIndex * sector,
     endAngle: -Math.PI / 2 + (cell.sectorIndex + 1) * sector,
     innerRadius: inner + cell.ringIndex * band, outerRadius: inner + (cell.ringIndex + 1) * band });
-  const centerSetting = text('', cx, cy - 28, '#f0f1f3', 16);
-  const centerCaption = text('', cx, cy - 10, '#989faa', 11);
-  const selection = plot.append('path').attr('fill', 'none').attr('stroke', '#f0f1f3').attr('stroke-width', 1.7).attr('pointer-events', 'none');
+  const centerSetting = text('', cx, cy - 28, '#f0f1f3', 26);
+  const centerCaption = text('', cx, cy - 10, '#989da7', 9);
+  const selection = plot.append('path').attr('fill', '#ffffff').attr('fill-opacity', .08).attr('pointer-events', 'none');
   function inspect(cell) {
     const selected = cell ?? best;
-    centerSetting.text(selected ? `${selected.maturity.label} · ${selected.rollDays}D roll` : 'No results');
+    centerSetting.text(selected ? selected.maturity.label : 'No results');
     centerCaption.text(selected ? selected.status === 'ready'
-      ? `${colors.label} ${colors.format(selected)}`
+      ? `${selected.rollDays}D roll · ${colors.label} ${colors.format(selected)}`
       : ({ invalid: 'Invalid pair', pending: 'Pending', unavailable: 'Unavailable' })[selected.status]
       : '');
-    selection.attr('d', selected ? arc(geometry(selected)) : null);
+    selection.attr('d', cell?.status === 'ready' ? arc(geometry(cell)) : null);
     selection.raise();
   }
   cells.forEach(cell => {
@@ -39,6 +39,7 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
       .attr('role', 'button').attr('tabindex', cell.status === 'invalid' ? -1 : 0).attr('aria-disabled', !ready)
       .attr('aria-label', `${cell.maturity.label}, roll ${cell.rollDays} days: ${ready ? `${colors.label} ${colors.format(cell)}. Apply both settings.` : cell.status}`)
       .style('cursor', ready ? 'pointer' : 'default').on('pointermove focus', () => inspect(cell))
+      .on('pointerleave blur', () => inspect(null))
       .on('click', () => { if (ready) onSelect(cell); })
       .on('keydown', event => {
         if (['Enter', ' '].includes(event.key)) { event.preventDefault(); if (ready) onSelect(cell); }
@@ -61,7 +62,7 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
   });
   maturities.forEach((maturity, index) => {
     const angle = -Math.PI / 2 + (index + .5) * sector;
-    text(maturity.label, cx + Math.sin(angle) * (outer + 26), cy - Math.cos(angle) * (outer + 26), '#b8bdc6', 12);
+    text(maturity.label, cx + Math.sin(angle) * (outer + 26), cy - Math.cos(angle) * (outer + 26), '#989da7', 11);
   });
   rolls.forEach((days, index) => text(`${days}D`, cx - inner - (index + .5) * band, cy + 20, '#858c97', 10));
   text('Roll', cx - outer - 20, cy + 20, '#707782', 9, 'end');

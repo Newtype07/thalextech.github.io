@@ -1,4 +1,4 @@
-import { HOUR_SECONDS } from "./ivRv.js";
+import { HOUR_SECONDS } from "../../../../lib/volatility-history/iv-rv.js";
 
 const HOURS_PER_DAY = 24;
 const HOURS_PER_WEEK = 7 * HOURS_PER_DAY;

@@ -1,4 +1,5 @@
 <script setup>
+import "./sweepChart.css";
 import { createSweepColors } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
@@ -60,16 +61,16 @@ function draw() {
   const secondary = text(plot, "", 0, 22, "#989da7", 9);
   const footer = text(svg, "", cx, 763, "#858c97", 11);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
-  function inspect(hour) {
+  function inspect(hour, inspecting = false) {
     const row = hours[hour]?.result;
     primary.text(hourLabel(hour));
     secondary.text(row ? `${colors.label} ${colors.format(row)}` : "Not available");
     footer.text(row ? `Mean weekly P&L ${formatPnlUsd(row.meanPnl)} · ${row.observations} observations · UTC · click to apply` : "No result for this hour yet");
-    selection.attr("d", arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: 72, outerRadius: outer - 40 }));
+    selection.attr("d", inspecting && row ? arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: 72, outerRadius: outer - 40 }) : null);
   }
   const best = bestEntryHourByPnl(hours) ?? results[0];
   const showBest = () => { activeHour = undefined; inspect(best?.hour ?? 0); };
-  inspect(hours[activeHour]?.result ? activeHour : best?.hour ?? 0);
+  inspect(hours[activeHour]?.result ? activeHour : best?.hour ?? 0, activeHour !== undefined);
   svg.on("pointerleave", showBest).on("focusout", event => {
     if (!host.contains(event.relatedTarget)) showBest();
   });
@@ -80,7 +81,8 @@ function draw() {
       .style("cursor", result ? "pointer" : "default")
       // A redraw can generate pointerenter under a stationary cursor. Only
       // deliberate pointer movement or keyboard focus should override the best.
-      .on("pointermove focus", () => { activeHour = hour; inspect(hour); })
+      .on("pointermove focus", () => { activeHour = hour; inspect(hour, true); })
+      .on("pointerleave blur", showBest)
       .on("click", () => { if (result) emit("select", result); })
       .on("keydown", event => {
         if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (result) emit("select", result); }
@@ -103,16 +105,15 @@ defineExpose({ exportPng });
 </script>
 
 <template>
-  <section class="dialLayout" aria-label="Entry hour sweep">
-    <div ref="chartRef" class="dialCanvas"></div>
+  <section class="dialLayout sweepChartLayout" aria-label="Entry hour sweep">
+    <div ref="chartRef" class="dialCanvas sweepChartCanvas"></div>
   </section>
 </template>
 
 <style scoped>
 .dialLayout { width: 100%; display: flex; flex-direction: column; align-items: center; }
 p { margin: 0 12px 8px; font-size: 12px; text-align: center; color: #7c838e; line-height: 1.6; }
-.dialCanvas { width: min(100%, 820px, max(420px, calc(100dvh - 220px))); }
 .dialCanvas :deep(svg) { display: block; width: 100%; height: auto; }
 .dialCanvas :deep(path:focus) { outline: none; }
-@media(max-width: 600px) { p { font-size: 11px; } .dialCanvas { width: 100%; } }
+@media(max-width: 600px) { p { font-size: 11px; } }
 </style>

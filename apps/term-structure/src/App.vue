@@ -8,6 +8,7 @@ import {
   watch,
 } from "vue";
 import TermStructureChart from "./components/TermStructureChart.vue";
+import IvRvPanel from "./components/IvRvPanel.vue";
 import VolatilityConePanel from "./components/VolatilityConePanel.vue";
 import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
 import ChartSettings from "./components/ChartSettings.vue";
@@ -33,8 +34,11 @@ import { buildTermSnapshots, SNAPSHOT_RESOLUTIONS } from "./term-snapshots.js";
 const asset = ref("BTC"),
   slice = ref("atm");
 const source = ref("mark");
-const activeTab = ref("curve"), coneVisited = ref(false);
-watch(activeTab, tab => { if (tab === "cone") coneVisited.value = true; });
+const activeTab = ref("curve"), coneVisited = ref(false), ivRvVisited = ref(false);
+watch(activeTab, tab => {
+  if (tab === "cone") coneVisited.value = true;
+  if (tab === "iv-rv") ivRvVisited.value = true;
+});
 const coneCurrent = computed(() => buildCurrentSeries(live.value, "atm"));
 const volatilityView = ref("iv");
 const detailLabel = computed(() =>
@@ -357,7 +361,7 @@ onBeforeUnmount(() => {
       <div class="divider"></div>
       <div class="controls">
         <div class="underlyingToggle" role="tablist" aria-label="Volatility workspace">
-          <button v-for="tab in [{ value: 'curve', label: 'Term structure' }, { value: 'cone', label: 'Volatility cone' }]"
+          <button v-for="tab in [{ value: 'curve', label: 'Term structure' }, { value: 'cone', label: 'Volatility cone' }, { value: 'iv-rv', label: 'IV − RV' }]"
             :id="`tab-${tab.value}`" :key="tab.value" type="button" role="tab"
             class="underlyingButton" :class="{ underlyingButtonActive: activeTab === tab.value }"
             :aria-selected="activeTab === tab.value" :aria-controls="`panel-${tab.value}`"
@@ -428,7 +432,7 @@ onBeforeUnmount(() => {
           />
         </div>
         </template>
-        <button class="saveButton" type="button" @click="load()">
+        <button v-if="activeTab !== 'iv-rv'" class="saveButton" type="button" @click="load()">
           {{ loading || historyLoading ? "Restart fetch" : "Refresh" }}
         </button>
         <button
@@ -594,6 +598,9 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="coneVisited" id="panel-cone" v-show="activeTab === 'cone'" role="tabpanel" aria-labelledby="tab-cone">
       <VolatilityConePanel :asset="asset" :current="coneCurrent" :as-of="referenceTime" />
+    </div>
+    <div v-if="ivRvVisited" id="panel-iv-rv" v-show="activeTab === 'iv-rv'" role="tabpanel" aria-labelledby="tab-iv-rv">
+      <IvRvPanel :asset="asset" />
     </div>
   </main>
 </template>

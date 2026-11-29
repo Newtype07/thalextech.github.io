@@ -47,3 +47,70 @@ for(const [name,rows] of Object.entries(fixtures)) for(const metric of bindings.
  const expected = bindings.createSweepColors(props.rows, metric.value).color(props.rows.at(-1));
  assert.ok(nodes(target).some(node => node.attributes.fill === expected || node.attributes.stroke === expected), 'actual data marks use the shared scale, not a fixed metric');
 });
+
+test('weekday × hour starts at best Sharpe, inspects on movement, and returns to the best', () => {
+ const props = { colorBy: 'volatility', rows: [
+  row('first', 0, {entryWeekday:1,entryHourUtc:0}, {sharpe:1}),
+  row('best', 1, {entryWeekday:3,entryHourUtc:14}, {sharpe:4}),
+  row('fixed', 2, {entryWeekday:5,entryHourUtc:8}, {sharpe:2}),
+ ] };
+ const src = fs.readFileSync(`${root}/src/components/WeekdayHourSweepChart.vue`, 'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
+ const env = {...bindings, defineProps: () => props};
+ const chart = new Function(...Object.keys(env), src + '\nreturn {draw,chartRef};')(...Object.values(env));
+ const target = new Element('div', doc);
+ chart.chartRef.value = target;
+ const nodes = node => [node, ...node.children.flatMap(nodes)];
+ const labels = () => nodes(target).map(node => node.textContent);
+ chart.draw();
+ assert.ok(labels().includes('Wed 14:00'));
+ assert.ok(labels().includes('Best Sharpe 4.00'));
+ // Streaming results update the overview rather than pinning the first result.
+ props.rows[0].sharpe = 5;
+ chart.draw();
+ assert.ok(labels().includes('Best Sharpe 5.00'));
+ const svg = target.children[0];
+ const cell = nodes(target).find(node => node.attributes['data-cell'] === '5-8');
+ assert.equal(cell.listeners.pointerenter, undefined);
+ cell.listeners.pointermove.call(cell, {});
+ assert.ok(labels().includes('Fri 08:00'));
+ assert.ok(!labels().some(label => label.startsWith('Best Sharpe')));
+ svg.listeners.pointerleave.call(svg, {});
+ assert.ok(labels().includes('Mon 00:00'));
+ assert.ok(labels().includes('Best Sharpe 5.00'));
+ cell.listeners.focus.call(cell, {});
+ assert.ok(labels().includes('Fri 08:00'));
+ svg.listeners.focusout.call(svg, {relatedTarget:null});
+ assert.ok(labels().includes('Best Sharpe 5.00'));
+ props.rows = [];
+ chart.draw();
+ assert.ok(labels().includes('Awaiting results'));
+ assert.ok(!labels().includes('Mon 00:00'));
+});
+
+for (const name of ['EntryHourSweepChart', 'WeekdayHourSweepChart', 'MaturityRollSweepChart']) {
+ test(`${name}: soft tile emphasis appears only during inspection`, () => {
+  const props = { rows: fixtures[name].map(bindings.withSweepMetrics), colorBy: 'sharpe', cells: configCells };
+  const src = fs.readFileSync(`${root}/src/components/${name}.vue`, 'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
+  const env = {...bindings, defineProps: () => props};
+  const chart = new Function(...Object.keys(env), src + '\nreturn {draw,chartRef};')(...Object.values(env));
+  const target = new Element('div', doc);
+  chart.chartRef.value = target;
+  chart.draw();
+  const nodes = node => [node, ...node.children.flatMap(nodes)];
+  const all = nodes(target);
+  const emphasis = all.find(node => node.attributes['fill-opacity'] === '0.08');
+  const cell = all.find(node => node.attributes.role === 'button' && node.attributes['aria-disabled'] === 'false');
+  assert.ok(emphasis, 'uses the hourly soft-fill emphasis');
+  assert.equal(emphasis.attributes.stroke, undefined, 'no white border');
+  assert.equal(emphasis.attributes.d, undefined, 'no initial selection');
+  assert.equal(cell.listeners.pointerenter, undefined, 'redraw does not start inspection');
+  cell.listeners.pointermove.call(cell, {});
+  assert.ok(emphasis.attributes.d, 'pointer movement emphasizes a tile');
+  cell.listeners.pointerleave.call(cell, {});
+  assert.equal(emphasis.attributes.d, undefined, 'leaving the tile clears emphasis');
+  cell.listeners.focus.call(cell, {});
+  assert.ok(emphasis.attributes.d, 'keyboard focus emphasizes a tile');
+  cell.listeners.blur.call(cell, {});
+  assert.equal(emphasis.attributes.d, undefined, 'blur clears emphasis');
+ });
+}

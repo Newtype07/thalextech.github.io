@@ -1,4 +1,5 @@
 <script setup>
+import "./sweepChart.css";
 import { onMounted, ref, watch } from 'vue';
 import { drawMaturityRollChart } from '../lib/maturityRollChart.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
@@ -14,11 +15,10 @@ function exportPng(options = {}) {
 defineExpose({ exportPng });
 </script>
 <template>
-  <section class="halfRingLayout" aria-label="Maturity by roll frequency sweep"><div ref="chartRef" class="halfRingCanvas"></div></section>
+  <section class="halfRingLayout sweepChartLayout" aria-label="Maturity by roll frequency sweep"><div ref="chartRef" class="halfRingCanvas sweepChartCanvas"></div></section>
 </template>
 <style scoped>
 .halfRingLayout { width: 100%; display: flex; justify-content: center; overflow-x: auto; }
-.halfRingCanvas { width: min(100%, 1000px); min-width: 650px; }
 .halfRingCanvas :deep(svg) { display: block; width: 100%; height: auto; }
 .halfRingCanvas :deep(g:focus) { outline: none; }
 </style>

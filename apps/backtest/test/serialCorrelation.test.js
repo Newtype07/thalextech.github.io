@@ -10,7 +10,7 @@ import {
   calculateVarianceRatioDashboard,
   RETURN_ADJUSTMENT,
 } from "../src/lib/serialCorrelation.js";
-import { HOUR_SECONDS } from "../src/lib/ivRv.js";
+import { HOUR_SECONDS } from "../../../lib/volatility-history/iv-rv.js";
 
 const START_TS = Date.UTC(2020, 0, 6) / 1000;
 

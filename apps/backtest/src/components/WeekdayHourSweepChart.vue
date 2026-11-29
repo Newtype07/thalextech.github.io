@@ -1,4 +1,5 @@
 <script setup>
+import "./sweepChart.css";
 import { createSweepColors, sweepMetricValue, formatSweepMetric, SWEEP_COLOR_OPTIONS } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { computed, onMounted, ref, watch } from "vue";
@@ -13,7 +14,7 @@ const metricLabel = computed(() => SWEEP_COLOR_OPTIONS.find(option => option.val
 const formatMetric = value => formatSweepMetric(value, props.colorBy);
 const emit = defineEmits(["select"]);
 const chartRef = ref(null);
-let activeKey = "5-8";
+let activeKey;
 const hourLabel = hour => `${String(hour).padStart(2, "0")}:00`;
 
 function draw() {
@@ -23,9 +24,9 @@ function draw() {
   const cells = buildWeekdayHourSweep(props.rows);
   const valid = cells.filter(cell => cell.result);
   const colors = createSweepColors(props.rows, props.colorBy);
-  const size = 800, cx = 400, cy = 365, inner = 92, outer = 320;
+  const size = 800, cx = 400, cy = 390, inner = 92, outer = 320;
   const gap = .46, step = (Math.PI * 2 - gap) / 24, ringWidth = (outer - inner) / 7;
-  const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} 720`)
+  const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${size} ${size}`)
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", `Weekday and entry hour sweep in UTC. Color by ${metricLabel.value}.`);
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
@@ -49,17 +50,23 @@ function draw() {
     const angle = gap / 2 + (hour + .5) * step;
     text(plot, String(hour).padStart(2, "0"), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 4, "#a0a6af", 11);
   }
-  const primary = text(plot, "", 0, 2, "#f0f1f3", 22);
-  const secondary = text(plot, "", 0, 23, "#989da7", 11);
-  const marker = plot.append("circle").attr("r", 4).attr("fill", "#090b0e").attr("stroke", "#f0f1f3").attr("stroke-width", 1.3).attr("pointer-events", "none");
-  function inspect(cell) {
-    activeKey = cell.key;
+  const primary = text(plot, "", 0, 2, "#f0f1f3", 26);
+  const secondary = text(plot, "", 0, 22, "#989da7", 9);
+  const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
+  function inspect(cell, overview = false) {
+    if (!cell) {
+      primary.text('—');
+      secondary.text('Awaiting results');
+      selection.attr('d', null);
+      return;
+    }
     primary.text(`${cell.dayLabel} ${hourLabel(cell.hour)}`);
-    secondary.text(cell.result ? `${metricLabel.value} ${formatMetric(metricValue(cell.result))}` : "Awaiting result");
-    const [px, py] = arc.centroid(position(cell));
-    marker.attr("cx", px).attr("cy", py).attr("visibility", cell.result ? "visible" : "hidden");
+    secondary.text(overview ? `Best Sharpe ${formatSweepMetric(cell.result.sharpe, 'sharpe')}`
+      : cell.result ? `${metricLabel.value} ${formatMetric(metricValue(cell.result))}` : "Awaiting result");
+    selection.attr("d", !overview && cell.result ? arc(position(cell)) : null);
   }
-  paths.on("pointerenter focus", (_, cell) => inspect(cell))
+  paths.on("pointermove focus", (_, cell) => { activeKey = cell.key; inspect(cell); })
+    .on("pointerleave blur", () => showBest())
     .on("click", (_, cell) => { if (cell.result) emit("select", cell.result); })
     .on("keydown", (event, cell) => {
       if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (cell.result) emit("select", cell.result); }
@@ -72,9 +79,14 @@ function draw() {
         plot.select(`[data-cell="${day}-${hour}"]`).node()?.focus();
       }
     });
-  const selected = cells.find(cell => cell.key === activeKey && cell.result)
-    ?? d3.greatest(valid, cell => props.colorBy === "volatility" ? -metricValue(cell.result) : metricValue(cell.result)) ?? cells[0];
-  inspect(selected);
+  const best = d3.greatest(valid.filter(cell => Number.isFinite(cell.result.sharpe)), cell => cell.result.sharpe);
+  const showBest = () => { activeKey = undefined; inspect(best, true); };
+  const selected = cells.find(cell => cell.key === activeKey);
+  if (selected) inspect(selected);
+  else showBest();
+  svg.on("pointerleave", showBest).on("focusout", event => {
+    if (!host.contains(event.relatedTarget)) showBest();
+  });
 
 }
 onMounted(draw);
@@ -87,15 +99,13 @@ defineExpose({ exportPng });
 </script>
 
 <template>
-  <section class="ringLayout" aria-label="Entry hour by weekday sweep">
-    <div ref="chartRef" class="ringCanvas"></div>
+  <section class="ringLayout sweepChartLayout" aria-label="Entry hour by weekday sweep">
+    <div ref="chartRef" class="ringCanvas sweepChartCanvas"></div>
   </section>
 </template>
 
 <style scoped>
 .ringLayout { width: 100%; display: flex; flex-direction: column; align-items: center; }
-.ringCanvas { width: min(100%, 820px, max(420px, calc(100dvh - 180px))); }
 .ringCanvas :deep(svg) { display: block; width: 100%; height: auto; }
 .ringCanvas :deep(path:focus) { outline: none; }
-@media(max-width: 600px) { .ringCanvas { width: 100%; } }
 </style>

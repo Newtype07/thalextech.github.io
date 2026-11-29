@@ -1,4 +1,5 @@
 <script setup>
+import "./sweepChart.css";
 import { createSweepColors } from "../lib/sweepColors.js";
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
@@ -17,16 +18,16 @@ function draw() {
   if (!host) return;
   host.replaceChildren();
   const { petals, bestReturn, bestSharpe, totalVolatility, unavailable } = buildStrikeDeltaSweep(props.rows);
-  const svg = d3.select(host).append("svg").attr("viewBox", "0 0 1200 760")
+  const svg = d3.select(host).append("svg").attr("viewBox", "0 0 800 800")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", "Strike delta sweep. Petal length is mean weekly P&L; angular width is proportional to weekly P&L standard deviation. Colour shows the selected metric. The white arc marks the best mean P&L; dark caps show shortfall. Select a petal to apply its delta.");
-  const text = (parent, value, x, y, color = "#989da7", size = 14) => parent.append("text")
+  const text = (parent, value, x, y, color = "#989da7", size = 11) => parent.append("text")
     .attr("x", x).attr("y", y).attr("text-anchor", "middle").attr("fill", color).attr("font-size", size).text(value);
   if (!petals.length || !totalVolatility) {
-    text(svg, petals.length ? "All settings have zero measured weekly volatility" : "At least two completed observations per delta are needed", 600, 380);
+    text(svg, petals.length ? "All settings have zero measured weekly volatility" : "At least two completed observations per delta are needed", 400, 400);
     return;
   }
-  const cx = 600, cy = 600, inner = 86, outer = 490;
+  const cx = 400, cy = 565, inner = 86, outer = 340;
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
   const lo = Math.min(0, d3.min(petals, row => row.meanPnl));
   const hi = Math.max(0, bestReturn.meanPnl);
@@ -50,22 +51,22 @@ function draw() {
         .attr("stroke", colors.color(row)).attr("stroke-width", 1);
     }
     const center = (row.startAngle + row.endAngle) / 2;
-    text(plot, deltaLabel(row.delta), Math.sin(center) * (outer + 24), -Math.cos(center) * (outer + 24) + 5, "#b1b6bf", 14);
+    text(plot, deltaLabel(row.delta), Math.sin(center) * (outer + 24), -Math.cos(center) * (outer + 24) + 5, "#989da7", 11);
   }
   plot.append("path").attr("d", arc({ innerRadius: bestRadius, outerRadius: bestRadius, startAngle: -Math.PI / 2, endAngle: Math.PI / 2 }))
     .attr("fill", "none").attr("stroke", "#f0f1f3").attr("stroke-width", 1.2);
   if (lo < 0) {
     plot.append("path").attr("d", arc({ innerRadius: zero, outerRadius: zero, startAngle: -Math.PI / 2, endAngle: Math.PI / 2 }))
       .attr("fill", "none").attr("stroke", "#989da7").attr("stroke-opacity", .5).attr("stroke-dasharray", "2 4");
-    text(svg, "Losses extend inward from the dashed $0 arc", 600, 705, "#858c97", 12);
+    text(svg, "Losses extend inward from the dashed $0 arc", 400, 705, "#858c97", 11);
   }
   plot.append("line").attr("x1", -outer - 16).attr("x2", outer + 16).attr("y1", 0).attr("y2", 0)
     .attr("stroke", "#414650").attr("stroke-width", .7);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .06).attr("pointer-events", "none");
-  const primary = text(plot, "", 0, -28, "#f0f1f3", 28);
-  const secondary = text(plot, "", 0, -9, "#989da7", 11);
-  const details = text(svg, "", cx, cy + 42, "#989da7", 14);
-  const footer = text(svg, "", cx, cy + 67, "#707782", 12);
+  const primary = text(plot, "", 0, -28, "#f0f1f3", 26);
+  const secondary = text(plot, "", 0, -9, "#989da7", 9);
+  const details = text(svg, "", cx, cy + 42, "#989da7", 11);
+  const footer = text(svg, "", cx, cy + 67, "#707782", 11);
   function inspect(row) {
     primary.text(deltaLabel(row.delta));
     secondary.text(`${colors.label} ${colors.format(row)}`);
@@ -91,7 +92,7 @@ function draw() {
         }
       });
   });
-  if (unavailable.length) text(svg, `${unavailable.length} settings lack enough observations to estimate volatility`, 600, 737, "#707782", 12);
+  if (unavailable.length) text(svg, `${unavailable.length} settings lack enough observations to estimate volatility`, 400, 737, "#707782", 11);
 }
 onMounted(draw);
 watch(() => [props.rows, props.colorBy], draw, { flush: "post" });
@@ -102,14 +103,13 @@ defineExpose({ exportPng });
 </script>
 
 <template>
-  <section class="petalLayout" aria-label="Strike delta sweep">
-    <div ref="chartRef" class="petalCanvas"></div>
+  <section class="petalLayout sweepChartLayout" aria-label="Strike delta sweep">
+    <div ref="chartRef" class="petalCanvas sweepChartCanvas"></div>
   </section>
 </template>
 <style scoped>
 .petalLayout { width: 100%; display: flex; flex-direction: column; align-items: center; }
 p { margin: 0 12px 8px; font-size: 12px; text-align: center; color: #7c838e; line-height: 1.6; }
-.petalCanvas { width: min(100%, 1180px); }
 .petalCanvas :deep(svg) { display: block; width: 100%; height: auto; }
 .petalCanvas :deep(path:focus) { outline: none; }
 @media(max-width: 600px) { p { font-size: 11px; } }

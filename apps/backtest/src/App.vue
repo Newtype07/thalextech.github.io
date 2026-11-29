@@ -5,17 +5,13 @@ import { computeZeroMtmContours } from "./lib/zeroMtmContours.js";
 import { blackScholesPrice } from "./lib/optionPricing.js";
 import GreekPnlChart from "./components/GreekPnlChart.vue";
 import BootstrapChart from "./components/BootstrapChart.vue";
-import IvRvChart from "./components/IvRvChart.vue";
-import StyledSelectMenu from "./components/StyledSelectMenu.vue";
-import WeekdayHourHeatmap from "./components/WeekdayHourHeatmap.vue";
-import WeekdayRvBoxplot from "./components/WeekdayRvBoxplot.vue";
 import SweepResultsChart from "./components/SweepResultsChart.vue";
 import MaturityRollSweepChart from "./components/MaturityRollSweepChart.vue";
 import { maturityRollSweepConfigs } from "./lib/maturityRollSweep.js";
 import HedgeSweepChart from "./components/HedgeSweepChart.vue";
 import { createSweepResultBuffer } from "./lib/sweepResultBuffer.js";
 import SweepColorControls from "./components/SweepColorControls.vue";
-import { SWEEP_COLOR_OPTIONS } from "./lib/sweepColors.js";
+import { exportViewportToPng } from "./lib/exportViewport.js";
 import HedgeFrequencyBoxChart from "./components/HedgeFrequencyBoxChart.vue";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import WeekdayHourSweepChart from "./components/WeekdayHourSweepChart.vue";
@@ -37,14 +33,6 @@ import { enrichAttributionCycles } from "./lib/attributionChart.js";
 import { formatPnlUsd } from "./lib/formatPnlUsd.js";
 import { getUnderlying, UNDERLYING_OPTIONS } from "./lib/underlyings.js";
 import { buildDailyPnlRows } from "./lib/dailyPnl.js";
-import {
-  buildIvRvChartRows,
-  buildHourlyParkinsonRows,
-  buildHourlyRvHeatmap,
-  buildHourlyRvWeekdayGroups,
-  loadIvRvHistory,
-  summarizeRvWeekdayGroups,
-} from "./lib/ivRv.js";
 import {
   DEFAULT_BACKTEST_CONFIG,
   buildCycleDetail,
@@ -113,21 +101,6 @@ const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({
   value: hour,
   label: `${String(hour).padStart(2, "0")}:00`,
 }));
-const MONTH_OPTIONS = [
-  { value: 0, label: "Jan" },
-  { value: 1, label: "Feb" },
-  { value: 2, label: "Mar" },
-  { value: 3, label: "Apr" },
-  { value: 4, label: "May" },
-  { value: 5, label: "Jun" },
-  { value: 6, label: "Jul" },
-  { value: 7, label: "Aug" },
-  { value: 8, label: "Sep" },
-  { value: 9, label: "Oct" },
-  { value: 10, label: "Nov" },
-  { value: 11, label: "Dec" },
-];
-const ALL_MONTHS = MONTH_OPTIONS.map((month) => month.value);
 const SERIAL_ANCHOR_WEEKDAY_OPTIONS = [
   { value: -1, label: "All" },
   ...WEEKDAY_OPTIONS,
@@ -371,146 +344,6 @@ const hedgePct = computed(() => {
 });
 
 const mode = ref("single");
-const ivRvChartRef = ref(null);
-const ivRvSourceRows = ref([]);
-const ivRvLoading = ref(false);
-const ivRvError = ref("");
-const ivRvTenor = ref(7);
-const ivRvResolution = ref(24);
-const ivRvShowIndex = ref(false);
-const ivRvAlignForward = ref(false);
-const ivRvRangeStart = ref(0);
-const ivRvRangeEnd = ref(100);
-const rvChartRef = ref(null);
-const rvBoxplotRef = ref(null);
-const showHeatmapDataLabels = ref(false);
-const rvHeatmapMetric = ref("average");
-const rvBoxplotMonths = ref([...ALL_MONTHS]);
-const rvRangeStart = ref(0);
-const rvRangeEnd = ref(100);
-const IV_RV_TENORS = [7, 14, 30];
-const IV_RV_RESOLUTIONS = [1, 4, 8, 24];
-const fullIvRvRows = computed(() =>
-  buildIvRvChartRows({
-    rows: ivRvSourceRows.value,
-    tenorDays: ivRvTenor.value,
-    resolutionHours: ivRvResolution.value,
-    alignForwardRv: ivRvAlignForward.value,
-  }),
-);
-const ivRvExtent = computed(() => {
-  const rows = fullIvRvRows.value;
-  if (!rows.length) return null;
-  return { min: rows[0].ts, max: rows.at(-1).ts };
-});
-const ivRvSelectedRange = computed(() => {
-  const extent = ivRvExtent.value;
-  if (!extent) return null;
-  const span = extent.max - extent.min;
-  return {
-    start: extent.min + (span * ivRvRangeStart.value) / 100,
-    end: extent.min + (span * ivRvRangeEnd.value) / 100,
-  };
-});
-const ivRvRows = computed(() => {
-  const range = ivRvSelectedRange.value;
-  if (!range) return fullIvRvRows.value;
-  return fullIvRvRows.value.filter(
-    (row) => row.ts >= range.start && row.ts <= range.end,
-  );
-});
-const ivRvRangeStartModel = computed({
-  get: () => ivRvRangeStart.value,
-  set: (value) => {
-    ivRvRangeStart.value = Math.min(Number(value), ivRvRangeEnd.value - 0.1);
-  },
-});
-const ivRvRangeEndModel = computed({
-  get: () => ivRvRangeEnd.value,
-  set: (value) => {
-    ivRvRangeEnd.value = Math.max(Number(value), ivRvRangeStart.value + 0.1);
-  },
-});
-const ivRvRangeStyle = computed(() => ({
-  "--range-start": `${ivRvRangeStart.value}%`,
-  "--range-end": `${ivRvRangeEnd.value}%`,
-}));
-const formatIvRvRangeDate = (ts) =>
-  Number.isFinite(ts) ? new Date(ts * 1000).toISOString().slice(0, 10) : "—";
-const ivRvRangeLabel = computed(() => {
-  const range = ivRvSelectedRange.value;
-  return range
-    ? `${formatIvRvRangeDate(range.start)} – ${formatIvRvRangeDate(range.end)}`
-    : "No range";
-});
-const rvHourlyRows = computed(() =>
-  buildHourlyParkinsonRows(ivRvSourceRows.value),
-);
-const rvExtent = computed(() =>
-  rvHourlyRows.value.length
-    ? { min: rvHourlyRows.value[0].ts, max: rvHourlyRows.value.at(-1).ts }
-    : null,
-);
-const rvSelectedRange = computed(() => {
-  const extent = rvExtent.value;
-  if (!extent) return null;
-  const span = extent.max - extent.min;
-  return {
-    start: extent.min + (span * rvRangeStart.value) / 100,
-    end: extent.min + (span * rvRangeEnd.value) / 100,
-  };
-});
-const rvFilteredRows = computed(() => {
-  const range = rvSelectedRange.value;
-  return range
-    ? rvHourlyRows.value.filter(
-        (row) => row.ts >= range.start && row.ts <= range.end,
-      )
-    : rvHourlyRows.value;
-});
-const rvRangeStartModel = computed({
-  get: () => rvRangeStart.value,
-  set: (value) => {
-    rvRangeStart.value = Math.min(Number(value), rvRangeEnd.value - 0.1);
-  },
-});
-const rvRangeEndModel = computed({
-  get: () => rvRangeEnd.value,
-  set: (value) => {
-    rvRangeEnd.value = Math.max(Number(value), rvRangeStart.value + 0.1);
-  },
-});
-const rvRangeStyle = computed(() => ({
-  "--range-start": `${rvRangeStart.value}%`,
-  "--range-end": `${rvRangeEnd.value}%`,
-}));
-const rvRangeLabel = computed(() => {
-  const range = rvSelectedRange.value;
-  return range
-    ? `${formatIvRvRangeDate(range.start)} – ${formatIvRvRangeDate(range.end)}`
-    : "No range";
-});
-const rvWeekdayGroups = computed(() =>
-  buildHourlyRvWeekdayGroups(rvFilteredRows.value),
-);
-const rvBoxplotRows = computed(() => {
-  const selected = new Set((rvBoxplotMonths.value || []).map(Number));
-  if (selected.size === MONTH_OPTIONS.length) return rvFilteredRows.value;
-  return rvFilteredRows.value.filter(
-    (row) => row.date instanceof Date && selected.has(row.date.getUTCMonth()),
-  );
-});
-const rvBoxplotGroups = computed(() =>
-  buildHourlyRvWeekdayGroups(rvBoxplotRows.value),
-);
-const rvHeatmapCells = computed(() =>
-  buildHourlyRvHeatmap(rvFilteredRows.value, {
-    metric: rvHeatmapMetric.value,
-  }),
-);
-const rvWeekdayInsights = computed(() =>
-  summarizeRvWeekdayGroups(rvWeekdayGroups.value),
-);
 const sweepDimension = ref("entry_hour");
 const sweepResults = shallowRef([]);
 const sweepColorBy = ref("sharpe");
@@ -555,12 +388,6 @@ const sweepChartComponent = computed(() => ({
   delta_band: StrikeDeltaSweepChart,
 })[sweepDimension.value] || SweepResultsChart);
 
-const sweepDimensionLabel = computed(
-  () =>
-    SWEEP_DIMENSIONS.find(
-      (dimension) => dimension.value === sweepDimension.value,
-    )?.label || sweepDimension.value,
-);
 
 const formatUsd = { format: formatPnlUsd };
 
@@ -834,11 +661,6 @@ const clearCycleDetail = ({ clearCache = false } = {}) => {
   if (clearCache) cycleDetailCache.clear();
 };
 
-const chartTitle = computed(() => {
-  return chartMode.value === "weekly" && showDailyPnl.value
-    ? `${strategyLabels.value.chart} · daily PnL`
-    : strategyLabels.value.chart;
-});
 
 const chartSubtitle = computed(() => {
   const weekday = entryWeekdayOption.value;
@@ -1088,11 +910,6 @@ const switchMode = (nextMode) => {
     }
   } else if (nextMode === "sweep" && previousMode !== "sweep") {
     void runSweep();
-  } else if (
-    STUDY_MODES.includes(nextMode) &&
-    !ivRvSourceRows.value.length
-  ) {
-    loadIvRv();
   }
 };
 
@@ -1118,34 +935,6 @@ const exploreRun = (question) => {
   } else {
     bootstrapMethod.value = question === "drawdown" ? "shuffle" : "resample";
     selectSingleView("bootstrap");
-  }
-};
-
-const STUDY_MODES = ["iv-rv", "rv"];
-const selectStudy = (nextMode) => {
-  switchMode(nextMode);
-  requestAnimationFrame(() => {
-    if (document.activeElement instanceof HTMLElement)
-      document.activeElement.blur();
-  });
-};
-
-const loadIvRv = async () => {
-  if (ivRvLoading.value) return;
-  ivRvLoading.value = true;
-  ivRvError.value = "";
-  const requestedUnderlying = underlying.value;
-  try {
-    const rows = await loadIvRvHistory({
-      dataRoot: currentUnderlying.value.dataRoot,
-    });
-    if (requestedUnderlying === underlying.value) ivRvSourceRows.value = rows;
-  } catch (error) {
-    if (requestedUnderlying === underlying.value) {
-      ivRvError.value = error?.message || "Unable to load IV/RV data";
-    }
-  } finally {
-    if (requestedUnderlying === underlying.value) ivRvLoading.value = false;
   }
 };
 
@@ -1542,80 +1331,14 @@ watch(sweepDimension, () => {
 });
 
 function handleSavePng(options = {}) {
+  if (chartExportDisabled.value) return options.onError?.(new Error("Wait for the results to finish."));
   const date = new Date().toISOString().slice(0, 10);
-
-  if (mode.value === "iv-rv") {
-    if (!ivRvChartRef.value || !ivRvRows.value.length) return options.onError?.(new Error("No chart is available to copy."));
-    return ivRvChartRef.value.exportPng({
-      ...options,
-      filename: `rv-iv-${ivRvTenor.value}d-${ivRvResolution.value}h${ivRvAlignForward.value ? "-shifted" : ""}${ivRvShowIndex.value ? "-index" : ""}-${date}.png`,
-      scale: 4,
-      padding: 24,
-    });
-  }
-
-  if (mode.value === "rv") {
-    return saveRvHeatmap(options);
-  }
-
-  if (mode.value === "sweep") {
-    if (!sweepChartRef.value) return options.onError?.(new Error("No chart is available to copy."));
-    const filename = `sweep-${sweepDimension.value}-${date}.png`;
-    return sweepChartRef.value.exportPng({
-      ...options,
-      title: `Parameter Sweep: ${sweepDimensionLabel.value}`,
-      subtitle: `${chartSubtitle.value} · Color by ${SWEEP_COLOR_OPTIONS.find(option => option.value === sweepColorBy.value)?.label}`,
-      source: chartSourceSubtitle.value,
-      filename,
-      scale: 4,
-      padding: 24,
-    });
-  }
-
-  if (!chartRef.value) return options.onError?.(new Error("No chart is available to copy."));
-
-  const filename = `${({ bootstrap: "bootstrap", greeks: "pnl-attribution" })[chartMode.value] || "backtest"}-${date}.png`;
-  return chartRef.value.exportPng({
+  const view = mode.value === "sweep" ? `sweep-${sweepDimension.value}`
+    : ({ bootstrap: "bootstrap", greeks: "pnl-attribution" })[chartMode.value] || "backtest";
+  return exportViewportToPng({
+    filename: `${view}-${date}.png`,
+    onError: error => { state.error = error.message; },
     ...options,
-    filename,
-    scale: 4,
-    title: chartTitle.value,
-    subtitle: chartSubtitle.value,
-    source: chartSourceSubtitle.value,
-    metrics:
-      chartMode.value !== "weekly"
-        ? []
-        : [
-            { label: "Final PnL", value: finalPnlValue.value },
-            { label: "Ann. return", value: annualizedReturnValue.value },
-            { label: "Ann. volatility", value: annualizedVolatilityValue.value },
-            { label: "Sharpe", value: sharpeValue.value },
-            { label: "Max drawdown", value: maxDdValue.value, muted: true },
-          ],
-  });
-}
-
-function saveRvHeatmap(options = {}) {
-  const date = new Date().toISOString().slice(0, 10);
-  if (!rvWeekdayInsights.value) return options.onError?.(new Error("No chart is available to copy."));
-  const chart = rvChartRef.value;
-  if (!chart) return options.onError?.(new Error("No chart is available to copy."));
-  return chart.exportPng({
-    ...options,
-    filename: `rv-hourly-heatmap-${date}.png`,
-    scale: 4,
-    padding: 24,
-  });
-}
-
-function saveRvBoxplot(options = {}) {
-  const date = new Date().toISOString().slice(0, 10);
-  if (!rvBoxplotRef.value || !rvWeekdayInsights.value) return options.onError?.(new Error("No chart is available to copy."));
-  return rvBoxplotRef.value.exportPng({
-    ...options,
-    filename: `rv-weekday-boxplot-${date}.png`,
-    scale: 4,
-    padding: 24,
   });
 }
 
@@ -1624,14 +1347,10 @@ function switchUnderlying(nextUnderlying) {
   underlying.value = nextUnderlying;
   dataRangeAvailableEnd.value = new Date(DATA_RANGE_END);
   result.value = null;
-  ivRvSourceRows.value = [];
-  ivRvError.value = "";
-  ivRvLoading.value = false;
   clearCycleDetail({ clearCache: true });
   clearAttribution();
   if (mode.value === "single") void loadBacktest();
   else if (mode.value === "sweep") void runSweep();
-  else void loadIvRv();
 }
 
 const isMainRun = computed(() => mode.value === "single" && chartMode.value === "weekly");
@@ -1642,9 +1361,7 @@ const runDisplay = ref(null);
 const mainRunUpdating = computed(() => Boolean(state.progress || (showDailyPnl.value && attributionLoading.value)));
 const chartExportDisabled = computed(() => mode.value === "single"
   ? mainRunUpdating.value || attributionLoading.value || !result.value || (chartMode.value === "bootstrap" && bootstrapBusy.value)
-  : mode.value === "sweep" ? sweepRunning.value || !sweepResults.value.length
-  : mode.value === "rv" ? ivRvLoading.value || !rvWeekdayInsights.value
-  : ivRvLoading.value || !ivRvRows.value.length);
+  : sweepRunning.value || !sweepResults.value.length);
 
 watch([result, pnlChartRows, () => state.progress, attributionLoading], () => {
   if (!result.value || state.progress || (showDailyPnl.value && attributionLoading.value)) return;
@@ -1679,7 +1396,7 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
 </script>
 
 <template>
-  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', studyView: STUDY_MODES.includes(mode), attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
+  <main class="app" :class="{ liveRun: isMainRun, sweepView: mode === 'sweep', attributionView: mode === 'single' && chartMode === 'greeks', bootstrapView: mode === 'single' && chartMode === 'bootstrap', cycleCardOpen: hoveredCycle }" @click="closeMenusOutside" @keydown.esc="openMenu = null; clearCycleDetail()">
     <!-- Top bar -->
     <div class="topBar">
       <div class="configPills">
@@ -2149,48 +1866,13 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
         >
           Sweep
         </button>
-        <div class="viewMenu">
-          <button
-            type="button"
-            :class="[
-              'segment',
-              'viewMenuTrigger',
-              { active: STUDY_MODES.includes(mode) },
-            ]"
-            aria-haspopup="menu"
-            :aria-expanded="openMenu === 'study-view'"
-            @click="STUDY_MODES.includes(mode) ? toggleMenu('study-view') : switchMode(STUDY_MODES[0])"
-          >
-            <span>Study</span>
-          </button>
-          <div v-if="openMenu === 'study-view'" class="viewDropdown" role="menu" aria-label="Study view">
-            <div class="viewDropdownSurface">
-              <button
-                type="button"
-                role="menuitem"
-                :class="{ active: mode === 'iv-rv' }"
-                @click="selectStudy('iv-rv')"
-              >
-                IV-RV
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                :class="{ active: mode === 'rv' }"
-                @click="selectStudy('rv')"
-              >
-                RV
-              </button>
-            </div>
-          </div>
-        </div>
       </div>
       <div class="topActions">
         <button
           class="saveButton topSaveButton"
           type="button"
           :disabled="chartExportDisabled"
-          title="Download chart as PNG"
+          title="Download screenshot as PNG"
           aria-label="Download PNG"
           @click="handleSavePng()"
         >
@@ -2268,94 +1950,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           >
             {{ dimension.label }}
           </button>
-        </div>
-        <div v-else-if="mode === 'iv-rv'" class="sweepHeader">
-          <div class="ivRvRangeInline">
-            <span class="ivRvRangeLabel">{{ ivRvRangeLabel }}</span>
-            <div class="ivRvRangeControl">
-              <div class="dateRangeSlider" :style="ivRvRangeStyle">
-                <span class="dateRangeTrack" aria-hidden="true"></span>
-                <span class="dateRangeSelection" aria-hidden="true"></span>
-                <input
-                  v-model.number="ivRvRangeStartModel"
-                  class="dateRangeInput"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  aria-label="Chart period start"
-                />
-                <input
-                  v-model.number="ivRvRangeEndModel"
-                  class="dateRangeInput"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  aria-label="Chart period end"
-                />
-              </div>
-            </div>
-          </div>
-          <div class="sweepControls">
-            <div
-              class="sweepDimensionControl"
-              role="group"
-              aria-label="Volatility tenor"
-            >
-              <span class="studyControlLabel">Tenor</span>
-              <button
-                v-for="tenor in IV_RV_TENORS"
-                :key="tenor"
-                type="button"
-                :class="{ active: ivRvTenor === tenor }"
-                :aria-pressed="ivRvTenor === tenor"
-                @click="ivRvTenor = tenor"
-              >
-                {{ tenor }}D
-              </button>
-            </div>
-            <div
-              class="sweepDimensionControl"
-              role="group"
-              aria-label="Chart sampling resolution"
-            >
-              <span class="studyControlLabel">Sampling</span>
-              <button
-                v-for="resolution in IV_RV_RESOLUTIONS"
-                :key="resolution"
-                type="button"
-                :class="{ active: ivRvResolution === resolution }"
-                :aria-pressed="ivRvResolution === resolution"
-                @click="ivRvResolution = resolution"
-              >
-                {{ resolution }}h
-              </button>
-            </div>
-            <div
-              class="sweepDimensionControl"
-              role="group"
-              aria-label="Chart overlays"
-            >
-              <button
-                type="button"
-                :class="{ active: ivRvShowIndex }"
-                :aria-pressed="ivRvShowIndex"
-                @click="ivRvShowIndex = !ivRvShowIndex"
-              >
-                Index
-              </button>
-              <button
-                type="button"
-                :class="{ active: ivRvAlignForward }"
-                :aria-pressed="ivRvAlignForward"
-                title="Compare each IV point with realized volatility over the following tenor"
-                @click="ivRvAlignForward = !ivRvAlignForward"
-              >
-                Shift RV
-              </button>
-            </div>
-          </div>
         </div>
         <div v-if="isMainRun && mainRunUpdating && runDisplay" class="updatingState" role="status">Updating results…</div>
         <div v-if="state.error" class="cycleDetailState error">
@@ -2475,139 +2069,8 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
           </div>
         </div>
 
-        <div v-else-if="mode === 'iv-rv'" class="sweepPanel">
-          <div v-if="ivRvError" class="sweepEmpty">{{ ivRvError }}</div>
-          <IvRvChart
-            v-else
-            ref="ivRvChartRef"
-            class="sweepHistogram"
-            :rows="ivRvRows"
-            :loading="ivRvLoading"
-            :show-index="ivRvShowIndex"
-          />
-        </div>
-
-        <div v-else-if="mode === 'rv'" class="sweepPanel rvCombinedPanel">
-          <div v-if="ivRvError" class="sweepEmpty">{{ ivRvError }}</div>
-          <div v-else class="rvCombinedCharts">
-            <section class="rvChartSection rvHeatmapSection">
-              <div class="rvSectionHeader">
-                <div class="ivRvRangeInline rvHeatmapRange">
-                  <span class="ivRvRangeLabel">{{ rvRangeLabel }}</span>
-                  <div class="ivRvRangeControl">
-                    <div class="dateRangeSlider" :style="rvRangeStyle">
-                      <span class="dateRangeTrack" aria-hidden="true"></span>
-                      <span
-                        class="dateRangeSelection"
-                        aria-hidden="true"
-                      ></span>
-                      <input
-                        v-model.number="rvRangeStartModel"
-                        class="dateRangeInput"
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="0.1"
-                        aria-label="RV data period start"
-                      />
-                      <input
-                        v-model.number="rvRangeEndModel"
-                        class="dateRangeInput"
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="0.1"
-                        aria-label="RV data period end"
-                      />
-                    </div>
-                  </div>
-                </div>
-                <div class="rvSectionActions">
-                  <div
-                    class="sweepDimensionControl heatmapMetricControl"
-                    role="group"
-                    aria-label="RV heatmap metric"
-                  >
-                    <button
-                      type="button"
-                      :class="{ active: rvHeatmapMetric === 'average' }"
-                      :aria-pressed="rvHeatmapMetric === 'average'"
-                      @click="rvHeatmapMetric = 'average'"
-                    >
-                      Mean
-                    </button>
-                    <button
-                      type="button"
-                      :class="{ active: rvHeatmapMetric === 'median' }"
-                      :aria-pressed="rvHeatmapMetric === 'median'"
-                      @click="rvHeatmapMetric = 'median'"
-                    >
-                      Median
-                    </button>
-                  </div>
-                  <button
-                    class="rvScreenshotButton rvDataLabelsButton"
-                    :class="{ active: showHeatmapDataLabels }"
-                    type="button"
-                    :aria-pressed="showHeatmapDataLabels"
-                    title="Show values in both heatmaps"
-                    @click="showHeatmapDataLabels = !showHeatmapDataLabels"
-                  >
-                    Data labels
-                  </button>
-                  <CopyChartButton class="rvScreenshotButton"
-                    :disabled="ivRvLoading || !rvWeekdayInsights"
-                    title="Copy hourly RV heatmap to clipboard"
-                    :render-png="saveRvHeatmap" @error="state.error = $event.message" />
-                </div>
-              </div>
-              <WeekdayHourHeatmap
-                ref="rvChartRef"
-                :cells="rvHeatmapCells"
-                :loading="ivRvLoading"
-                :aggregate-label="
-                  rvHeatmapMetric === 'median' ? 'Median' : 'Mean'
-                "
-                :legend-label="
-                  rvHeatmapMetric === 'median'
-                    ? 'Median RV (ann.)'
-                    : 'Avg RV (ann.)'
-                "
-                :measure-label="`${rvHeatmapMetric === 'median' ? 'Median' : 'Mean'} annualized hourly RV`"
-                :show-data-labels="showHeatmapDataLabels"
-                chart-title="Hourly RV"
-
-              />
-            </section>
-            <section class="rvChartSection rvBoxplotSection">
-              <div class="rvBoxplotToolbar">
-                <div class="rvSectionActions">
-                  <StyledSelectMenu
-                    v-model="rvBoxplotMonths"
-                    label="Months"
-                    :options="MONTH_OPTIONS"
-                    multiple
-                    all-selected-label="All"
-                  />
-                  <CopyChartButton class="rvScreenshotButton"
-                    :disabled="ivRvLoading || !rvWeekdayInsights"
-                    title="Copy weekday RV boxplot to clipboard"
-                    :render-png="saveRvBoxplot" @error="state.error = $event.message" />
-                </div>
-              </div>
-              <WeekdayRvBoxplot
-                ref="rvBoxplotRef"
-                chart-title="Weekday RV"
-                methodology=""
-                :groups="rvBoxplotGroups"
-                :loading="ivRvLoading"
-              />
-            </section>
-          </div>
-        </div>
         <div v-if="isMainRun" class="chartContext">
           <span>{{ runDisplay?.source || "Source: Thalex" }}</span>
-          <span>{{ runDisplay?.granularity === "daily" ? "Daily" : "Cycle" }} PnL bars use an independent scale</span>
         </div>
       </div>
     </div>
@@ -3665,162 +3128,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   background: #090a0d;
 }
 
-.rvCombinedPanel {
-  overflow: hidden;
-}
-
-.rvCombinedPanel :deep(.styledSelect) {
-  font-size: 10px;
-}
-.rvCombinedPanel :deep(.styledSelectMenu button) {
-  font-size: 11px;
-}
-.rvCombinedPanel :deep(.styledSelectCheck) {
-  font-size: 12px;
-}
-
-.rvCombinedCharts {
-  --study-edge-x: 18px;
-  --study-edge-y: 16px;
-  --study-section-gap: 24px;
-  --study-divider-offset: 12px;
-  height: 100%;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--study-edge-y) var(--study-edge-x) 28px;
-}
-
-.rvChartSection {
-  width: 100%;
-  min-width: 0;
-  height: 470px;
-  display: flex;
-  flex-direction: column;
-}
-
-.rvHeatmapSection {
-  --heatmap-plot-left: max(84px, calc((100% - 1186px) / 2));
-  height: 544px;
-  position: relative;
-}
-
-.rvHeatmapSection :deep(.chartWrap) {
-  margin-top: 0;
-}
-
-.rvHeatmapSection .rvSectionHeader {
-  position: absolute;
-  z-index: 8;
-  top: 0;
-  right: 0;
-  left: 0;
-  min-height: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: auto auto;
-  grid-template-rows: 30px 24px;
-  justify-content: end;
-  align-items: center;
-  column-gap: 7px;
-  row-gap: 8px;
-  pointer-events: none;
-}
-
-.rvHeatmapSection .rvSectionHeader > .sweepDimensionControl {
-  grid-column: 1;
-  grid-row: 1;
-  pointer-events: auto;
-}
-
-.rvHeatmapSection .rvSectionActions {
-  grid-column: 2;
-  grid-row: 1;
-  pointer-events: auto;
-}
-
-.rvHeatmapSection .rvHeatmapRange {
-  position: absolute;
-  top: 60px;
-  left: var(--heatmap-plot-left);
-  margin: 0;
-  pointer-events: auto;
-}
-
-.rvBoxplotSection {
-  height: 450px;
-  position: relative;
-  margin-top: var(--study-section-gap);
-}
-
-.rvBoxplotSection::before {
-  content: "";
-  position: absolute;
-  top: calc(-1 * var(--study-divider-offset));
-  left: 0;
-  right: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.rvBoxplotToolbar {
-  position: absolute;
-  z-index: 8;
-  top: 0;
-  right: 0;
-}
-
-.rvSectionHeader {
-  flex: 0 0 auto;
-  min-height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 12px;
-}
-
-.rvSectionActions {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.rvScreenshotButton {
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 9px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.025);
-  color: #8f949b;
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.rvScreenshotButton:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.06);
-  color: #f2f3f5;
-}
-
-.rvScreenshotButton:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.rvDataLabelsButton.active {
-  border-color: rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.12);
-  color: #f2f3f5;
-}
-
-.rvChartSection :deep(.chartWrap) {
-  flex: 1;
-  height: auto;
-}
-
 .sweepHistogram {
   width: 100%;
   height: 100%;
@@ -3847,29 +3154,6 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
-}
-
-.ivRvRangeControl {
-  width: 220px;
-}
-
-.ivRvRangeInline {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-left: auto;
-}
-
-.rvHeatmapRange {
-  height: 24px;
-  margin-left: 0;
-}
-
-.ivRvRangeLabel {
-  color: #626870;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .dateRangeSlider {
@@ -4531,32 +3815,9 @@ onUnmounted(() => clearCycleDetail({ clearCache: true }));
   .attributionView .main { padding: 20px 16px; }
   .attributionView .chartColumn { height: max(600px, calc(100dvh - 160px)); }
 }
-/* Study charts share a centered canvas without a metrics sidebar. */
 .bootstrapView .main { padding: 24px 36px 18px; }
 .bootstrapView .chartColumn { width: 100%; gap: 0; }
 @media(max-width: 960px) { .bootstrapView .main { padding: 20px 16px; } }
-.studyView .main { padding: 24px 36px 18px; gap: 0; }
-.studyView .chartColumn { width: 100%; max-width: 1480px; margin-inline: auto; }
-.studyView .sweepHeader { flex-wrap: wrap; gap: 12px 24px; }
-@media(max-width: 960px) {
-  .studyView .main { padding: 20px 16px; }
-}
-
-/* Study uses the same quiet text controls as the other views. */
-.studyView .sweepHeader { justify-content: center; gap: 12px 24px; padding: 0 0 10px; }
-.studyView .sweepControls { order: 0; justify-content: center; flex-wrap: wrap; gap: 20px; }
-.studyView .sweepHeader > .ivRvRangeInline { order: 1; }
-.studyView .sweepDimensionControl { height: 30px; padding: 0; gap: 4px; border: 0; border-radius: 0; background: transparent; }
-.studyView .sweepDimensionControl button, .studyView .rvScreenshotButton { height: 30px; border: 0; border-radius: 4px; padding: 6px 8px; background: transparent; color: #989da7; font: inherit; font-size: 12px; font-weight: 400; }
-.studyView .sweepDimensionControl button.active, .studyView .rvScreenshotButton.active,
-.studyView .sweepDimensionControl button:hover:not(:disabled), .studyView .rvScreenshotButton:hover:not(:disabled) { background: transparent; color: #f0f1f3; }
-.studyView .sweepDimensionControl button:focus-visible, .studyView .rvScreenshotButton:focus-visible { outline: none; background: #ffffff0d; color: #f0f1f3; }
-.studyControlLabel { color: #69717c; font-size: 11px; padding-right: 4px; }
-.studyView :deep(.styledSelect) { height: 30px; padding: 0; gap: 4px; border: 0; background: transparent; backdrop-filter: none; font: inherit; font-size: 12px; }
-.studyView :deep(.styledSelectLabel) { color: #69717c; font-size: 11px; }
-.studyView :deep(.styledSelectTrigger) { height: 30px; background: transparent; color: #989da7; font: inherit; }
-.studyView :deep(.styledSelectTrigger:hover), .studyView :deep(.styledSelectTrigger:focus-visible) { color: #f0f1f3; background: transparent; }
-
 /* Desktop charts share one viewport. Toolbars and status take their actual
    height; the SVG uses the remaining space and preserves its aspect ratio. */
 @media (min-width: 961px) {

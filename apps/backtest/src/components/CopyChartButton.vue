@@ -5,7 +5,7 @@ import { copyRenderedChartToClipboard } from "../../../../lib/export-png.js";
 const props = defineProps({
   renderPng: { type: Function, required: true },
   disabled: Boolean,
-  title: { type: String, default: "Copy chart image to clipboard" },
+  title: { type: String, default: "Copy screenshot to clipboard" },
   text: { type: String, default: "" },
 });
 const emit = defineEmits(["error"]);

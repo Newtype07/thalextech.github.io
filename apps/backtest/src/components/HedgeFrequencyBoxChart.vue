@@ -1,4 +1,5 @@
 <script setup>
+import "./sweepChart.css";
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { drawHedgeBoxes } from '../lib/hedgeBoxChart.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
@@ -16,12 +17,11 @@ function exportPng(options = {}) {
 defineExpose({ exportPng });
 </script>
 <template>
-  <section class="boxLayout" aria-label="Hedge frequency box plots"><div ref="chartRef" class="boxCanvas"></div></section>
+  <section class="boxLayout sweepChartLayout" aria-label="Hedge frequency box plots"><div ref="chartRef" class="boxCanvas sweepChartCanvas"></div></section>
 </template>
 <style scoped>
 .boxLayout { width: 100%; display: flex; flex-direction: column; }
-.boxCanvas { width: 100%; height: 100%; min-height: 350px; }
-.boxCanvas :deep(svg) { display: block; width: 100%; height: 100%; }
+.boxCanvas :deep(svg) { display: block; width: 100%; height: auto; }
 .boxCanvas :deep(g:focus) { outline: none; }
 .boxCanvas :deep(g:focus-visible .boxTarget) { stroke: #ffffff55; stroke-width: 1; }
 </style>

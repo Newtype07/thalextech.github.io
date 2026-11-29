@@ -4,7 +4,7 @@ import { formatPnlUsd } from './formatPnlUsd.js';
 
 export const SWEEP_COLOR_OPTIONS = [
   { value: 'sharpe', label: 'Sharpe' }, { value: 'meanPnl', label: 'Mean P&L' },
-  { value: 'medianPnl', label: 'Median P&L' }, { value: 'winRate', label: 'Win rate' },
+  { value: 'medianPnl', label: 'Median P&L' },
   { value: 'volatility', label: 'Volatility' },
 ];
 

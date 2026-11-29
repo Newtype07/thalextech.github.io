@@ -8,12 +8,13 @@
     "dev": "vite",
     "prebuild": "npm run build:data",
     "build": "vite build",
-    "build:data": "node scripts/build-8utc-data.mjs BTC && node scripts/build-8utc-data.mjs ETH",
+    "build:data": "node scripts/build-backtest-data.mjs BTC && node scripts/build-backtest-data.mjs ETH",
     "test": "node --test",
     "preview": "vite preview"
   },
   "dependencies": {
     "d3": "^7.9.0",
+    "html-to-image": "^1.11.13",
     "hyparquet": "^1.17.1",
     "hyparquet-compressors": "^1.0.0",
     "vue": "^3.5.22"

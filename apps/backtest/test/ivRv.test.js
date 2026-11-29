@@ -12,7 +12,7 @@ import {
   decodeIvRvArtifact,
   HOUR_SECONDS,
   summarizeIvRvRows,
-} from "../src/lib/ivRv.js";
+} from "../../../lib/volatility-history/iv-rv.js";
 
 test("decodes the compact IV/RV artifact by tenor", () => {
   const rows = decodeIvRvArtifact({

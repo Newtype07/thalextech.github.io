@@ -40,7 +40,7 @@ async function compiler(directory) {
   };
 }
 
-test("shared performance UI reuses paths, inspects and exports; the released app exposes curve and cone tabs", async (t) => {
+test("shared performance UI reuses paths, inspects and exports; the released app exposes curve, cone and IV–RV tabs", async (t) => {
   const directory = await mkdtemp(
     fileURLToPath(new URL("../.simulation-test-", import.meta.url)),
   );
@@ -53,6 +53,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     Element: window.Element,
     HTMLElement: window.HTMLElement,
     SVGElement: window.SVGElement,
+    ResizeObserver: window.ResizeObserver,
     requestAnimationFrame: (callback) => setTimeout(callback, 0),
   };
   const originals = new Map(
@@ -723,7 +724,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     app.unmount();
 
     const expiry = now + 86400;
-    let releaseWings, releaseHistory, usableTickers = 0, chainRequests = 0, coneRequests = 0;
+    let releaseWings, releaseHistory, usableTickers = 0, chainRequests = 0, coneRequests = 0, ivRvRequests = 0;
     const wingsPending = new Promise(resolve => { releaseWings = resolve; });
     const historyPending = new Promise(resolve => { releaseHistory = resolve; });
     t.mock.method(globalThis, "fetch", async (input) => {
@@ -754,6 +755,14 @@ test("shared performance UI reuses paths, inspects and exports; the released app
       } else if (url.pathname.includes("history-cache")) {
         const coin = url.pathname.includes("/eth/") ? "ETH" : "BTC";
         const day = Math.floor(Date.now() / 86400000) * 86400;
+        if (url.pathname.endsWith("prepared_iv_rv_1h.json")) {
+          ivRvRequests++;
+          return { ok: true, json: async () => ({
+            schema: "thalex-iv-rv", version: 2, tenors: [7, 14, 30],
+            rows: Array.from({ length: 24 * 40 }, (_, i) => [day - (24 * 40 - i) * 3600, 100, 102, 98, 101,
+              [7, 14, 30].map(() => [coin === "ETH" ? 0.7 : 0.5])]),
+          }) };
+        }
         if (url.pathname.endsWith("manifest.json")) return { ok: true, json: async () => ({
           schema: "thalex-term-history", version: 1, asset: coin, resolution: 3600,
           timestampBasis: "bar-start", ivBasis: "close", index: "index-empty.json", expiries: {}, cone: "cone-test.json",
@@ -782,8 +791,9 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     for (let i = 0; i < 400 && usableTickers < 4; i++) await settle();
     await settle();
     assert.equal(usableTickers, 4, "both ATM brackets are already loaded on the curve tab");
-    assert.equal(root().querySelectorAll(".topBar [role=tab]").length, 2);
+    assert.equal(root().querySelectorAll(".topBar [role=tab]").length, 3);
     assert.equal(coneRequests, 0, "cone data is loaded lazily");
+    assert.equal(ivRvRequests, 0, "IV/RV data is loaded lazily");
     assert.equal(button("Simulate"), undefined, "simulation is not exposed on main");
     assert.equal(root().querySelector("#panel-simulate"), null);
     assert.equal(root().querySelector(".sim-performance"), null, "simulation does not mount in the released app");
@@ -812,6 +822,37 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(coneRequests, 1, "returning to the cone preserves its loaded sample");
     assert.equal(button("Cone lookback").textContent.trim(), "1 month");
+    button("IV − RV").click();
+    await settle();
+    assert.equal(ivRvRequests, 1);
+    assert.equal(chainRequests, 1, "opening IV/RV does not refetch the market");
+    const ivRvPanel = root().querySelector("#panel-iv-rv");
+    assert.ok(ivRvPanel.querySelector("svg path"), "historical IV/RV lines render");
+    assert.match(ivRvPanel.textContent, /Parkinson RV/);
+    assert.equal([...ivRvPanel.querySelectorAll("button")].find(b => b.textContent.trim() === "Save PNG").disabled, false);
+    button("14D").click();
+    button("4h").click();
+    button("Index").click();
+    button("Shift RV").click();
+    await settle();
+    assert.equal(button("14D").getAttribute("aria-pressed"), "true");
+    assert.equal(button("4h").getAttribute("aria-pressed"), "true");
+    assert.match(ivRvPanel.textContent, /14D subsequent Parkinson RV/);
+    const startRange = ivRvPanel.querySelector('[aria-label="Chart period start"]');
+    startRange.value = "25";
+    startRange.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await settle();
+    button("Volatility cone").click();
+    await settle();
+    button("IV − RV").click();
+    await settle();
+    assert.equal(ivRvRequests, 1, "tab and control changes reuse loaded history");
+    assert.equal(startRange.value, "25", "range survives tab changes");
+    button("Refresh history").click();
+    await settle();
+    assert.equal(ivRvRequests, 2, "history can refresh independently");
+    button("Volatility cone").click();
+    await settle();
     releaseWings();
     releaseHistory();
     await settle();
@@ -819,6 +860,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(button("ETH").getAttribute("aria-pressed"), "true");
     assert.equal(coneRequests, 2, "asset switching loads its own Parquet cone");
+    assert.equal(ivRvRequests, 3, "asset switching loads its own IV/RV history");
     assert.match(root().querySelector("#panel-cone").textContent, /70.00%/);
     assert.equal(root().querySelector("#panel-simulate"), null, "asset switching cannot expose simulation");
     app.unmount();

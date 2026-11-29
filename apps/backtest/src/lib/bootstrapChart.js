@@ -74,11 +74,11 @@ export function drawBootstrapChart(host, result, view) {
   svg.append('path').datum(actual).attr('d', line).attr('fill', 'none').attr('stroke', '#f0f1f3').attr('stroke-width', 1.8).attr('stroke-linejoin', 'round');
   axes(x, d3.format('d'), 'Cycles');
   if (timing) {
-    const message = result.timingPValue < .05
-      ? result.observedTiming > 0 ? 'P&L unusually concentrated in the first half' : 'P&L unusually concentrated in the second half'
-      : 'No clear early–late shift in P&L';
-    const note = text(message, left + 12, top + 12, '#b8bdc6', 12);
-    note.append('title').text(`Two-sided permutation test of the difference in mean cycle P&L between halves: p = ${d3.format('.3f')(result.timingPValue)}. “Unusual” uses a 5% threshold under exchangeable cycle P&Ls; this does not establish a change in the underlying edge.`);
+    if (result.timingPValue < .05) {
+      const message = result.observedTiming > 0 ? 'P&L unusually concentrated in the first half' : 'P&L unusually concentrated in the second half';
+      const note = text(message, left + 12, top + 12, '#b8bdc6', 12);
+      note.append('title').text(`Two-sided permutation test of the difference in mean cycle P&L between halves: p = ${d3.format('.3f')(result.timingPValue)}. “Unusual” uses a 5% threshold under exchangeable cycle P&Ls; this does not establish a change in the underlying edge.`);
+    }
     text(`First half ${money(result.earlyMean)} · second half ${money(result.lateMean)} / cycle`, left + 12, top + 32, '#858c97', 11);
   }
   if (!timing) {

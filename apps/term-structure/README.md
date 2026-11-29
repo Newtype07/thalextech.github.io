@@ -176,3 +176,17 @@ Validation includes deterministic token/refill/cooldown tests and a local mock p
 [Thalex historical data reference](https://thalex.com/historical-data)
 
 [Thalex ticker and public subscription API](https://thalex.com/docs/)
+
+## IV − RV history
+
+The **IV − RV** tab moved here from backtest. It retains 7/14/30-day
+constant-maturity opening ATM IV, hourly Parkinson RV, 1/4/8/24-hour sampling,
+date-range selection, index overlay, forward-aligned RV, and PNG export.
+This methodology is separate from the cone's closing-IV/Garman–Klass series.
+
+`build:data` reuses the backtest Parquet preparation in volatility-history-only mode
+and writes `history-cache/{btc,eth}/prepared_iv_rv_1h.json`. The app loads
+its own local artifacts lazily, with cancellation on asset changes and a retry
+control. It does not fetch the backtest app or depend on strategy results.
+The shared decoder and volatility calculations live in
+`lib/volatility-history/iv-rv.js`. Backtest no longer exposes standalone IV/RV studies.

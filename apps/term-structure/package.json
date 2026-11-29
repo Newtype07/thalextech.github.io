@@ -10,7 +10,7 @@
     "test": "node --test src/*.test.js",
     "predev": "npm run build:data",
     "prebuild": "npm run build:data",
-    "build:data": "node scripts/build-history.mjs && npm run build:calibration",
+    "build:data": "node scripts/build-history.mjs && node scripts/build-iv-rv.mjs && npm run build:calibration",
     "build:calibration": "node ../../lib/market-model/build-profiles.mjs"
   },
   "dependencies": {
