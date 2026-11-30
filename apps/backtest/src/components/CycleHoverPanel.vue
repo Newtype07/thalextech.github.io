@@ -16,7 +16,7 @@ const props = defineProps({
   anchor: { type: Object, required: true },
   underlying: { type: String, default: "BTC" },
 });
-const emit = defineEmits(["enter", "leave", "close"]);
+const emit = defineEmits(["close"]);
 const canvas = ref(null);
 const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
 const title = computed(() => cycleCardTitle(props.cycle, props.underlying));
@@ -132,7 +132,6 @@ function draw() {
     .attr("fill", "#898e97").attr("font-size", small ? 9 : 10).text(d3.utcFormat("%d %b")(time)));
 }
 function resize() { viewport.width = window.innerWidth; viewport.height = window.innerHeight; }
-function leaveFocus(event) { if (!event.currentTarget.contains(event.relatedTarget)) emit("leave"); }
 let observer;
 onMounted(() => { observer = new ResizeObserver(draw); observer.observe(canvas.value); window.addEventListener("resize", resize); });
 onUnmounted(() => { observer?.disconnect(); window.removeEventListener("resize", resize); });
@@ -142,7 +141,7 @@ watch(() => [props.rows, props.contours, props.loading, props.error], draw, { fl
 <template>
   <Teleport to="body">
     <section class="cyclePreview" :class="{ compactPreview: panelBox.width < 700 }" :style="panelStyle" role="dialog" aria-modal="false" aria-label="Weekly cycle detail"
-      @mouseenter="emit('enter')" @mouseleave="emit('leave')" @focusin="emit('enter')" @focusout="leaveFocus" @keydown.esc.stop="emit('close')">
+      @keydown.esc.stop="emit('close')">
       <header class="previewHeader">
         <h2>{{ title }}</h2>
         <div class="previewAttribution" aria-label="Cycle PnL attribution">
@@ -160,7 +159,7 @@ watch(() => [props.rows, props.contours, props.loading, props.error], draw, { fl
 </template>
 
 <style scoped>
-.cyclePreview { position: fixed; z-index: 100; display: flex; flex-direction: column; padding: 24px 24px 44px; background: #111418; border: 0; border-radius: 12px; color: #eff0f2; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; overflow: auto; }
+.cyclePreview { position: fixed; z-index: 100; display: flex; flex-direction: column; padding: 24px 24px 44px; background: #111418; border: 0; border-radius: 12px; color: #eff0f2; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; overflow: auto; pointer-events: none; }
 .previewHeader { text-align: center; flex: none; padding: 0 20px; }
 h2 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.25px; line-height: 1.25; overflow-wrap: anywhere; }
 .previewAttribution { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 24px; row-gap: 6px; margin-top: 10px; color: #898e97; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }

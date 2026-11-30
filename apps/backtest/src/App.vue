@@ -1980,7 +1980,7 @@ onUnmounted(() => {
     <CycleHoverPanel v-if="hoveredCycle && mode === 'single'"
       :cycle="hoveredCycle" :rows="cycleDetailRows" :contours="cycleDetailContours" :loading="cycleDetailLoading"
       :error="cycleDetailError" :anchor="cycleHoverAnchor" :underlying="underlying"
-      @enter="keepCyclePreviewOpen" @leave="scheduleCyclePreviewClose" @close="clearCycleDetail()" />
+      @close="clearCycleDetail()" />
   </main>
 </template>
 
