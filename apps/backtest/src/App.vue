@@ -572,6 +572,11 @@ const showDailyPnl = computed(
     cycleRows.value.length > 0 &&
     cycleRows.value.length < DAILY_PNL_CYCLE_THRESHOLD,
 );
+const sweepShowDaily = computed(() => {
+  const counts = sweepResults.value.map(row => row.observations).filter(Number.isFinite);
+  if (!counts.length) return false;
+  return Math.max(...counts) < DAILY_PNL_CYCLE_THRESHOLD;
+});
 const dailyPnlRows = computed(() =>
   buildDailyPnlRows({
     rows: attributionRows.value,
@@ -740,6 +745,7 @@ const runSweep = async () => {
         observations: weeklyReturns.length,
         returnOnNotional: run.summary.cumulativeReturnOnNotional,
         weeklyReturns,
+        dailyRunTimeline: run.dailyRunTimeline || [],
       };
     };
 
@@ -1946,6 +1952,7 @@ onUnmounted(() => {
               v-if="!state.error && sweepResults.length"
               :rows="sweepResults"
               :inspected-key="inspectedSweepKey"
+              :daily="sweepShowDaily"
             />
           </div>
           <div class="sweepFooter">

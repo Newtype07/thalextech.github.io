@@ -1539,10 +1539,17 @@ export const runWeeklyStraddleBacktest = ({
     ? closedCycles[0]?.investmentUsd ?? Number.NaN
     : config.notionalUsd;
 
+  const dailyRunTimeline = buildDailyRunTimeline({
+    cycleSummary,
+    indexRows: pi,
+    quoteByTsInstrumentId: indexes.quoteByTsInstrumentId,
+  });
+
   return {
     dataEnd,
     counts: { closedCycles: closedCycles.length },
     cycleSummary,
+    dailyRunTimeline,
     summary: {
       finalEquityUsd,
       initialInvestmentUsd,
@@ -1567,6 +1574,46 @@ export const runWeeklyStraddleBacktest = ({
       btcQuantity: config.btcQuantity,
     },
   };
+};
+
+// Daily portfolio-P&L step timeline for the whole run. Intra-cycle days use
+// option mark-to-market from existing quotes (no new backtest math); cycle P&L
+// is realized at the exit day. Hedge intra-cycle drift is not decomposed by
+// day — it lands with the cycle's realized P&L on its exit day.
+const DAILY_TIMELINE_DAY_SECONDS = 86_400;
+
+const buildDailyRunTimeline = ({ cycleSummary, indexRows, quoteByTsInstrumentId }) => {
+  const closed = cycleSummary.filter(cycle => cycle.closed && Number.isFinite(cycle.cyclePnlUsd))
+    .slice().sort((a, b) => a.entryTs - b.entryTs);
+  if (!closed.length) return [];
+  const rowsByDay = new Map();
+  for (const row of indexRows) {
+    if (!Number.isFinite(row.ts)) continue;
+    const dayTs = Math.floor(row.ts / DAILY_TIMELINE_DAY_SECONDS) * DAILY_TIMELINE_DAY_SECONDS;
+    if (!rowsByDay.has(dayTs)) rowsByDay.set(dayTs, row);
+  }
+  const firstDay = Math.floor(closed[0].entryTs / DAILY_TIMELINE_DAY_SECONDS) * DAILY_TIMELINE_DAY_SECONDS;
+  const timeline = [{ ts: firstDay, cumulativePnlUsd: 0 }];
+  let cumulativeRealized = 0;
+  for (const cycle of closed) {
+    const entryDay = Math.floor(cycle.entryTs / DAILY_TIMELINE_DAY_SECONDS) * DAILY_TIMELINE_DAY_SECONDS;
+    const exitDay = Math.floor(cycle.exitTs / DAILY_TIMELINE_DAY_SECONDS) * DAILY_TIMELINE_DAY_SECONDS;
+    for (let dayTs = entryDay + DAILY_TIMELINE_DAY_SECONDS; dayTs < exitDay; dayTs += DAILY_TIMELINE_DAY_SECONDS) {
+      const row = rowsByDay.get(dayTs);
+      if (!row) continue;
+      const marks = cycle.legs.map(leg => {
+        const quote = quoteAt(quoteByTsInstrumentId, row.ts, leg.instrumentId);
+        return quote?.markPrice;
+      });
+      if (!marks.every(Number.isFinite)) continue;
+      const optionPnl = cycle.entryOptionCashflowUsd + cycle.legs.reduce((sum, leg, i) => sum + leg.quantity * marks[i], 0);
+      if (!Number.isFinite(optionPnl)) continue;
+      timeline.push({ ts: dayTs, cumulativePnlUsd: cumulativeRealized + optionPnl });
+    }
+    cumulativeRealized += cycle.cyclePnlUsd;
+    timeline.push({ ts: exitDay, cumulativePnlUsd: cumulativeRealized });
+  }
+  return timeline;
 };
 
 export const runWeeklyStraddleBacktestBatch = ({ preparedData, runs }) => {

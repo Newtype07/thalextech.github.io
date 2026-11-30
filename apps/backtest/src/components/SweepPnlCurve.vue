@@ -7,6 +7,7 @@ import { pnlTimeTicks } from "../lib/pnlTimeTicks.js";
 const props = defineProps({
   rows: { type: Array, required: true },
   inspectedKey: { type: String, default: null },
+  daily: { type: Boolean, default: false },
 });
 
 const host = ref(null);
@@ -26,20 +27,30 @@ const series = computed(() => {
   const byKey = new Map();
   let start = Infinity, end = -Infinity, low = 0, high = 0;
   for (const row of props.rows) {
-    const cycles = row.weeklyReturns
-      .filter(cycle => Number.isFinite(cycle.entryTs) && Number.isFinite(cycle.exitTs))
-      .sort((a, b) => a.exitTs - b.exitTs);
-    if (!cycles.length) continue;
-    const first = Math.min(...cycles.map(cycle => cycle.entryTs)) * 1000;
-    let pnl = 0;
-    const points = [{ time: first, pnl: 0 }];
-    for (const cycle of cycles) {
-      pnl += cycle.pnl;
-      points.push({ time: cycle.exitTs * 1000, pnl });
-      low = Math.min(low, pnl);
-      high = Math.max(high, pnl);
+    const daily = props.daily ? (row.dailyRunTimeline || []).filter(point =>
+      Number.isFinite(point.ts) && Number.isFinite(point.cumulativePnlUsd)) : [];
+    let points;
+    if (daily.length) {
+      points = daily.map(point => ({ time: point.ts * 1000, pnl: point.cumulativePnlUsd }));
+    } else {
+      const cycles = row.weeklyReturns
+        .filter(cycle => Number.isFinite(cycle.entryTs) && Number.isFinite(cycle.exitTs))
+        .sort((a, b) => a.exitTs - b.exitTs);
+      if (!cycles.length) continue;
+      const first = Math.min(...cycles.map(cycle => cycle.entryTs)) * 1000;
+      let pnl = 0;
+      points = [{ time: first, pnl: 0 }];
+      for (const cycle of cycles) {
+        pnl += cycle.pnl;
+        points.push({ time: cycle.exitTs * 1000, pnl });
+      }
     }
-    start = Math.min(start, first);
+    if (!points.length) continue;
+    for (const point of points) {
+      low = Math.min(low, point.pnl);
+      high = Math.max(high, point.pnl);
+    }
+    start = Math.min(start, points[0].time);
     end = Math.max(end, points.at(-1).time);
     byKey.set(row.key, points);
   }
