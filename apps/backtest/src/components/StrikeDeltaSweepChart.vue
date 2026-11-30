@@ -20,42 +20,45 @@ function draw() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
-  const { petals, bestReturn, totalVolatility, unavailable } = strikeModel.value;
+  const { petals: rawPetals, unavailable } = strikeModel.value;
   const svg = d3.select(host).append("svg").attr("viewBox", "-10 164 820 420")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
-    .attr("role", "img").attr("aria-label", "Strike delta sweep. Petal length is mean weekly P&L; angular width is proportional to weekly P&L standard deviation. Colour shows the selected metric. The white arc marks the best mean P&L; dark caps show shortfall. Select a petal to apply its delta.");
+    .attr("role", "img").attr("aria-label", "Strike delta sweep. Petal length encodes the selected sweep metric; all petals share the same angular width. The white arc marks the best value; dark caps show shortfall. Select a petal to apply its delta.");
   const text = (parent, value, x, y, color = "#989da7", size = 18) => parent.append("text")
     .attr("x", x).attr("y", y).attr("text-anchor", "middle").attr("fill", color).attr("font-size", size).text(value);
-  if (!petals.length || !totalVolatility) {
-    text(svg, petals.length ? "All settings have zero measured weekly volatility" : "At least two completed observations per delta are needed", 400, 400);
+  if (!rawPetals.length) {
+    text(svg, "At least two completed observations per delta are needed", 400, 400);
     return;
   }
   const cx = 400, cy = 565, inner = 86, outer = 340;
+  const sectorWidth = Math.PI / rawPetals.length;
+  const petals = rawPetals.map((row, index) => {
+    const startAngle = -Math.PI / 2 + index * sectorWidth;
+    return { ...row, startAngle, endAngle: startAngle + sectorWidth };
+  });
+  const colors = createSweepColors(props.rows, props.colorBy);
+  const metric = row => colors.value(row);
+  const best = colors.best(petals) ?? petals[0];
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
-  const lo = Math.min(0, d3.min(petals, row => row.meanPnl));
-  const hi = Math.max(0, bestReturn.meanPnl);
+  const values = petals.map(metric).filter(Number.isFinite);
+  const bestValue = metric(best);
+  const lo = Math.min(0, d3.min(values) ?? 0);
+  const hi = Math.max(0, Number.isFinite(bestValue) ? bestValue : (d3.max(values) ?? 0));
   if (unavailable.length || lo < 0) {
     svg.attr("viewBox", unavailable.length && lo < 0 ? "-10 164 820 472" : "-10 164 820 448");
   }
   const radius = d3.scaleLinear().domain(lo === hi ? [0, 1] : [lo, hi]).range([inner, outer]);
-  const zero = radius(0), bestRadius = radius(bestReturn.meanPnl);
-  const colors = createSweepColors(props.rows, props.colorBy);
-  const best = colors.best(petals) ?? bestReturn;
+  const zero = radius(0), bestRadius = Number.isFinite(bestValue) ? radius(bestValue) : zero;
   const arc = d3.arc();
-  // Dark caps and filled petals use the very same radial and angular scales.
   for (const row of petals) {
-    const tip = radius(row.meanPnl);
+    const value = metric(row);
     plot.append("path").attr("d", arc({ ...row, innerRadius: Math.min(zero, bestRadius), outerRadius: Math.max(zero, bestRadius) }))
       .attr("fill", "#15191e").attr("stroke", "#090b0e").attr("stroke-width", 1.2);
-    if (row.volatility > 0) {
+    if (Number.isFinite(value)) {
+      const tip = radius(value);
       plot.append("path").attr("d", arc({ ...row, innerRadius: Math.min(zero, tip), outerRadius: Math.max(zero, tip) }))
         .attr("fill", colors.color(row))
         .attr("stroke", "#090b0e").attr("stroke-width", 1.2);
-    } else {
-      // A zero-volatility setting has no angular width; keep it as a spoke.
-      plot.append("line").attr("x1", Math.sin(row.startAngle) * zero).attr("y1", -Math.cos(row.startAngle) * zero)
-        .attr("x2", Math.sin(row.startAngle) * tip).attr("y2", -Math.cos(row.startAngle) * tip)
-        .attr("stroke", colors.color(row)).attr("stroke-width", 1);
     }
     const center = (row.startAngle + row.endAngle) / 2;
     const labelRadius = outer + 38;
@@ -81,8 +84,9 @@ function draw() {
   inspect(petals.find(row => row.delta === activeDelta) ?? best);
   svg.on("pointerleave", showBest).on("focusout", event => { if (!host.contains(event.relatedTarget)) showBest(); });
   petals.forEach((row, index) => {
-    const detail = `${deltaLabel(row.delta)} · ${sweepPerformance(row, { compact: false }).join(" · ")} · mean weekly P&L ${formatPnlUsd(row.meanPnl)} · weekly volatility ${formatPnlUsd(row.volatility)} · shortfall ${formatPnlUsd(bestReturn.meanPnl - row.meanPnl)}/wk`;
-    plot.append("path").attr("d", arc({ startAngle: row.startAngle - (row.volatility === 0 ? .01 : 0), endAngle: row.endAngle + (row.volatility === 0 ? .01 : 0), innerRadius: inner, outerRadius: outer }))
+    const shortfall = Number.isFinite(bestValue) && Number.isFinite(metric(row)) ? ` · shortfall ${formatPnlUsd(bestValue - metric(row))}` : "";
+    const detail = `${deltaLabel(row.delta)} · ${sweepPerformance(row, { compact: false }).join(" · ")} · mean weekly P&L ${formatPnlUsd(row.meanPnl)} · weekly volatility ${formatPnlUsd(row.volatility)}${shortfall}`;
+    plot.append("path").attr("d", arc({ startAngle: row.startAngle, endAngle: row.endAngle, innerRadius: inner, outerRadius: outer }))
       .attr("fill", "transparent").attr("role", "button").attr("tabindex", 0).attr("data-petal", index)
       .attr("aria-label", `${detail}. Apply result.`)
       .style("cursor", "pointer").on("pointermove focus", () => { activeDelta = row.delta; inspect(row); })
@@ -96,7 +100,7 @@ function draw() {
         }
       }).append("title").text(detail);
   });
-  if (unavailable.length) text(svg, `${unavailable.length} settings lack enough observations to estimate volatility`, cx, cy + (lo < 0 ? 55 : 31), "#a3a9b3", 18);
+  if (unavailable.length) text(svg, `${unavailable.length} settings lack enough observations`, cx, cy + (lo < 0 ? 55 : 31), "#a3a9b3", 18);
   fitTypography();
 }
 onMounted(draw);

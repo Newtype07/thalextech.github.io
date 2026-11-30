@@ -74,6 +74,7 @@ export function enrichAttributionCycles(cycles, sourceCycles) {
     const averageIv = vols.length && vols.length === market.legs.length ? vols.reduce((sum, v) => sum + (v > 3 ? v / 100 : v), 0) / vols.length : NaN;
     return {
       ...row,
+      averageEntryIv: averageIv,
       underlyingMove: Number.isFinite(market?.entryIndexPrice) && market.entryIndexPrice > 0 && Number.isFinite(market.exitIndexPrice)
         ? market.exitIndexPrice / market.entryIndexPrice - 1 : NaN,
       ivRvSpread: Number.isFinite(averageIv) && Number.isFinite(market?.sampledRealizedVol)
@@ -123,6 +124,77 @@ export function buildOrderedCumulativeAttribution(cycles, order) {
       if (Number.isFinite(row[field])) sums[cumulative] += row[field];
     }
     points.push({ rank: index + 1, ts: row.exitTs, axisValue: row[key], ...sums });
+  });
+  return points;
+}
+
+// Group timeline rows into UTC day buckets, preserving order.
+function groupByUtcDay(timeline) {
+  const byDay = new Map();
+  for (const row of timeline) {
+    if (!Number.isFinite(row.ts)) continue;
+    const dayTs = utcDayTs(row.ts);
+    let bucket = byDay.get(dayTs);
+    if (!bucket) { bucket = []; byDay.set(dayTs, bucket); }
+    bucket.push(row);
+  }
+  return [...byDay.entries()].sort((a, b) => a[0] - b[0]).map(([ts, rows]) => ({ ts, rows }));
+}
+
+// Daily attribution with a per-day sort key. For "underlying" the key is each
+// day's close-to-close return. For "iv_rv" it is the active cycle's entry IV
+// minus the day's realized vol from intraday log returns. Daily P&L
+// contributions come from differences of cumulative fields between consecutive
+// calendar days.
+export function buildOrderedDailyAttribution(timeline, cycles, order) {
+  if (order === "time") return buildDailyAttributionPoints(timeline);
+  const buckets = groupByUtcDay(timeline);
+  if (!buckets.length) return [];
+  const cycleSpans = (cycles || [])
+    .filter(c => Number.isFinite(c.entryTs) && Number.isFinite(c.exitTs))
+    .map(c => ({ entryTs: c.entryTs, exitTs: c.exitTs, iv: c.averageEntryIv }));
+  const HOURS_PER_YEAR = 365 * 24;
+  let previousCumulative = Object.fromEntries(CUMULATIVE_ATTRIBUTION_FIELDS.map(([, c]) => [c, 0]));
+  const daily = buckets.map(({ ts, rows }) => {
+    const first = rows[0];
+    const last = rows.at(-1);
+    const open = first?.indexPrice, close = last?.indexPrice;
+    const dailyMove = Number.isFinite(open) && open > 0 && Number.isFinite(close) ? close / open - 1 : NaN;
+    let realizedVol = NaN;
+    if (rows.length > 1) {
+      let sumSq = 0, samples = 0;
+      for (let i = 1; i < rows.length; i++) {
+        const a = rows[i - 1].indexPrice, b = rows[i].indexPrice;
+        if (a > 0 && b > 0) { sumSq += Math.log(b / a) ** 2; samples++; }
+      }
+      if (samples > 0) realizedVol = Math.sqrt(sumSq * (HOURS_PER_YEAR / samples));
+    }
+    const active = cycleSpans.find(s => s.entryTs <= last.ts && last.ts <= s.exitTs);
+    const iv = active?.iv;
+    const ivRvSpread = Number.isFinite(iv) && Number.isFinite(realizedVol) ? iv - realizedVol : NaN;
+    const contributions = {};
+    for (const [field, cumulative] of CUMULATIVE_ATTRIBUTION_FIELDS) {
+      const now = Number.isFinite(last[cumulative]) ? last[cumulative] : previousCumulative[cumulative];
+      contributions[field] = now - previousCumulative[cumulative];
+      previousCumulative[cumulative] = now;
+    }
+    return { ts, dailyMove, ivRvSpread, contributions };
+  });
+  const key = order === "underlying" ? "dailyMove" : "ivRvSpread";
+  const ordered = daily.slice().sort((a, b) => {
+    const av = a[key], bv = b[key];
+    const aValid = Number.isFinite(av), bValid = Number.isFinite(bv);
+    if (aValid !== bValid) return aValid ? -1 : 1;
+    if (aValid && av !== bv) return av - bv;
+    return a.ts - b.ts;
+  });
+  const sums = Object.fromEntries(CUMULATIVE_ATTRIBUTION_FIELDS.map(([, c]) => [c, 0]));
+  const points = [{ rank: 0, ts: ordered[0].ts, axisValue: ordered[0][key], ...sums }];
+  ordered.forEach((day, index) => {
+    for (const [field, cumulative] of CUMULATIVE_ATTRIBUTION_FIELDS) {
+      sums[cumulative] += day.contributions[field];
+    }
+    points.push({ rank: index + 1, ts: day.ts, axisValue: day[key], ...sums });
   });
   return points;
 }

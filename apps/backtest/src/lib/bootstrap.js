@@ -10,6 +10,16 @@ export function bootstrapCycleSample(cycles) {
   };
 }
 
+export function bootstrapDailySample(dailyRows, notionalUsd) {
+  const ordered = (dailyRows || []).filter(row => Number.isFinite(row.dailyPnlUsd))
+    .slice().sort((a, b) => a.dayTs - b.dayTs);
+  const notional = Number.isFinite(notionalUsd) && notionalUsd > 0 ? notionalUsd : null;
+  return {
+    values: ordered.map(row => row.dailyPnlUsd),
+    cycleReturns: notional ? ordered.map(row => row.dailyPnlUsd / notional) : [],
+  };
+}
+
 export function seededRandom(seed) {
   let state = seed >>> 0;
   return () => {
@@ -57,11 +67,12 @@ function annualizedSharpe(returns, annualization) {
 // Resampling estimates outcomes under the observed marginal distribution;
 // permutation tests timing conditional on exactly the same set of cycle P&Ls.
 export function simulateBootstrap(values, {
-  method = 'resample', count = 10000, seed = 42, cycleReturns, cyclesPerYear,
+  method = 'resample', count = 10000, seed = 42, cycleReturns, cyclesPerYear, blockSize = 1,
 } = {}) {
   if (values.length < 4 || !values.every(Number.isFinite)) throw new Error('At least four finite completed-cycle P&Ls are needed.');
   if (!['resample', 'gaussian', 'shuffle'].includes(method)) throw new Error('Unknown simulation method.');
   if (!Number.isInteger(count) || count < 1 || count > 100000) throw new Error('Invalid simulation count.');
+  if (!Number.isInteger(blockSize) || blockSize < 1) throw new Error('Invalid block size.');
   const random = seededRandom(seed);
   const average = mean(values), sigma = sampleStdDev(values), n = values.length;
   const actual = pnlPath(values);
@@ -89,11 +100,28 @@ export function simulateBootstrap(values, {
     let sample;
     if (method === 'shuffle') sample = permute();
     else if (method === 'resample') {
-      sample = values.map((_, step) => {
-        const index = Math.floor(random() * n);
-        if (sampleReturns) sampleReturns[step] = cycleReturns[index];
-        return values[index];
-      });
+      // Circular block bootstrap: with blockSize > 1, draw contiguous blocks
+      // to preserve short-range autocorrelation (e.g. intra-cycle daily P&L).
+      sample = new Array(n);
+      if (blockSize === 1) {
+        for (let step = 0; step < n; step++) {
+          const index = Math.floor(random() * n);
+          sample[step] = values[index];
+          if (sampleReturns) sampleReturns[step] = cycleReturns[index];
+        }
+      } else {
+        let filled = 0;
+        while (filled < n) {
+          const start = Math.floor(random() * n);
+          const take = Math.min(blockSize, n - filled);
+          for (let k = 0; k < take; k++) {
+            const index = (start + k) % n;
+            sample[filled + k] = values[index];
+            if (sampleReturns) sampleReturns[filled + k] = cycleReturns[index];
+          }
+          filled += take;
+        }
+      }
       if (sampleReturns) {
         const sharpe = annualizedSharpe(sampleReturns, annualization);
         if (Number.isFinite(sharpe)) simulatedSharpes.push(sharpe);

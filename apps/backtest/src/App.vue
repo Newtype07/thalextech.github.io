@@ -335,6 +335,7 @@ function applyPeriod(selection) {
   )) return;
 
   appliedPeriod.value = selection;
+  result.value = null;
   if (mode.value === "sweep") scheduleSweep();
   else if (mode.value === "single") scheduleBacktest();
 }
@@ -845,7 +846,7 @@ const switchMode = (nextMode) => {
   clearCycleDetail();
   if (nextMode === "single") {
     if (!result.value) scheduleBacktest();
-    else if (chartMode.value === "weekly" && showDailyPnl.value) {
+    else if ((chartMode.value === "weekly" || chartMode.value === "bootstrap") && showDailyPnl.value) {
       void loadAttribution({ resolution: "hourly" });
     }
   } else if (nextMode === "sweep" && previousMode !== "sweep") {
@@ -860,7 +861,7 @@ const selectSingleView = (nextChartMode) => {
   clearCycleDetail();
   if (!result.value) scheduleBacktest();
   else if (nextChartMode === "greeks") void loadAttribution();
-  else if (nextChartMode === "weekly" && showDailyPnl.value) {
+  else if ((nextChartMode === "weekly" || nextChartMode === "bootstrap") && showDailyPnl.value) {
     void loadAttribution({ resolution: "hourly" });
   }
   requestAnimationFrame(() => {
@@ -905,7 +906,7 @@ const runCurrent = async () => {
     result.value = { ...response.result, period };
     state.progress = "";
     if (chartMode.value === "greeks") void loadAttribution();
-    else if (chartMode.value === "weekly" && showDailyPnl.value) {
+    else if ((chartMode.value === "weekly" || chartMode.value === "bootstrap") && showDailyPnl.value) {
       void loadAttribution({ resolution: "hourly" });
     }
   } catch (error) {
@@ -1153,7 +1154,7 @@ const loadBacktest = async () => {
     result.value = { ...response.result, period };
     state.progress = "";
     if (chartMode.value === "greeks") void loadAttribution();
-    else if (chartMode.value === "weekly" && showDailyPnl.value) {
+    else if ((chartMode.value === "weekly" || chartMode.value === "bootstrap") && showDailyPnl.value) {
       void loadAttribution({ resolution: "hourly" });
     }
   } catch (error) {
@@ -1901,7 +1902,11 @@ onUnmounted(() => {
           ref="chartRef"
           :cycles="result?.cycleSummary || []"
           :cycles-per-year="result?.summary?.annualizedCyclesPerYear"
-          :updating="Boolean(state.progress)"
+          :daily="showDailyPnl"
+          :daily-rows="dailyPnlRows"
+          :notional-usd="result?.summary?.initialInvestmentUsd"
+          :block-size="7"
+          :updating="Boolean(state.progress) || (showDailyPnl && attributionLoading)"
           @busy="bootstrapBusy = $event"
         />
         <GreekPnlChart
@@ -1960,8 +1965,8 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-if="isMainRun" class="chartContext">
-          <span>{{ runDisplay?.source || "Source: Thalex" }}</span>
+        <div v-if="mode === 'single'" class="chartContext">
+          <span>{{ (isMainRun ? runDisplay?.source : null) || chartSourceSubtitle }}</span>
         </div>
       </div>
     </div>
@@ -3009,6 +3014,7 @@ onUnmounted(() => {
 .backtestReturn { display: flex; flex: none; justify-content: center; padding: 0 0 8px; }
 .backtestReturn button { border: 0; background: transparent; color: #898e97; font: inherit; font-size: 11px; padding: 8px 16px; cursor: pointer; opacity: 0; transition: opacity 180ms ease, color 120ms ease; }
 .backtestReturn:hover button, .backtestReturn:focus-within button { opacity: 1; }
+.attributionView .backtestReturn button, .bootstrapView .backtestReturn button { opacity: 1; }
 .backtestReturn button:hover, .backtestReturn button:focus-visible { color: #f1f2f5; }
 .backtestReturn button:focus-visible { outline: 1px solid #898e97; outline-offset: 2px; }
 @media(hover: none), (pointer: coarse) { .backtestReturn button { opacity: 1; } }

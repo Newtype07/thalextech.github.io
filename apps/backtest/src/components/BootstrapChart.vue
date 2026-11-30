@@ -1,10 +1,18 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { bootstrapCycleSample } from '../lib/bootstrap.js';
+import { bootstrapCycleSample, bootstrapDailySample } from '../lib/bootstrap.js';
 import { drawBootstrapChart } from '../lib/bootstrapChart.js';
 import { exportTitledChart } from '../lib/exportTitledChart.js';
 
-const props = defineProps({ cycles: { type: Array, default: () => [] }, cyclesPerYear: Number, updating: Boolean });
+const props = defineProps({
+  cycles: { type: Array, default: () => [] },
+  cyclesPerYear: Number,
+  updating: Boolean,
+  daily: { type: Boolean, default: false },
+  dailyRows: { type: Array, default: () => [] },
+  notionalUsd: Number,
+  blockSize: { type: Number, default: 1 },
+});
 const emit = defineEmits(['busy']);
 const view = ref('paths');
 const method = defineModel('method', { type: String, default: 'resample' });
@@ -13,7 +21,11 @@ const simulation = ref(null);
 const running = ref(false);
 const error = ref('');
 const chartRef = ref(null);
-const sample = computed(() => bootstrapCycleSample(props.cycles));
+const sample = computed(() => props.daily
+  ? bootstrapDailySample(props.dailyRows, props.notionalUsd)
+  : bootstrapCycleSample(props.cycles));
+const annualizationPeriods = computed(() => props.daily ? 365 : props.cyclesPerYear);
+const effectiveBlockSize = computed(() => Math.max(1, Math.min(props.blockSize, Math.max(1, sample.value.values.length))));
 const effectiveMethod = computed(() => view.value === 'timing' ? 'shuffle' : method.value);
 const views = [{ value: 'paths', label: 'PnL paths' }, { value: 'timing', label: 'Timing of edge' }];
 const methods = [{ value: 'shuffle', label: 'Shuffle order' }, { value: 'resample', label: 'Bootstrap with replacement' }];
@@ -56,11 +68,11 @@ function simulate() {
     };
     current.postMessage({
       values,
-      options: { method: effectiveMethod.value, count: 10000, seed: seed.value, cycleReturns, cyclesPerYear: props.cyclesPerYear },
+      options: { method: effectiveMethod.value, count: 10000, seed: seed.value, cycleReturns, cyclesPerYear: annualizationPeriods.value, blockSize: effectiveBlockSize.value },
     });
   } catch (cause) { error.value = cause.message; setBusy(false); }
 }
-watch([sample, effectiveMethod, seed, () => props.cyclesPerYear, () => props.updating], simulate, { immediate: true });
+watch([sample, effectiveMethod, seed, annualizationPeriods, effectiveBlockSize, () => props.updating], simulate, { immediate: true });
 watch([simulation, view], async () => {
   await nextTick();
   draw();

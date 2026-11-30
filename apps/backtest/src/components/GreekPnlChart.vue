@@ -2,7 +2,7 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
-import { ATTRIBUTION_ORDERS, buildDailyAttributionPoints, buildOrderedCumulativeAttribution, buildAttributionComposition, deltaPnlLabel } from "../lib/attributionChart.js";
+import { ATTRIBUTION_ORDERS, buildDailyAttributionPoints, buildOrderedCumulativeAttribution, buildOrderedDailyAttribution, buildAttributionComposition, deltaPnlLabel } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { pnlTimeTicks } from "../lib/pnlTimeTicks.js";
 
@@ -88,9 +88,9 @@ function draw() {
   host.replaceChildren();
   const ordering = ATTRIBUTION_ORDERS.find(option => option.value === order.value) || ATTRIBUTION_ORDERS[0];
   const isTime = ordering.value === "time";
-  const daily = isTime && props.granularity === "daily";
+  const daily = props.granularity === "daily";
   const points = daily
-    ? buildDailyAttributionPoints(props.rows)
+    ? buildOrderedDailyAttribution(props.rows, props.cycleRows, ordering.value)
     : buildOrderedCumulativeAttribution(props.cycleRows, ordering.value);
   const bounds = host.getBoundingClientRect();
   const width = Math.max(320, bounds.width);
@@ -163,7 +163,8 @@ function draw() {
     seen.add(tick.rank);
     label(formatMetric(tick.value), x(tick.rank), height - 25, muted, 11).attr("text-anchor", "middle");
   });
-  const footer = missing ? `Sorted weeks · ${missing} unavailable at right (included in totals)` : "Sorted weeks · cumulative P&L";
+  const unit = daily ? "days" : "weeks";
+  const footer = missing ? `Sorted ${unit} · ${missing} unavailable at right (included in totals)` : `Sorted ${unit} · cumulative P&L`;
   label(footer, (left + right) / 2, height - 1, "#707782", 11)
     .attr("text-anchor", "middle");
 }

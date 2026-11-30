@@ -8,7 +8,7 @@ import { formatBacktestPeriod } from '../src/lib/backtestPeriod.js';
 
 const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
 const start = app.indexOf('<div v-else-if="mode === \'sweep\'" class="sweepPanel">');
-const end = app.indexOf('\n\n        <div v-if="isMainRun" class="chartContext">', start);
+const end = app.indexOf('\n\n        <div v-if="mode === \'single\'" class="chartContext">', start);
 const template = app.slice(start, end).replace('v-else-if="mode === \'sweep\'" ', '');
 const render = new Function('Vue', compile(template, { mode: 'function', prefixIdentifiers: true }).code)(Vue);
 const elements = node => node.children.filter(child => child.type === 1);
