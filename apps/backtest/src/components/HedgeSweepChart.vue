@@ -58,7 +58,7 @@ function draw() {
     const shape = { startAngle: 0, endAngle: sweepAngle, innerRadius: r - width / 2, outerRadius: r + width / 2 };
     const track = plot.append("path").attr("d", arc(shape)).attr("fill", "#24272c");
     const measured = row.observations > 0;
-    const fill = plot.append("path").attr("d", arc({ ...shape, endAngle: measured ? sweepAngle * row.winRate : 0 }))
+    const fill = plot.append("path").attr("d", arc({ ...shape, endAngle: measured ? sweepAngle * colors.fill(row) : 0 }))
       .attr("fill", color(row));
     arcs.push({ row, path: fill });
     if (!measured) track.attr("fill", "#14171c");

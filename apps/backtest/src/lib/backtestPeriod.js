@@ -2,9 +2,9 @@ const DAY_MS = 86_400_000;
 
 export const BACKTEST_PERIOD_PRESETS = [
   { id: "all", label: "All history" },
-  { id: "90d", label: "Last 90 days", days: 90 },
-  { id: "180d", label: "Last 180 days", days: 180 },
-  { id: "12m", label: "Last 12 months" },
+  { id: "90d", label: "90 days", days: 90 },
+  { id: "180d", label: "180 days", days: 180 },
+  { id: "12m", label: "12 months" },
 ];
 
 const dateFormatter = new Intl.DateTimeFormat("en-GB", {
@@ -14,9 +14,17 @@ const dateFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
+const monthFormatter = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
 export const utcDate = (date) => date.toISOString().slice(0, 10);
 
 export const formatBacktestDate = (date) => dateFormatter.format(date);
+
+export const formatBacktestMonth = (date) => monthFormatter.format(date);
 
 export const formatBacktestPeriod = ({ start, end }) =>
   `${formatBacktestDate(start)} – ${formatBacktestDate(end)}`;

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import CycleHoverPanel from "./components/CycleHoverPanel.vue";
 import { computeZeroMtmContours } from "./lib/zeroMtmContours.js";
 import { blackScholesPrice } from "./lib/optionPricing.js";
@@ -33,6 +33,7 @@ import { loadThalexHistory, loadThalexHistoryCoverage } from "./lib/thalexParque
 import {
   BACKTEST_PERIOD_PRESETS,
   formatBacktestDate,
+  formatBacktestMonth,
   formatBacktestPeriod,
   parseCustomBacktestPeriod,
   resolveBacktestPeriod,
@@ -244,6 +245,67 @@ const periodSlider = computed(() => {
       "--range-end": `${(end - min) / span * 100}%`,
     },
   };
+});
+
+const periodDatesEl = ref(null);
+const periodStartLabelEl = ref(null);
+const periodEndLabelEl = ref(null);
+const periodCoverageLabelEl = ref(null);
+
+function layoutPeriodDates() {
+  const container = periodDatesEl.value;
+  const startLabel = periodStartLabelEl.value;
+  const endLabel = periodEndLabelEl.value;
+  const coverageLabel = periodCoverageLabelEl.value;
+  if (!container || !startLabel || !endLabel) return;
+  const slider = periodSlider.value;
+  if (!slider) return;
+  const width = container.clientWidth;
+  if (!width) return;
+  const span = slider.max - slider.min || 1;
+  const startX = (slider.start - slider.min) / span * width;
+  const endX = (slider.end - slider.min) / span * width;
+  const sw = startLabel.offsetWidth;
+  const ew = endLabel.offsetWidth;
+  const gap = 8;
+  let startLeft = startX;
+  let endLeft = endX;
+  if (startLeft + sw / 2 + gap > endLeft - ew / 2) {
+    if (startX <= width - endX) {
+      endLeft = startLeft + sw / 2 + gap + ew / 2;
+    } else {
+      startLeft = endLeft - ew / 2 - gap - sw / 2;
+    }
+  }
+  startLabel.style.left = `${startLeft}px`;
+  endLabel.style.left = `${endLeft}px`;
+  if (coverageLabel) {
+    coverageLabel.style.visibility = "visible";
+    const containerLeft = container.getBoundingClientRect().left;
+    const coverageRight = coverageLabel.getBoundingClientRect().right - containerLeft;
+    const startLeftEdge = startLabel.getBoundingClientRect().left - containerLeft;
+    coverageLabel.style.visibility = coverageRight + gap > startLeftEdge ? "hidden" : "visible";
+  }
+}
+
+watch([periodSlider, openMenu, periodDatesEl], async () => {
+  await nextTick();
+  layoutPeriodDates();
+});
+
+watch(periodDatesEl, (el, _prev, onCleanup) => {
+  if (!el || typeof ResizeObserver === "undefined") return;
+  const ro = new ResizeObserver(() => layoutPeriodDates());
+  ro.observe(el);
+  onCleanup(() => ro.disconnect());
+});
+
+const periodDaySpan = computed(() => {
+  if (!periodDraft.start || !periodDraft.end) return null;
+  const s = Date.parse(periodDraft.start);
+  const e = Date.parse(periodDraft.end);
+  if (!Number.isFinite(s) || !Number.isFinite(e)) return null;
+  return Math.max(1, Math.round((e - s) / UTC_DAY_MS) + 1);
 });
 
 function slidePeriod(edge, event) {
@@ -1662,16 +1724,22 @@ onUnmounted(() => {
                 {{ label }}
               </button>
             </div>
-            <div v-if="periodDraft.start && periodDraft.end" class="periodDates">
-              <time :datetime="periodDraft.start">{{ formatBacktestDate(Date.parse(periodDraft.start)) }}</time>
-              <time :datetime="periodDraft.end">{{ formatBacktestDate(Date.parse(periodDraft.end)) }}</time>
-            </div>
-            <div class="periodSlider" :style="periodSlider?.style">
-              <input v-for="edge in ['start', 'end']" :key="edge" type="range"
-                :min="periodSlider?.min ?? 0" :max="periodSlider?.max ?? 1"
-                :value="periodSlider?.[edge] ?? (edge === 'start' ? 0 : 1)" :disabled="!periodSlider"
-                :aria-label="`Backtest period ${edge}`" :aria-valuetext="periodDraft[edge]"
-                @input="slidePeriod(edge, $event)" @change="applySliderPeriod" />
+            <div class="periodSliderGroup">
+              <div class="periodSpanRow" :style="periodSlider?.style">
+                <span v-if="periodDaySpan" class="periodSpan">{{ periodDaySpan }} days</span>
+              </div>
+              <div class="periodSlider" :style="periodSlider?.style">
+                <input v-for="edge in ['start', 'end']" :key="edge" type="range"
+                  :min="periodSlider?.min ?? 0" :max="periodSlider?.max ?? 1"
+                  :value="periodSlider?.[edge] ?? (edge === 'start' ? 0 : 1)" :disabled="!periodSlider"
+                  :aria-label="`Backtest period ${edge}`" :aria-valuetext="periodDraft[edge]"
+                  @input="slidePeriod(edge, $event)" @change="applySliderPeriod" />
+              </div>
+              <div ref="periodDatesEl" class="periodDates" :style="periodSlider?.style">
+                <span v-if="historyCoverage" ref="periodCoverageLabelEl" class="periodCoverageStart">{{ formatBacktestMonth(historyCoverage.start) }}</span>
+                <time v-if="periodDraft.start" ref="periodStartLabelEl" class="periodDateStart" :datetime="periodDraft.start">{{ formatBacktestDate(Date.parse(periodDraft.start)) }}</time>
+                <time v-if="periodDraft.end" ref="periodEndLabelEl" class="periodDateEnd" :datetime="periodDraft.end">{{ formatBacktestDate(Date.parse(periodDraft.end)) }}</time>
+              </div>
             </div>
           </div>
         </Transition>
@@ -3432,20 +3500,53 @@ onUnmounted(() => {
   width: var(--toolbar-menu-width);
   color-scheme: dark;
 }
-.periodDates {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
+.periodSliderGroup {
+  --thumb-size: 28px;
+  --slider-inset: calc(var(--thumb-size) / 2);
   margin-top: 14px;
+}
+.periodSpanRow {
+  position: relative;
+  height: 16px;
+  margin-inline: var(--slider-inset);
+}
+.periodSpan {
+  position: absolute;
+  left: calc((var(--range-start, 0%) + var(--range-end, 0%)) / 2);
+  transform: translateX(-50%);
+  color: #b6bac2;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.periodDates {
+  position: relative;
+  margin-top: 6px;
+  margin-inline: var(--slider-inset);
+  height: 16px;
   color: #b6bac2;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.periodCoverageStart {
+  position: absolute;
+  left: 0;
+  transform: translateX(calc(-1 * var(--slider-inset)));
+  color: #6c727c;
+  white-space: nowrap;
+}
+.periodDateStart, .periodDateEnd {
+  position: absolute;
+  transform: translateX(-50%);
+  color: #f1f2f5;
+  white-space: nowrap;
+}
+.periodDateStart { left: var(--range-start, 0%); }
+.periodDateEnd { left: var(--range-end, 100%); }
 .periodSlider {
   --thumb-size: 28px;
   position: relative;
   height: var(--thumb-size);
-  margin-top: 2px;
 }
 .periodSlider::before {
   content: "";

@@ -100,12 +100,6 @@ function draw() {
   const contourLine = d3.line().x(point => x(new Date(point.t * 1000))).y(point => y(point.spot));
   contourLines.forEach(segment => svg.append("path").datum(segment).attr("d", contourLine)
     .attr("fill", "none").attr("stroke", "#43464c").attr("stroke-width", .9));
-  if (contourLines.length) {
-    const captionPoint = bands[0]?.[Math.floor(bands[0].length * .18)];
-    svg.append("text").attr("x", captionPoint ? x(new Date(captionPoint.t * 1000)) : left)
-      .attr("y", captionPoint ? Math.max(12, y(captionPoint.upper) - 8) : 12)
-      .attr("fill", "#898e97").attr("font-size", small ? 10 : 11).text("Zero MTM, sticky strike");
-  }
   const priceLine = d3.line().x(row => x(new Date(row.ts * 1000))).y(row => y(row.indexPrice)).curve(d3.curveStepAfter);
   svg.append("path").datum(rows).attr("d", priceLine).attr("fill", "none")
     .attr("class", "cycle-price-path").attr("stroke", "#eff0f2").attr("stroke-width", 1.25);

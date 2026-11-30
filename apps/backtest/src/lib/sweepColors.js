@@ -75,7 +75,15 @@ export function createSweepColors(rows, metric = DEFAULT_SWEEP_COLOR) {
     if (!colors.has(number)) colors.set(number, rawScale(number));
     return colors.get(number);
   };
-  const palette = { lo, hi, value, scale, best, label: SWEEP_COLOR_OPTIONS.find(option => option.value === metric)?.label ?? metric,
+  const span = hi - lo;
+  const fill = row => {
+    const v = value(row);
+    if (!Number.isFinite(v)) return 0;
+    if (span === 0) return 1;
+    const t = (v - lo) / span;
+    return lowerIsBetter ? 1 - t : t;
+  };
+  const palette = { lo, hi, value, scale, best, fill, label: SWEEP_COLOR_OPTIONS.find(option => option.value === metric)?.label ?? metric,
     color: row => Number.isFinite(value(row)) ? scale(value(row)) : '#353b44',
     format: row => formatSweepMetric(value(row), metric),
   };
