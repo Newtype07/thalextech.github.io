@@ -22,10 +22,10 @@ export function sizeSweepReadout(group, scale) {
   });
 }
 
-export function appendSweepReadout(parent, { x = 0, y = 0 } = {}) {
+export function appendSweepReadout(parent, { x = 0, y = 0, anchor = 'middle' } = {}) {
   const group = parent.append('g').attr('class', 'sweepReadout')
     .attr('transform', `translate(${x},${y})`)
-    .attr('text-anchor', 'middle')
+    .attr('text-anchor', anchor)
     .attr('pointer-events', 'none');
   const [setting, total, sharpe] = readoutLines.map(({ y, size, color }) =>
     group.append('text').attr('y', y).attr('font-size', size).attr('fill', color));

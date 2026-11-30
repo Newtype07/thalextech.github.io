@@ -9,7 +9,7 @@ import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
 const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLOR }, rows: { type: Array, default: () => [] } });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "inspect"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);
 const hourSlots = computed(() => buildEntryHourSweep(props.rows));
@@ -64,6 +64,7 @@ function draw() {
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(hour, inspecting = false) {
     const row = hours[hour]?.result;
+    emit("inspect", row);
     readout(hourLabel(hour), row);
     selection.attr("d", inspecting && row ? arc({ startAngle: hour * step - step / 2, endAngle: hour * step + step / 2, innerRadius: inner, outerRadius: outer - 40 }) : null);
   }

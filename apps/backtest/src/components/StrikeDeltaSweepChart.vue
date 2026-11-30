@@ -10,7 +10,7 @@ import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
 const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLOR }, rows: { type: Array, default: () => [] } });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "inspect"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);
 const strikeModel = computed(() => buildStrikeDeltaSweep(props.rows));
@@ -73,6 +73,7 @@ function draw() {
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .06).attr("pointer-events", "none");
   const readout = appendSweepReadout(plot, { y: -29 });
   function inspect(row) {
+    emit("inspect", row);
     readout(deltaLabel(row.delta), row);
     selection.attr("d", arc({ ...row, innerRadius: inner, outerRadius: outer }));
   }

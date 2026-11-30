@@ -14,7 +14,7 @@ const props = defineProps({
   rows: { type: Array, default: () => [] },
   grid: { type: Object, default: null },
 });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "inspect"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);
 let activeKey;
@@ -61,6 +61,7 @@ function draw() {
   const readout = appendSweepReadout(plot);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
   function inspect(cell, overview = false) {
+    emit("inspect", cell?.result);
     readout(cell ? setting(cell) : "Awaiting results", cell?.result);
     selection.attr("d", !overview && cell?.result ? arc(position(cell)) : null);
   }

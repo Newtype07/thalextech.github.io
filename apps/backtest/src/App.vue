@@ -15,6 +15,7 @@ import SweepColorControls from "./components/SweepColorControls.vue";
 import { exportViewportToPng } from "./lib/exportViewport.js";
 import { hedgeFrequencyHourSweepConfigs, HEDGE_FREQUENCY_HOUR_GRID } from "./lib/hedgeFrequencyHourSweep.js";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
+import SweepPnlCurve from "./components/SweepPnlCurve.vue";
 import HourSweepGridChart from "./components/HourSweepGridChart.vue";
 import StrikeDeltaSweepChart from "./components/StrikeDeltaSweepChart.vue";
 import { weekdayHourSweepConfigs } from "./lib/weekdayHourSweep.js";
@@ -281,6 +282,7 @@ let runDebounce = null;
 const mode = ref("single");
 const sweepDimension = ref("entry_hour");
 const sweepResults = shallowRef([]);
+const inspectedSweepKey = ref(null);
 const sweepColorBy = ref(DEFAULT_SWEEP_COLOR);
 const sweepRunning = ref(false);
 const sweepProgress = ref("");
@@ -655,7 +657,7 @@ const runSweep = async () => {
       const thisConfig = configs[index];
       const weeklyReturns = (run.cycleSummary || [])
         .filter(cycle => cycle.closed && Number.isFinite(cycle.cyclePnlUsd))
-        .map(cycle => ({ pnl: cycle.cyclePnlUsd }));
+        .map(cycle => ({ pnl: cycle.cyclePnlUsd, entryTs: cycle.entryTs, exitTs: cycle.exitTs }));
 
       return {
         ...cell,
@@ -1635,35 +1637,6 @@ onUnmounted(() => {
           {{ mode === 'sweep' ? 'Back to backtest' : 'Sweep' }}
         </button>
       </div>
-      <div class="topActions">
-        <button
-          class="saveButton topSaveButton"
-          type="button"
-          :disabled="chartExportDisabled"
-          title="Download screenshot as PNG"
-          aria-label="Download PNG"
-          @click="handleSavePng()"
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M12 3v12" />
-            <path d="M8 11l4 4 4-4" />
-            <path d="M5 20h14" />
-          </svg>
-        </button>
-        <CopyChartButton class="saveButton topSaveButton"
-          :disabled="chartExportDisabled" :render-png="handleSavePng"
-          @error="state.error = $event.message" />
-      </div>
       <div class="toolbarField periodPill"
         @pointerenter="cancelToolbarClose()"
         @pointerleave="leaveToolbar('period', $event)"
@@ -1702,6 +1675,35 @@ onUnmounted(() => {
             </div>
           </div>
         </Transition>
+      </div>
+      <div class="topActions">
+        <button
+          class="saveButton topSaveButton"
+          type="button"
+          :disabled="chartExportDisabled"
+          title="Download screenshot as PNG"
+          aria-label="Download PNG"
+          @click="handleSavePng()"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3v12" />
+            <path d="M8 11l4 4 4-4" />
+            <path d="M5 20h14" />
+          </svg>
+        </button>
+        <CopyChartButton class="saveButton topSaveButton"
+          :disabled="chartExportDisabled" :render-png="handleSavePng"
+          @error="state.error = $event.message" />
       </div>
     </div>
 
@@ -1859,6 +1861,7 @@ onUnmounted(() => {
               v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs }
                 : sweepDimension === 'hedge_frequency' ? { grid: HEDGE_FREQUENCY_HOUR_GRID } : {}"
               @select="applySweepResult"
+              @inspect="inspectedSweepKey = $event?.key ?? null"
             />
             <div v-else-if="sweepRunning" class="sweepEmpty" role="status">
               {{ sweepProgress || "Preparing sweep…" }}
@@ -1866,6 +1869,11 @@ onUnmounted(() => {
             <div v-else class="sweepEmpty">
               No sweep results are available.
             </div>
+            <SweepPnlCurve
+              v-if="!state.error && sweepResults.length"
+              :rows="sweepResults"
+              :inspected-key="inspectedSweepKey"
+            />
           </div>
           <div class="sweepFooter">
             <SweepColorControls v-model="sweepColorBy" :rows="sweepResults" />
@@ -2742,15 +2750,41 @@ onUnmounted(() => {
 }
 
 .sweepPanel {
+  --sweep-plot-height: 38vw;
+  --sweep-column-gap: clamp(16px, 3vw, 52px);
+  flex: 1;
   display: grid;
-  align-content: start;
+  grid-template-rows: minmax(0, 1fr) auto auto;
   gap: 4px;
   min-width: 0;
+  min-height: 0;
+  width: min(94%, 1920px);
+  max-height: calc(var(--sweep-plot-height) + 92px);
+  margin: auto;
 }
-.sweepStage { min-width: 0; }
+.sweepPanel:has(.halfRingLayout) { --sweep-plot-height: 44vw; }
+.sweepPanel:has(.petalLayout) { --sweep-plot-height: 21vw; }
+.sweepStage {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--sweep-column-gap);
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+.sweepStage > :deep(.sweepChartLayout),
+.sweepStage > .sweepPnlCurve {
+  height: min(100%, var(--sweep-plot-height));
+  min-width: 0;
+}
+.sweepStage :deep(.sweepChartCanvas),
+.sweepStage :deep(.sweepChartCanvas svg) {
+  height: 100%;
+}
 .sweepEmpty {
   display: grid;
-  min-height: min(72vw, var(--sweep-chart-height));
+  grid-column: 1 / -1;
+  align-self: stretch;
   place-items: center;
   padding: 16px;
   color: #666c73;
@@ -2758,7 +2792,8 @@ onUnmounted(() => {
   text-align: center;
 }
 .sweepEmpty.error { color: #d99595; }
-.sweepFooter { min-width: 0; }
+.sweepFooter { width: calc((100% - var(--sweep-column-gap)) * .4); min-width: 0; }
+.sweepFooter :deep(.colorScale) { flex: 0 1 280px; }
 .sweepPerformance {
   color: #626870;
   font-size: 10px;
@@ -3290,12 +3325,21 @@ onUnmounted(() => {
 .cycleCardOpen > .topBar, .cycleCardOpen > .main { filter: blur(1px) brightness(.6); }
 @media(prefers-reduced-motion: reduce) { .topBar, .main { transition: none; } }
 .app.sweepView {
-  --sweep-chart-height: max(500px, calc(100dvh - 194px));
-  height: auto;
-  min-height: 100dvh;
+  height: 100dvh;
+  min-height: 0;
 }
-.sweepView .main { height: auto; flex: 1; padding: 4px 16px 12px; }
-.sweepView .chartColumn { gap: 4px; }
+.sweepView .main { height: 0; flex: 1; padding: 4px 16px 12px; }
+.sweepView .chartColumn { flex: 1; gap: 4px; min-height: 0; }
+@media (max-width: 700px) {
+  .app.sweepView { height: auto; min-height: 100dvh; }
+  .sweepView .main { height: auto; }
+  .sweepPanel { grid-template-rows: auto auto auto; width: 100%; max-height: none; margin: 0; }
+  .sweepStage { grid-template-columns: minmax(0, 1fr); }
+  .sweepStage > :deep(.sweepChartLayout) { height: min(82vw, 420px); }
+  .sweepStage > .sweepPnlCurve { height: 250px; }
+  .sweepEmpty { min-height: 160px; }
+  .sweepFooter { width: 100%; }
+}
 .sweepVariableToolbar { display: flex; flex: none; justify-content: center; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 32px; }
 .sweepVariableToolbar button { font: inherit; font-size: 14px; color: #989da7; border: 0; background: transparent; padding: 6px 8px; cursor: pointer; border-radius: 4px; transition: color 120ms ease; }
 .sweepVariableToolbar button.active, .sweepVariableToolbar button:hover:not(:disabled) { color: #f1f2f5; }

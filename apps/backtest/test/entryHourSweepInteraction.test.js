@@ -24,15 +24,16 @@ const source = fs.readFileSync(new URL('../src/components/EntryHourSweepChart.vu
   .split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
 const setup = new Function('d3', 'ref', 'computed', 'defineProps', 'defineEmits', 'defineExpose', 'onMounted', 'watch', 'buildEntryHourSweep', 'appendSweepReadout', 'sweepPerformance', 'exportTitledChart', 'createSweepColors', 'DEFAULT_SWEEP_COLOR', 'useSweepTypography',
   source + '\nreturn { draw, chartRef };');
-const row = hour => ({ config: { entryHourUtc: hour }, pnl: hour === 8 ? 200 : 100, sharpe: 1, weeklyReturns: [{ pnl: 100 }] });
+const row = hour => ({ key: `hour-${hour}`, config: { entryHourUtc: hour }, pnl: hour === 8 ? 200 : 100, sharpe: 1, weeklyReturns: [{ pnl: 100 }] });
 function mount(rows) {
   const doc = { createElementNS(_, tag) { return new Element(tag, doc); } };
   const host = new Element('div', doc);
   const props = { rows };
-  const chart = setup(d3, value => ({ value }), calculate => ({ get value() { return calculate(); } }), () => props, () => () => {}, () => {}, () => {}, () => {}, buildEntryHourSweep, appendSweepReadout, sweepPerformance, () => {}, createSweepColors, DEFAULT_SWEEP_COLOR, () => () => {});
+  const events = [];
+  const chart = setup(d3, value => ({ value }), calculate => ({ get value() { return calculate(); } }), () => props, () => (name, result) => events.push([name, result?.key]), () => {}, () => {}, () => {}, buildEntryHourSweep, appendSweepReadout, sweepPerformance, () => {}, createSweepColors, DEFAULT_SWEEP_COLOR, () => () => {});
   chart.chartRef.value = host;
   chart.draw();
-  return { host, props, chart };
+  return { host, props, chart, events };
 }
 const shows = (host, label) => host.all().some(node => node.tagName === 'text' && node.textContent === label);
 const send = (node, type) => node.listeners[type]?.call(node, { type });
@@ -48,13 +49,14 @@ test('streamed results update the default immediately despite stationary-pointer
 });
 
 test('deliberate pointer movement inspects an hour, then leaving restores the latest winner', () => {
-  const { host, props, chart } = mount([row(0)]);
+  const { host, props, chart, events } = mount([row(0)]);
   send(host.querySelector('[data-hour="0"]'), 'pointermove');
   props.rows = [row(0), row(8)];
   chart.draw();
   assert.ok(shows(host, '00:00'));
   send(host.querySelector('svg'), 'pointerleave');
   assert.ok(shows(host, '08:00'));
+  assert.deepEqual(events.slice(-2), [['inspect', 'hour-0'], ['inspect', 'hour-8']]);
 });
 
 test('keyboard focus can still inspect a different hour', () => {

@@ -12,7 +12,7 @@ const props = defineProps({
   rows: { type: Array, default: () => [] },
 });
 
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "inspect"]);
 const chartRef = ref(null);
 const panelRegions = ref([]);
 let resizeObserver;
@@ -591,12 +591,19 @@ const draw = () => {
     rankGroups.select(".rank-hit-area").attr("fill", (row) => row.key === key ? "rgba(255,255,255,0.055)" : "transparent");
   };
   const bindHover = (selection) => selection
-    .on("mouseenter", (_, row) => setHoveredRow(row.key)).on("mouseleave", () => setHoveredRow(null))
-    .on("focus", (_, row) => setHoveredRow(row.key)).on("blur", () => setHoveredRow(null))
+    .on("mouseenter focus", (_, row) => {
+      setHoveredRow(row.key);
+      emit("inspect", row);
+    })
+    .on("mouseleave blur", () => {
+      setHoveredRow(null);
+      emit("inspect", rows[0]);
+    })
     .on("keydown", (event, row) => {
       if (event.key === "Enter" || event.key === " ") { event.preventDefault(); emit("select", row); }
     });
   [mapPointGroups, rankGroups].forEach(bindHover);
+  emit("inspect", rows[0]);
 };
 
 onMounted(async () => {

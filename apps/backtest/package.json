@@ -10,7 +10,8 @@
     "build": "vite build",
     "build:data": "node scripts/build-backtest-data.mjs BTC && node scripts/build-backtest-data.mjs ETH",
     "test": "node --test",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "prototype:sweep": "vite --config vite.sweep-prototype.config.js"
   },
   "dependencies": {
     "d3": "^7.9.0",

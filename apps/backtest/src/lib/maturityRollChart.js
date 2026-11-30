@@ -7,78 +7,71 @@ import { fitSweepTypography } from './sweepTypography.js';
 const LABEL_SIZE = 20;
 const MAX_DISPLAY_LABEL_SIZE = 14;
 const INNER_RADIUS = 110;
-const CENTER_X = 400;
-const BASELINE_Y = 565;
+const OUTER_RADIUS = 380;
+const CENTER_Y = 425;
+const READOUT_INSET = 8;
 
-function fitMaturitySetting(svg) {
-  const center = svg.querySelector('.sweepReadout');
-  if (!center) return;
-  const setting = center.querySelector('text');
-  setting.removeAttribute('textLength');
-  const block = center.getBBox();
-  const settingTop = setting.getBBox().y;
-  const textWidth = setting.getComputedTextLength();
-  const padding = 4;
-  const halfway = textWidth / 2 + padding;
-  const centeredY = -4 * INNER_RADIUS / (3 * Math.PI) - (block.y + block.height / 2);
-
-  // Move long headings toward the wider part of the semicircle before condensing them.
-  const lowestY = -padding - block.y - block.height;
-  const wideEnoughY = -Math.sqrt(Math.max(0, INNER_RADIUS ** 2 - halfway ** 2)) - settingTop;
-  const y = Math.min(lowestY, Math.max(centeredY, wideEnoughY));
-  center.setAttribute('transform', `translate(${CENTER_X},${BASELINE_Y + y})`);
-  const top = y + settingTop;
-  const width = 2 * Math.sqrt(Math.max(0, INNER_RADIUS ** 2 - top ** 2)) - 2 * padding;
-  if (width > 0 && textWidth > width) {
-    setting.setAttribute('lengthAdjust', 'spacingAndGlyphs');
-    setting.setAttribute('textLength', width);
+function fitMaturityReadout(svg) {
+  for (const label of svg.querySelectorAll('.sweepReadout text')) {
+    label.removeAttribute('textLength');
+    const { y, height } = label.getBBox();
+    // Keep each horizontal line within the opening of the right-facing fan.
+    const edge = Math.max(Math.abs(y), Math.abs(y + height));
+    const width = Math.sqrt(Math.max(0, INNER_RADIUS ** 2 - edge ** 2)) - 2 * READOUT_INSET;
+    if (width > 0 && label.getComputedTextLength() > width) {
+      label.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+      label.setAttribute('textLength', width);
+    }
   }
 }
 
 export function fitMaturityRollTypography(svg) {
   const scale = svg.getCTM()?.a;
   if (!(scale > 0)) return;
-  // The wide viewBox can magnify labels more than the full-circle sweeps.
   svg.setAttribute('font-size', Math.min(LABEL_SIZE, MAX_DISPLAY_LABEL_SIZE / scale));
   fitSweepTypography(svg);
-  fitMaturitySetting(svg);
-  const labels = [...svg.querySelectorAll('[data-roll-label-width]')];
-  labels.forEach(label => label.removeAttribute('textLength'));
-  // Keep each label within its ring's width, even when the font varies.
-  const crowded = labels.filter(label => label.getComputedTextLength() > Number(label.dataset.rollLabelWidth));
-  crowded.forEach(label => label.setAttribute('textLength', label.dataset.rollLabelWidth));
+  fitMaturityReadout(svg);
+  for (const label of svg.querySelectorAll('[data-roll-label-height]')) {
+    label.setAttribute('font-size', Math.min(
+      Number(label.getAttribute('font-size')), Number(label.dataset.rollLabelHeight),
+    ));
+  }
 }
 
-export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, colorBy = DEFAULT_SWEEP_COLOR) {
+export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, colorBy = DEFAULT_SWEEP_COLOR, onInspect = () => {}) {
   host.replaceChildren();
   const { cells, maturities, rolls } = buildMaturityRollSweep(rows, configs);
-  const svg = d3.select(host).append('svg').attr('viewBox', '-26 140 852 455')
+  const svg = d3.select(host).append('svg').attr('viewBox', '-54 0 518 850')
     .attr('font-family', '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr('font-size', LABEL_SIZE)
-    .attr('role', 'img').attr('aria-label', 'Maturity by roll frequency. Sectors: maturity, shorter left to longer right. Rings: roll interval, daily inside. Colour: selected sweep metric. Select a cell to apply both settings.');
+    .attr('role', 'img').attr('aria-label', 'Maturity by roll frequency. Sectors: maturity, shortest at the top. Rings: roll interval, daily inside. Colour: selected sweep metric. Select a cell to apply both settings.');
   const text = (value, x, y, color = '#858c97', size = 18, anchor = 'middle') => svg.append('text')
     .attr('x', x).attr('y', y).attr('fill', color).attr('font-size', `${size / LABEL_SIZE}em`).attr('text-anchor', anchor).text(value);
   if (!cells.length) {
-    text('No maturity × roll settings available', 400, 393);
+    text('No maturity × roll settings available', 190, CENTER_Y);
     return svg.node();
   }
-  const cx = CENTER_X, cy = BASELINE_Y, inner = INNER_RADIUS, outer = 380;
+  const cy = CENTER_Y, inner = INNER_RADIUS, outer = OUTER_RADIUS;
   const band = (outer - inner) / rolls.length, sector = Math.PI / maturities.length;
   const colors = createSweepColors(rows, colorBy);
   const readyCells = cells.filter(cell => cell.status === 'ready');
   const best = colors.best(readyCells) ?? readyCells[0];
-  const plot = svg.append('g').attr('transform', `translate(${cx},${cy})`);
+  const plot = svg.append('g').attr('transform', `translate(0,${cy})`);
   const arc = d3.arc();
-  const geometry = cell => ({ startAngle: -Math.PI / 2 + cell.sectorIndex * sector,
-    endAngle: -Math.PI / 2 + (cell.sectorIndex + 1) * sector,
+  const geometry = cell => ({ startAngle: cell.sectorIndex * sector,
+    endAngle: (cell.sectorIndex + 1) * sector,
     innerRadius: inner + cell.ringIndex * band, outerRadius: inner + (cell.ringIndex + 1) * band });
-  const readout = appendSweepReadout(svg, { x: cx, y: cy - 37 });
+  const readout = appendSweepReadout(svg, { x: READOUT_INSET, y: cy, anchor: 'start' });
   const selection = plot.append('path').attr('fill', '#ffffff').attr('fill-opacity', .08).attr('pointer-events', 'none');
+  let inspectedCell;
   function inspect(cell) {
+    if (cell === inspectedCell) return;
+    inspectedCell = cell;
     const selected = cell ?? best;
+    onInspect(selected?.status === 'ready' ? selected : null);
     const label = selected ? `${selected.maturity.label} × ${selected.rollDays}D` : 'No results';
     readout(label, selected?.status === 'ready' ? selected : null);
-    if (svg.node().getCTM?.()) fitMaturitySetting(svg.node());
+    if (svg.node().getCTM?.()) fitMaturityReadout(svg.node());
     selection.attr('d', cell?.status === 'ready' ? arc(geometry(cell)) : null);
     selection.raise();
   }
@@ -92,7 +85,7 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
       .on('click', () => { if (ready) onSelect(cell); })
       .on('keydown', event => {
         if (['Enter', ' '].includes(event.key)) { event.preventDefault(); if (ready) onSelect(cell); }
-        const offsets = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [1, 0], ArrowDown: [-1, 0] };
+        const offsets = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
         if (offsets[event.key]) {
           event.preventDefault();
           const [dr, ds] = offsets[event.key];
@@ -110,17 +103,16 @@ export function drawMaturityRollChart(host, rows, configs, onSelect = () => {}, 
 
   });
   maturities.forEach((maturity, index) => {
-    const angle = -Math.PI / 2 + (index + .5) * sector;
-    text(maturity.label, cx + Math.sin(angle) * (outer + 26), cy - Math.cos(angle) * (outer + 26), '#a3a9b3', LABEL_SIZE);
+    const angle = (index + .5) * sector;
+    text(maturity.label, Math.sin(angle) * (outer + 26), cy - Math.cos(angle) * (outer + 26) + 5, '#a3a9b3', LABEL_SIZE);
   });
-  const rollLabelY = cy + 20;
   rolls.forEach((days, index) => {
-    text(`${days}D`, cx - inner - (index + .5) * band, rollLabelY, '#a3a9b3', 16)
+    text(`${days}D`, -10, cy - inner - (index + .5) * band, '#a3a9b3', 16, 'end')
+      .attr('dominant-baseline', 'central')
       .attr('data-sweep-row-label', '')
-      .attr('data-roll-label-width', band - 3)
-      .attr('lengthAdjust', 'spacingAndGlyphs');
+      .attr('data-roll-label-height', band - 3);
   });
-  text('Roll', cx - outer - 10, rollLabelY, '#858c97', 16, 'end').attr('data-sweep-row-label', '');
+  text('Roll', -10, cy - outer - 10, '#858c97', 16, 'end').attr('data-sweep-row-label', '');
   inspect(null);
   svg.on('pointerleave', () => inspect(null)).on('focusout', event => { if (!host.contains(event.relatedTarget)) inspect(null); });
   return svg.node();

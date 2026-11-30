@@ -10,7 +10,7 @@ import { useSweepTypography } from "../lib/sweepTypography.js";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 
 const props = defineProps({ colorBy: { type: String, default: DEFAULT_SWEEP_COLOR }, rows: { type: Array, default: () => [] } });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "inspect"]);
 const chartRef = ref(null);
 const fitTypography = useSweepTypography(chartRef);
 const hedgeRows = computed(() => buildHedgeSweep(props.rows));
@@ -48,6 +48,7 @@ function draw() {
   function inspect(row, inspecting = false) {
     activeKey = inspecting ? row?.key : undefined;
     const selected = row ?? best;
+    emit("inspect", selected?.observations ? selected : null);
     readout(selected?.label ?? "No results", selected?.observations ? selected : null);
     arcs.forEach(({ row: item, path }) => path.attr("stroke", item.key === activeKey ? "#f0f1f3" : "none").attr("stroke-width", .8));
     labels.forEach(({ row: item, label }) => label.attr("fill", item.key === activeKey ? "#f0f1f3" : "#b8bdc6"));
