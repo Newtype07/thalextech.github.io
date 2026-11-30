@@ -136,6 +136,9 @@ const ui = reactive({
   hedgeIntervalHours: 24,
   hedgeMode: "time",
   hedgeDeltaTolerance: 0.05,
+  hedgeDeltaThreshold: 0.05,
+  hedgeThresholdPeriodHours: 24,
+  hedgeThresholdTiming: "scheduled",
   exitMode: "after_days",
   exitHoldDays: 7,
   exitWeekday: 0,
@@ -497,6 +500,8 @@ const strategyLabels = computed(() => {
       ? "Off"
       : ui.hedgeMode === "tolerance"
         ? `Delta ±${ui.hedgeDeltaTolerance}`
+        : ui.hedgeMode === "threshold"
+        ? `Thr ±${ui.hedgeDeltaThreshold}·${ui.hedgeThresholdPeriodHours}h`
         : ui.hedgeIntervalHours === 24
         ? `Daily ${hour}:00`
         : `Every ${ui.hedgeIntervalHours}h`,
@@ -508,7 +513,7 @@ const strategyLabels = computed(() => {
           : `Roll every ${ui.exitHoldDays}D`,
     chart: holdsUnderlying.value
       ? chartStrategy
-      : `${chartStrategy}, ${ui.hedgeEnabled ? (ui.hedgeMode === "tolerance" ? `delta tolerance ±${ui.hedgeDeltaTolerance}` : `hedged every ${ui.hedgeIntervalHours}h`) : "unhedged"}`,
+      : `${chartStrategy}, ${ui.hedgeEnabled ? (ui.hedgeMode === "tolerance" ? `delta tolerance ±${ui.hedgeDeltaTolerance}` : ui.hedgeMode === "threshold" ? `delta threshold ±${ui.hedgeDeltaThreshold} per ${ui.hedgeThresholdPeriodHours}h` : `hedged every ${ui.hedgeIntervalHours}h`) : "unhedged"}`,
   };
 });
 
@@ -661,7 +666,10 @@ const buildConfig = (overrides = {}) => {
     hedgeEnabled: ui.hedgeEnabled,
     hedgeIntervalHours: Number(ui.hedgeIntervalHours),
     hedgeMode: ui.hedgeMode,
-    hedgeDeltaTolerance: Number(ui.hedgeDeltaTolerance),
+    hedgeDeltaTolerance: ui.hedgeMode === "threshold" ? 0 : Number(ui.hedgeDeltaTolerance),
+    hedgeDeltaThreshold: Number(ui.hedgeDeltaThreshold),
+    hedgeThresholdPeriodHours: Number(ui.hedgeThresholdPeriodHours),
+    hedgeThresholdTiming: ui.hedgeThresholdTiming,
     exitMode: ui.exitMode,
     exitHoldDays: Number(ui.exitHoldDays),
     exitWeekday: Number(ui.exitWeekday),
@@ -1199,6 +1207,9 @@ watch(
     ui.hedgeIntervalHours,
     ui.hedgeMode,
     ui.hedgeDeltaTolerance,
+    ui.hedgeDeltaThreshold,
+    ui.hedgeThresholdPeriodHours,
+    ui.hedgeThresholdTiming,
     ui.exitMode,
     ui.exitHoldDays,
     ui.exitWeekday,
@@ -1602,6 +1613,8 @@ onUnmounted(() => {
                   :aria-pressed="ui.hedgeMode === 'time'" :disabled="!ui.hedgeEnabled" @click="ui.hedgeMode = 'time'">Time-based</button>
                 <button type="button" class="inst-choice" :class="{ active: ui.hedgeMode === 'tolerance' }"
                   :aria-pressed="ui.hedgeMode === 'tolerance'" :disabled="!ui.hedgeEnabled" @click="ui.hedgeMode = 'tolerance'">Delta tolerance</button>
+                <button type="button" class="inst-choice" :class="{ active: ui.hedgeMode === 'threshold' }"
+                  :aria-pressed="ui.hedgeMode === 'threshold'" :disabled="!ui.hedgeEnabled" @click="ui.hedgeMode = 'threshold'">Delta threshold</button>
               </div>
             </div>
             <div v-if="ui.hedgeMode === 'time' || holdsUnderlying" class="inst-field">
@@ -1612,13 +1625,42 @@ onUnmounted(() => {
                   :disabled="!ui.hedgeEnabled" @click="ui.hedgeIntervalHours = hours">{{ hours }}h</button>
               </div>
             </div>
-            <template v-else>
+            <template v-else-if="ui.hedgeMode === 'tolerance'">
               <div class="inst-field">
                 <span class="inst-label">Delta tolerance</span>
                 <div class="inst-choices" role="group" aria-label="Hedge delta tolerance">
                   <button v-for="tolerance in HEDGE_TOLERANCE_OPTIONS" :key="tolerance" type="button" class="inst-choice"
                     :class="{ active: ui.hedgeDeltaTolerance === tolerance }" :aria-pressed="ui.hedgeDeltaTolerance === tolerance"
                     :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaTolerance = tolerance">±{{ tolerance }}</button>
+                </div>
+              </div>
+            </template>
+            <template v-else-if="ui.hedgeMode === 'threshold'">
+              <div class="inst-field">
+                <span class="inst-label">Delta threshold</span>
+                <div class="inst-choices" role="group" aria-label="Hedge delta threshold">
+                  <button v-for="threshold in HEDGE_TOLERANCE_OPTIONS" :key="threshold" type="button" class="inst-choice"
+                    :class="{ active: ui.hedgeDeltaThreshold === threshold }" :aria-pressed="ui.hedgeDeltaThreshold === threshold"
+                    :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaThreshold = threshold">±{{ threshold }}</button>
+                </div>
+              </div>
+              <div class="inst-field">
+                <span class="inst-label">Period</span>
+                <div class="inst-choices hourChoices" role="group" aria-label="Hedge threshold period in hours">
+                  <button v-for="hours in 24" :key="hours" type="button" class="inst-choice"
+                    :class="{ active: ui.hedgeThresholdPeriodHours === hours }" :aria-pressed="ui.hedgeThresholdPeriodHours === hours"
+                    :disabled="!ui.hedgeEnabled" @click="ui.hedgeThresholdPeriodHours = hours">{{ hours }}h</button>
+                </div>
+              </div>
+              <div class="inst-field">
+                <span class="inst-label">Timing</span>
+                <div class="inst-choices" role="group" aria-label="Hedge threshold timing">
+                  <button type="button" class="inst-choice" :class="{ active: ui.hedgeThresholdTiming === 'scheduled' }"
+                    :aria-pressed="ui.hedgeThresholdTiming === 'scheduled'" :disabled="!ui.hedgeEnabled"
+                    @click="ui.hedgeThresholdTiming = 'scheduled'">Scheduled</button>
+                  <button type="button" class="inst-choice" :class="{ active: ui.hedgeThresholdTiming === 'timer' }"
+                    :aria-pressed="ui.hedgeThresholdTiming === 'timer'" :disabled="!ui.hedgeEnabled"
+                    @click="ui.hedgeThresholdTiming = 'timer'">Sustained breach</button>
                 </div>
               </div>
             </template>
