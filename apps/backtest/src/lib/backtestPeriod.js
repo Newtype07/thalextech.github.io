@@ -2,9 +2,9 @@ const DAY_MS = 86_400_000;
 
 export const BACKTEST_PERIOD_PRESETS = [
   { id: "all", label: "All history" },
-  { id: "90d", label: "90 days", days: 90 },
-  { id: "180d", label: "180 days", days: 180 },
   { id: "12m", label: "12 months" },
+  { id: "180d", label: "180 days", days: 180 },
+  { id: "90d", label: "90 days", days: 90 },
 ];
 
 const dateFormatter = new Intl.DateTimeFormat("en-GB", {
