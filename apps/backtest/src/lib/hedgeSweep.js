@@ -4,13 +4,16 @@ export const HEDGE_FREQUENCY_OPTIONS = [1, 2, 3, 4, 6, 8, 12, 24].map(value => (
 
 export function buildHedgeSweep(rows) {
   return rows.map(row => {
-    const tolerance = (row.overrides?.hedgeMode ?? row.config?.hedgeMode) === 'tolerance';
-    const parameter = tolerance ? 'hedgeDeltaTolerance' : 'hedgeIntervalHours';
+    const mode = row.overrides?.hedgeMode ?? row.config?.hedgeMode;
+    const tolerance = mode === 'tolerance';
+    const threshold = mode === 'threshold';
+    const parameter = tolerance ? 'hedgeDeltaTolerance' : threshold ? 'hedgeDeltaThreshold' : 'hedgeIntervalHours';
     const hedgeSetting = Number(row.overrides?.[parameter] ?? row.config?.[parameter]);
     const values = (row.weeklyReturns || []).map(cycle => cycle.pnl).filter(Number.isFinite);
     return {
       ...row,
       tolerance,
+      threshold,
       hedgeSetting,
       meanPnl: mean(values),
       volatility: sampleStdDev(values),

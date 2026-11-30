@@ -370,6 +370,7 @@ const SWEEP_DIMENSIONS = [
   { value: "maturity", label: "Maturity × roll" },
   { value: "hedge_frequency", label: "Hedge frequency" },
   { value: "hedge_tolerance", label: "Delta tolerance" },
+  { value: "hedge_threshold", label: "Delta threshold" },
   { value: "delta_band", label: "Strike delta" },
 ];
 
@@ -379,12 +380,14 @@ const availableSweepDimensions = computed(() =>
       && (dimension.value !== "entry_weekday" || Number(ui.maturityDays) !== 1)
       && (dimension.value !== "hedge_frequency" || ui.hedgeMode === "time")
       && (dimension.value !== "hedge_tolerance" || ui.hedgeMode === "tolerance")
-      && (!["hedge_frequency", "hedge_tolerance"].includes(dimension.value) || !holdsUnderlying.value),
+      && (dimension.value !== "hedge_threshold" || ui.hedgeMode === "threshold")
+      && (!["hedge_frequency", "hedge_tolerance", "hedge_threshold"].includes(dimension.value) || !holdsUnderlying.value),
   ),
 );
 const sweepChartComponent = computed(() => ({
   hedge_frequency: HourSweepGridChart,
   hedge_tolerance: HedgeSweepChart,
+  hedge_threshold: HedgeSweepChart,
   maturity: MaturityRollSweepChart,
   entry_hour: EntryHourSweepChart,
   entry_weekday: HourSweepGridChart,
@@ -437,6 +440,20 @@ const sweepConfigs = computed(() => {
       key: `tolerance-${tolerance}`,
       label: `±${tolerance}`,
       overrides: { hedgeEnabled: true, hedgeMode: "tolerance", hedgeDeltaTolerance: tolerance },
+    }));
+  }
+  if (sweepDimension.value === "hedge_threshold") {
+    return HEDGE_TOLERANCE_OPTIONS.map(threshold => ({
+      key: `threshold-${threshold}`,
+      label: `±${threshold}`,
+      overrides: {
+        hedgeEnabled: true,
+        hedgeMode: "threshold",
+        hedgeDeltaThreshold: threshold,
+        hedgeDeltaTolerance: 0,
+        hedgeThresholdPeriodHours: Number(ui.hedgeThresholdPeriodHours),
+        hedgeThresholdTiming: ui.hedgeThresholdTiming,
+      },
     }));
   }
   if (!hasDeltaSweep.value) return [];
@@ -846,6 +863,12 @@ const applySweepResult = (cell) => {
     ui.hedgeEnabled = true;
     ui.hedgeMode = "tolerance";
     ui.hedgeDeltaTolerance = cell.config.hedgeDeltaTolerance;
+  } else if (sweepDimension.value === "hedge_threshold") {
+    ui.hedgeEnabled = true;
+    ui.hedgeMode = "threshold";
+    ui.hedgeDeltaThreshold = cell.config.hedgeDeltaThreshold;
+    ui.hedgeThresholdPeriodHours = cell.config.hedgeThresholdPeriodHours;
+    ui.hedgeThresholdTiming = cell.config.hedgeThresholdTiming;
   } else if (sweepDimension.value === "delta_band") {
     if (ui.structure === "butterfly") ui.wingDelta = cell.config.wingDelta;
     else ui.targetDelta = cell.config.targetDelta;
@@ -1224,10 +1247,12 @@ watch(
       ui.longOption = false;
       ui.hedgeEnabled = false;
       ui.investmentMode = "btc";
-      if (["hedge_frequency", "hedge_tolerance"].includes(sweepDimension.value)) sweepDimension.value = "entry_hour";
+      if (["hedge_frequency", "hedge_tolerance", "hedge_threshold"].includes(sweepDimension.value)) sweepDimension.value = "entry_hour";
     }
-    if (["hedge_frequency", "hedge_tolerance"].includes(sweepDimension.value)) {
-      sweepDimension.value = ui.hedgeMode === "tolerance" ? "hedge_tolerance" : "hedge_frequency";
+    if (["hedge_frequency", "hedge_tolerance", "hedge_threshold"].includes(sweepDimension.value)) {
+      sweepDimension.value = ui.hedgeMode === "tolerance" ? "hedge_tolerance"
+        : ui.hedgeMode === "threshold" ? "hedge_threshold"
+        : "hedge_frequency";
     }
     if (hasNearWingDeltas.value) {
       if (Number(ui.targetDelta) <= 0.05) ui.targetDelta = 0.1;
