@@ -28,3 +28,5 @@ node_modules
 
 # Target candles are generated from the tracked BTC Parquet history.
 /apps/target/public/history/
+
+/apps/backtest/scripts/benchmark-attribution.mjs
