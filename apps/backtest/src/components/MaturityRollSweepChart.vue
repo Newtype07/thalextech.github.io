@@ -26,10 +26,10 @@ function exportPng(options = {}) {
 defineExpose({ exportPng });
 </script>
 <template>
-  <section class="halfRingLayout sweepChartLayout" aria-label="Maturity by roll frequency sweep"><div ref="chartRef" class="halfRingCanvas sweepChartCanvas"></div></section>
+  <section class="ringLayout sweepChartLayout" aria-label="Maturity by roll frequency sweep"><div ref="chartRef" class="ringCanvas sweepChartCanvas"></div></section>
 </template>
 <style scoped>
-.halfRingLayout { width: 100%; display: flex; justify-content: center; overflow-x: auto; }
-.halfRingCanvas :deep(svg) { display: block; width: 100%; height: auto; }
-.halfRingCanvas :deep(g:focus) { outline: none; }
+.ringLayout { width: 100%; display: flex; flex-direction: column; align-items: center; }
+.ringCanvas :deep(svg) { display: block; width: 100%; height: auto; }
+.ringCanvas :deep(g:focus) { outline: none; }
 </style>

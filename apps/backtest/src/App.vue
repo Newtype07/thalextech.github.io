@@ -2762,7 +2762,6 @@ onUnmounted(() => {
   max-height: calc(var(--sweep-plot-height) + 92px);
   margin: auto;
 }
-.sweepPanel:has(.halfRingLayout) { --sweep-plot-height: 44vw; }
 .sweepPanel:has(.petalLayout) { --sweep-plot-height: 21vw; }
 .sweepStage {
   display: grid;
