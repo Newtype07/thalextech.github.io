@@ -51,6 +51,12 @@ export const createBacktestWorkerEngine = ({
       config,
     });
     const prepareMs = now() - startedAt;
+    // Evict older datasets so the worker holds at most one prepared universe
+    // at a time. Each preparedData can be hundreds of MB; keeping multiple
+    // keys around after period/underlying switches eventually OOMs the tab.
+    for (const key of preparedDatasets.keys()) {
+      if (key !== datasetKey) preparedDatasets.delete(key);
+    }
     preparedDatasets.set(datasetKey, preparedData);
     return { preparedData, loadMs, prepareMs };
   };

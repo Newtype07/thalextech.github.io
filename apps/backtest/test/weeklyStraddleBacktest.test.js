@@ -1239,10 +1239,10 @@ test("tolerance primary uses OHLC trigger fills and reports missing ranges", () 
 
 });
 
-test("threshold summary and detail agree with nonzero fees and custom monitoring", () => {
+test("threshold summary and detail agree with nonzero fees", () => {
   const data = buildToleranceFixture();
   const config = { ...data.config, hedgeMode: "threshold", hedgeCostBps: 3,
-    hedgeMonitorSeconds: 10, hedgeDeltaThreshold: 0.02, hedgeThresholdPeriodHours: 1, hedgePathSeed: 19 };
+    hedgeDeltaThreshold: 0.02, hedgeThresholdPeriodHours: 1 };
   const cycle = runWeeklyStraddleBacktest({ ...data, config }).cycleSummary[0];
   const detail = buildCycleDetail({ plan: cycle, config,
     preparedData: prepareCycleDetailData({ ...data, config, plan: cycle }) });

@@ -799,6 +799,8 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     assert.equal(root().querySelector(".sim-performance"), null, "simulation does not mount in the released app");
     assert.ok(root().querySelector("#panel-curve"));
     assert.ok(root().querySelector("#volatility-view"), "term structure controls remain available");
+    assert.ok(root().querySelector('.topBar button[aria-label="Save PNG"]'));
+    assert.ok(root().querySelector('.topBar button[aria-label="Copy image to clipboard"]'));
     assert.ok(button("Restart fetch"), "live quotes and history continue loading in the curve view");
     assert.equal(chainRequests, 1, "rendering the curve does not restart market loading");
     button("Volatility cone").click();
@@ -829,7 +831,8 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     const ivRvPanel = root().querySelector("#panel-iv-rv");
     assert.ok(ivRvPanel.querySelector("svg path"), "historical IV/RV lines render");
     assert.match(ivRvPanel.textContent, /Parkinson RV/);
-    assert.equal([...ivRvPanel.querySelectorAll("button")].find(b => b.textContent.trim() === "Save PNG").disabled, false);
+    assert.equal(ivRvPanel.querySelector('button[aria-label="Save PNG"]').disabled, false);
+    assert.equal(ivRvPanel.querySelector('button[aria-label="Copy image to clipboard"]').disabled, false);
     button("14D").click();
     button("4h").click();
     button("Index").click();

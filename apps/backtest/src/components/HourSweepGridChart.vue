@@ -24,12 +24,16 @@ function draw() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
-  const { rings, label: gridLabel, buildCells } = props.grid ?? WEEKDAY_HOUR_GRID;
+  const { rings, label: gridLabel, buildCells, sectorCount, sectorLabel, sectorAxisLabel, sectorAxisStep } = props.grid ?? WEEKDAY_HOUR_GRID;
+  const sectors = sectorCount ?? 24;
+  const sectorText = sectorLabel ?? hourLabel;
+  const axisText = sectorAxisLabel ?? (sector => String(sector).padStart(2, "0"));
+  const axisStep = sectorAxisStep ?? 3;
   const cells = buildCells(props.rows);
   const valid = cells.filter(cell => cell.result);
   const colors = createSweepColors(props.rows, props.colorBy);
   const cx = 400, cy = 390, inner = 92, outer = 320;
-  const gap = .46, step = (Math.PI * 2 - gap) / 24, ringWidth = (outer - inner) / rings.length;
+  const gap = .46, step = (Math.PI * 2 - gap) / sectors, ringWidth = (outer - inner) / rings.length;
   const svg = d3.select(host).append("svg").attr("viewBox", "44 35 712 720")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
     .attr("role", "img").attr("aria-label", `${gridLabel} sweep in UTC. Color by ${colors.label}.`);
@@ -40,7 +44,7 @@ function draw() {
   const position = cell => ({ startAngle: gap / 2 + cell.hour * step,
     endAngle: gap / 2 + (cell.hour + 1) * step,
     innerRadius: inner + cell.ring * ringWidth, outerRadius: inner + (cell.ring + 1) * ringWidth });
-  const setting = cell => `${rings[cell.ring].label} ${hourLabel(cell.hour)}`;
+  const setting = cell => `${rings[cell.ring].label} ${sectorText(cell.hour)}`;
   const describe = cell => `${setting(cell)} UTC · ${cell.result ? sweepPerformance(cell.result, { compact: false }).join(" · ") : "Awaiting result"}`;
   const paths = plot.append("g").selectAll("path").data(cells).join("path")
     .attr("d", cell => arc(position(cell)))
@@ -54,9 +58,9 @@ function draw() {
   rings.forEach((option, ring) => {
     label(option.label, 0, -(inner + (ring + .5) * ringWidth) + 4, "#989da7").attr("data-sweep-row-label", "");
   });
-  for (let hour = 0; hour < 24; hour += 3) {
+  for (let hour = 0; hour < sectors; hour += axisStep) {
     const angle = gap / 2 + (hour + .5) * step;
-    label(String(hour).padStart(2, "0"), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 6, "#989da7");
+    label(axisText(hour), Math.sin(angle) * (outer + 20), -Math.cos(angle) * (outer + 20) + 6, "#989da7");
   }
   const readout = appendSweepReadout(plot);
   const selection = plot.append("path").attr("fill", "#ffffff").attr("fill-opacity", .08).attr("pointer-events", "none");
@@ -75,7 +79,7 @@ function draw() {
       if (direction) {
         event.preventDefault();
         const ring = rings[(cell.ring + direction[0] + rings.length) % rings.length].value;
-        const hour = (cell.hour + direction[1] + 24) % 24;
+        const hour = (cell.hour + direction[1] + sectors) % sectors;
         plot.select(`[data-cell="${ring}-${hour}"]`).node()?.focus();
       }
     });

@@ -505,12 +505,14 @@ watch(
   draw,
 );
 defineExpose({
-  exportPng: () =>
+  exportPng: ({ onBlob, onError } = {}) =>
     exportChartToPng({
       element: svgRef.value,
       filename: `${props.asset}-${props.sliceLabel.replaceAll(/[^a-z0-9]/gi, "-")}-term-structure-${props.view}-${props.chartStyle}${props.chartStyle === "lines" ? `-${props.snapshotResolution}` : ""}.png`,
       background: "#000000",
       scale: 3,
+      onBlob,
+      onError,
       // Export only the SVG; page controls, details and data-status footnotes stay outside it.
       prepareSvgClone: (clone) => {
         clone

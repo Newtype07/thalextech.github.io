@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import IvRvChart from "./IvRvChart.vue";
+import ScreenshotActions from "../../../../lib/components/ScreenshotActions.vue";
+import { copyRenderedChartToClipboard } from "../../../../lib/export-png.js";
 import { buildIvRvChartRows, loadIvRvHistory } from "../../../../lib/volatility-history/iv-rv.js";
 
 const props = defineProps({ asset: { type: String, required: true } });
@@ -92,14 +94,17 @@ async function load() {
 }
 watch(() => props.asset, load, { immediate: true });
 onBeforeUnmount(() => controller?.abort());
-function savePng() {
+function exportIvRvPng({ onBlob, onError } = {}) {
   const date = new Date().toISOString().slice(0, 10);
-  ivRvChartRef.value?.exportPng({
+  ivRvChartRef.value.exportPng({
     filename: `${props.asset.toLowerCase()}-rv-iv-${ivRvTenor.value}d-${ivRvResolution.value}h${ivRvAlignForward.value ? "-shifted" : ""}${ivRvShowIndex.value ? "-index" : ""}-${date}.png`,
     scale: 4,
     padding: 24,
+    onBlob,
+    onError,
   });
 }
+const copyIvRvImage = () => copyRenderedChartToClipboard(exportIvRvPng);
 </script>
 
 <template>
@@ -193,7 +198,11 @@ function savePng() {
       </div>
 
       <button class="saveButton" type="button" @click="load">{{ ivRvLoading ? 'Restart load' : 'Refresh history' }}</button>
-      <button class="saveButton" type="button" :disabled="ivRvLoading || !ivRvRows.length" @click="savePng">Save PNG</button>
+      <ScreenshotActions
+        :disabled="!ivRvChartRef || ivRvLoading || !ivRvRows.length"
+        :save="() => exportIvRvPng()"
+        :copy="copyIvRvImage"
+      />
     </div>
     <p v-if="ivRvError" role="alert">{{ ivRvError }}</p>
     <IvRvChart v-else ref="ivRvChartRef" class="historyChart" :rows="ivRvRows" :loading="ivRvLoading" :show-index="ivRvShowIndex" />

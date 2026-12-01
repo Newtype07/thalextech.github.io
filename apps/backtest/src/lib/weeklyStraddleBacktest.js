@@ -24,9 +24,6 @@ export const DEFAULT_BACKTEST_CONFIG = {
   hedgeDeltaTolerance: 0.05,
   hedgeDeltaThreshold: 0.05,
   hedgeThresholdPeriodHours: 24,
-  hedgeThresholdTiming: "timer",
-  hedgeMonitorSeconds: 60,
-  hedgePathSeed: 1,
   hedgeCostBps: 0,
   exitMode: "after_days",
   holdToExpiry: false,
@@ -88,18 +85,14 @@ export const normalizeBacktestConfig = (input = {}) => {
   const tolerance = Number(input.hedgeDeltaTolerance ?? (thresholdMode ? 0.25 : 0.05));
   config.hedgeDeltaTolerance = Number.isFinite(tolerance) && (tolerance > 0 || (thresholdMode && tolerance === 0))
     ? tolerance : DEFAULT_BACKTEST_CONFIG.hedgeDeltaTolerance;
-  for (const [field, min, max] of [
-    ["hedgeMonitorSeconds", 1, 3600], ["hedgeThresholdPeriodHours", 1, 168],
-    ["hedgePathSeed", 0, 0xffffffff],
-  ]) {
+  for (const [field, min, max] of [["hedgeThresholdPeriodHours", 1, 168]]) {
     if (!Number.isInteger(config[field]) || config[field] < min || config[field] > max)
       throw new RangeError(`Invalid ${field}`);
   }
   if (!Number.isFinite(config.hedgeCostBps) || config.hedgeCostBps < 0
     || !Number.isFinite(config.hedgeDeltaThreshold) || config.hedgeDeltaThreshold <= 0
-    || !["scheduled", "timer"].includes(config.hedgeThresholdTiming)
     || (thresholdMode && tolerance !== 0 && !(tolerance >= config.hedgeDeltaThreshold)))
-    throw new RangeError("Invalid hedge cost, threshold or timing");
+    throw new RangeError("Invalid hedge cost or threshold");
   const requestedExitMode = input.exitMode;
   config.exitMode = ["after_days", "weekly_schedule", "expiry"].includes(requestedExitMode)
     ? requestedExitMode
@@ -676,12 +669,9 @@ const buildEntryPlan = ({
         hedgeIntervalHours: config.hedgeIntervalHours,
         hedgeMode: config.hedgeMode,
         hedgeDeltaTolerance: config.hedgeDeltaTolerance,
-        hedgeMonitorSeconds: config.hedgeMonitorSeconds,
-        hedgePathSeed: config.hedgePathSeed,
         hedgeCostBps: config.hedgeCostBps,
         hedgeDeltaThreshold: config.hedgeDeltaThreshold,
         hedgeThresholdPeriodHours: config.hedgeThresholdPeriodHours,
-        hedgeThresholdTiming: config.hedgeThresholdTiming,
         hedgeModel: config.hedgeMode === "time" ? "scheduled" : "ohlc_sampled_band_v1",
         exitMode: config.exitMode,
         holdToExpiry: config.holdToExpiry,
@@ -1186,6 +1176,17 @@ export function computeBreakEvens(plan) {
   return { lower, upper };
 }
 
+// Binary search: first index with ts >= target in an ascending-ts array.
+const lowerBoundByTs = (rows, target) => {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].ts < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+};
+
 const buildPathMetricsByCycle = ({
   entryPlan,
   quotes,
@@ -1238,9 +1239,16 @@ const buildPathMetricsByCycle = ({
         previousSamplePrice = null;
       }
     }
-    const hedgeRows = config.hedgeMode !== "time" && config.hedgeEnabled
-      ? indexRows.filter(row => row.ts >= plan.entryTs && row.ts <= plan.exitTs).sort((a, b) => a.ts - b.ts)
-      : decisions.map(date => indexMap.get(date.getTime() / 1000)).filter(Boolean);
+    let hedgeRows;
+    if (config.hedgeMode !== "time" && config.hedgeEnabled) {
+      // indexRows is sorted ascending by ts; slice by binary-searched bounds
+      // instead of scanning + sorting the full year of hourly bars per cycle.
+      const start = lowerBoundByTs(indexRows, plan.entryTs);
+      const end = lowerBoundByTs(indexRows, plan.exitTs + 1);
+      hedgeRows = indexRows.slice(start, end);
+    } else {
+      hedgeRows = decisions.map(date => indexMap.get(date.getTime() / 1000)).filter(Boolean);
+    }
     for (const row of hedgeRows) {
       if (!config.hedgeEnabled) break;
       const legQuotes = plan.legs.map(leg => ({ leg, quote: quoteAt(qmap, row.ts, leg.instrumentId) }));

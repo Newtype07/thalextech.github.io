@@ -10,7 +10,9 @@ import {
 import TermStructureChart from "./components/TermStructureChart.vue";
 import IvRvPanel from "./components/IvRvPanel.vue";
 import VolatilityConePanel from "./components/VolatilityConePanel.vue";
+import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
 import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
+import { copyRenderedChartToClipboard } from "../../../lib/export-png.js";
 import ChartSettings from "./components/ChartSettings.vue";
 import {
   realizedByExpiry,
@@ -73,6 +75,8 @@ const fetching = computed(() => loading.value || historyLoading.value);
 const activeHistory = computed(() => historyActivity.value?.active || []);
 const chart = ref(null),
   historyReady = ref(false);
+const copyCurveImage = () =>
+  copyRenderedChartToClipboard((callbacks) => chart.value.exportPng(callbacks));
 let controller, historyController, statusTimer;
 const currentChain = shallowRef([]);
 const selectedLive = computed(() => selectLiveQuotes(live.value, source.value));
@@ -435,15 +439,12 @@ onBeforeUnmount(() => {
         <button v-if="activeTab !== 'iv-rv'" class="saveButton" type="button" @click="load()">
           {{ loading || historyLoading ? "Restart fetch" : "Refresh" }}
         </button>
-        <button
+        <ScreenshotActions
           v-if="activeTab === 'curve'"
-          class="saveButton"
-          type="button"
-          :disabled="!series.current.length && !series.history.length"
-          @click="chart?.exportPng()"
-        >
-          Save PNG
-        </button>
+          :disabled="!chart || (!series.current.length && !series.history.length)"
+          :save="() => chart.exportPng()"
+          :copy="copyCurveImage"
+        />
       </div>
     </header>
 

@@ -15,6 +15,7 @@ import { DEFAULT_SWEEP_COLOR } from "./lib/sweepColors.js";
 import SweepColorControls from "./components/SweepColorControls.vue";
 import { exportViewportToPng } from "./lib/exportViewport.js";
 import { hedgeFrequencyHourSweepConfigs, HEDGE_FREQUENCY_HOUR_GRID } from "./lib/hedgeFrequencyHourSweep.js";
+import { hedgeThresholdPeriodSweepConfigs, hedgeThresholdPeriodGrid } from "./lib/hedgeThresholdPeriodSweep.js";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
 import SweepPnlCurve from "./components/SweepPnlCurve.vue";
 import HourSweepGridChart from "./components/HourSweepGridChart.vue";
@@ -139,7 +140,6 @@ const ui = reactive({
   hedgeDeltaTolerance: 0.05,
   hedgeDeltaThreshold: 0.05,
   hedgeThresholdPeriodHours: 24,
-  hedgeThresholdTiming: "scheduled",
   exitMode: "after_days",
   exitHoldDays: 7,
   exitWeekday: 0,
@@ -388,7 +388,7 @@ const availableSweepDimensions = computed(() =>
 const sweepChartComponent = computed(() => ({
   hedge_frequency: HourSweepGridChart,
   hedge_tolerance: HedgeDialSweepChart,
-  hedge_threshold: HedgeDialSweepChart,
+  hedge_threshold: HourSweepGridChart,
   maturity: MaturityRollSweepChart,
   entry_hour: EntryHourSweepChart,
   entry_weekday: HourSweepGridChart,
@@ -444,18 +444,7 @@ const sweepConfigs = computed(() => {
     }));
   }
   if (sweepDimension.value === "hedge_threshold") {
-    return HEDGE_TOLERANCE_OPTIONS.map(threshold => ({
-      key: `threshold-${threshold}`,
-      label: `±${threshold}`,
-      overrides: {
-        hedgeEnabled: true,
-        hedgeMode: "threshold",
-        hedgeDeltaThreshold: threshold,
-        hedgeDeltaTolerance: 0,
-        hedgeThresholdPeriodHours: Number(ui.hedgeThresholdPeriodHours),
-        hedgeThresholdTiming: ui.hedgeThresholdTiming,
-      },
-    }));
+    return hedgeThresholdPeriodSweepConfigs(HEDGE_TOLERANCE_OPTIONS);
   }
   if (!hasDeltaSweep.value) return [];
   return DELTA_OPTIONS.filter(delta => !hasNearWingDeltas.value || delta.value > Number(ui.wingDelta)).map((delta) => ({
@@ -683,7 +672,6 @@ const buildConfig = (overrides = {}) => {
     hedgeDeltaTolerance: ui.hedgeMode === "threshold" ? 0 : Number(ui.hedgeDeltaTolerance),
     hedgeDeltaThreshold: Number(ui.hedgeDeltaThreshold),
     hedgeThresholdPeriodHours: Number(ui.hedgeThresholdPeriodHours),
-    hedgeThresholdTiming: ui.hedgeThresholdTiming,
     exitMode: ui.exitMode,
     exitHoldDays: Number(ui.exitHoldDays),
     exitWeekday: Number(ui.exitWeekday),
@@ -865,7 +853,6 @@ const applySweepResult = (cell) => {
     ui.hedgeMode = "threshold";
     ui.hedgeDeltaThreshold = cell.config.hedgeDeltaThreshold;
     ui.hedgeThresholdPeriodHours = cell.config.hedgeThresholdPeriodHours;
-    ui.hedgeThresholdTiming = cell.config.hedgeThresholdTiming;
   } else if (sweepDimension.value === "delta_band") {
     if (ui.structure === "butterfly") ui.wingDelta = cell.config.wingDelta;
     else ui.targetDelta = cell.config.targetDelta;
@@ -1072,12 +1059,9 @@ const loadCyclePreview = async (cycle) => {
     cycle.hedgeIntervalHours,
     cycle.hedgeMode,
     cycle.hedgeDeltaTolerance,
-    cycle.hedgeMonitorSeconds,
-    cycle.hedgePathSeed,
     cycle.hedgeCostBps,
     cycle.hedgeDeltaThreshold,
     cycle.hedgeThresholdPeriodHours,
-    cycle.hedgeThresholdTiming,
   ].join("|");
   if (cycleDetailCache.has(cacheKey)) {
     const cached = cycleDetailCache.get(cacheKey);
@@ -1096,12 +1080,9 @@ const loadCyclePreview = async (cycle) => {
       hedgeMode: cycle.hedgeMode,
       hedgeIntervalHours: cycle.hedgeIntervalHours,
       hedgeDeltaTolerance: cycle.hedgeDeltaTolerance,
-      hedgeMonitorSeconds: cycle.hedgeMonitorSeconds,
-      hedgePathSeed: cycle.hedgePathSeed,
       hedgeCostBps: cycle.hedgeCostBps,
       hedgeDeltaThreshold: cycle.hedgeDeltaThreshold,
       hedgeThresholdPeriodHours: cycle.hedgeThresholdPeriodHours,
-      hedgeThresholdTiming: cycle.hedgeThresholdTiming,
       start: new Date((cycle.holdingStartTs ?? cycle.entryTs) * 1000),
       end: new Date((cycle.holdingEndTs ?? cycle.exitTs) * 1000),
     });
@@ -1229,7 +1210,6 @@ watch(
     ui.hedgeDeltaTolerance,
     ui.hedgeDeltaThreshold,
     ui.hedgeThresholdPeriodHours,
-    ui.hedgeThresholdTiming,
     ui.exitMode,
     ui.exitHoldDays,
     ui.exitWeekday,
@@ -1674,17 +1654,6 @@ onUnmounted(() => {
                     :disabled="!ui.hedgeEnabled" @click="ui.hedgeThresholdPeriodHours = hours">{{ hours }}h</button>
                 </div>
               </div>
-              <div class="inst-field">
-                <span class="inst-label">Timing</span>
-                <div class="inst-choices" role="group" aria-label="Hedge threshold timing">
-                  <button type="button" class="inst-choice" :class="{ active: ui.hedgeThresholdTiming === 'scheduled' }"
-                    :aria-pressed="ui.hedgeThresholdTiming === 'scheduled'" :disabled="!ui.hedgeEnabled"
-                    @click="ui.hedgeThresholdTiming = 'scheduled'">Scheduled</button>
-                  <button type="button" class="inst-choice" :class="{ active: ui.hedgeThresholdTiming === 'timer' }"
-                    :aria-pressed="ui.hedgeThresholdTiming === 'timer'" :disabled="!ui.hedgeEnabled"
-                    @click="ui.hedgeThresholdTiming = 'timer'">Sustained breach</button>
-                </div>
-              </div>
             </template>
           </div>
           </Transition>
@@ -2002,7 +1971,8 @@ onUnmounted(() => {
               :rows="sweepResults"
               :color-by="sweepColorBy"
               v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs }
-                : sweepDimension === 'hedge_frequency' ? { grid: HEDGE_FREQUENCY_HOUR_GRID } : {}"
+                : sweepDimension === 'hedge_frequency' ? { grid: HEDGE_FREQUENCY_HOUR_GRID }
+                : sweepDimension === 'hedge_threshold' ? { grid: hedgeThresholdPeriodGrid(HEDGE_TOLERANCE_OPTIONS) } : {}"
               @select="applySweepResult"
               @inspect="inspectedSweepKey = $event?.key ?? null"
             />

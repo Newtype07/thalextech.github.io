@@ -143,7 +143,7 @@ function printText(report) {
   const config = report.config;
   console.log(`${config.underlying} ${config.longOption ? "long" : "short"} ${config.structure} ${config.targetDteDays}D | ${config.start} → ${config.end}`);
   const hedge = config.hedgeMode === "threshold"
-    ? `delta threshold ${config.hedgeDeltaThreshold}, ${config.hedgeThresholdPeriodHours}h ${config.hedgeThresholdTiming}`
+    ? `delta threshold ${config.hedgeDeltaThreshold}, ${config.hedgeThresholdPeriodHours}h`
     : config.hedgeMode === "tolerance" ? `delta ±${config.hedgeDeltaTolerance}` : `${config.hedgeIntervalHours}h`;
   console.log(`Entry: ${weekdays[config.entryWeekday] ?? "daily"} ${String(config.entryHourUtc).padStart(2, "0")}:00 UTC | Hedge: ${config.hedgeEnabled ? hedge : "off"} | Exit: ${config.exitMode}`);
   console.log(`Closed cycles: ${report.counts.closedCycles}`);

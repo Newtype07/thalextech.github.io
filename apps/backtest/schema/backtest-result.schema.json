@@ -216,25 +216,9 @@
           "minimum": 1,
           "maximum": 168
         },
-        "hedgeThresholdTiming": {
-          "enum": [
-            "timer",
-            "scheduled"
-          ]
-        },
         "hedgeCostBps": {
           "type": "number",
           "minimum": 0
-        },
-        "hedgeMonitorSeconds": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 3600
-        },
-        "hedgePathSeed": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 4294967295
         }
       },
       "required": [
@@ -267,10 +251,7 @@
         "includeGreekAttribution",
         "hedgeDeltaThreshold",
         "hedgeThresholdPeriodHours",
-        "hedgeThresholdTiming",
-        "hedgeCostBps",
-        "hedgeMonitorSeconds",
-        "hedgePathSeed"
+        "hedgeCostBps"
       ]
     },
     "report": {
@@ -602,12 +583,9 @@
               "exitAtExpiry",
               "closed",
               "legs",
-              "hedgeMonitorSeconds",
-              "hedgePathSeed",
               "hedgeCostBps",
               "hedgeDeltaThreshold",
-              "hedgeThresholdPeriodHours",
-              "hedgeThresholdTiming"
+              "hedgeThresholdPeriodHours"
             ],
             "properties": {
               "hourlyOffset": {
@@ -1346,16 +1324,6 @@
               "hedgeTurnoverBtc": {
                 "type": "number"
               },
-              "hedgeMonitorSeconds": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 3600
-              },
-              "hedgePathSeed": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 4294967295
-              },
               "hedgeCostBps": {
                 "type": "number",
                 "minimum": 0
@@ -1368,12 +1336,6 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 168
-              },
-              "hedgeThresholdTiming": {
-                "enum": [
-                  "timer",
-                  "scheduled"
-                ]
               }
             }
           }
