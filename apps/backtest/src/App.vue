@@ -26,7 +26,6 @@ import CopyChartButton from "./components/CopyChartButton.vue";
 import { equityDrawdown } from "./lib/equityDrawdown.js";
 import WeeklyBacktestChart from "./components/WeeklyBacktestChart.vue";
 import {
-  hasWorkerDataset,
   runAttributionInWorker,
   runSingleInWorker,
   runSweepInWorker,
@@ -414,7 +413,6 @@ const requiredMaxDteDays = computed(() =>
 const requiredDataKey = computed(
   () => `${underlying.value}|${requiredHours.value.join(",")}|dte:${requiredMaxDteDays.value}`,
 );
-let loadedDataKey = "";
 
 const maxDrawdown = computed(() => {
   return computeMaxDrawdown(result.value?.cycleSummary);
@@ -901,43 +899,6 @@ const exploreRun = (question) => {
   }
 };
 
-const runCurrent = async () => {
-  if (!hasWorkerDataset(loadedDataKey)) {
-    await loadBacktest();
-    return;
-  }
-  const runSequence = ++currentRunSequence;
-  clearCycleDetail({ clearCache: true });
-  clearAttribution();
-  result.value = null;
-  const selection = appliedPeriod.value;
-  state.progress = "Running strategy";
-  try {
-    const period = await runPeriodFor(currentUnderlying.value.dataRoot, selection);
-    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
-    const config = buildConfig(period);
-    const response = await runSingleInWorker({
-      datasetKey: loadedDataKey,
-      config,
-      onProgress: ({ message }) => {
-        if (runSequence === currentRunSequence && message)
-          state.progress = message;
-      },
-    });
-    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
-    result.value = { ...response.result, period };
-    state.progress = "";
-    if (chartMode.value === "greeks") void loadAttribution();
-    else if ((chartMode.value === "weekly" || chartMode.value === "bootstrap") && showDailyPnl.value) {
-      void loadAttribution({ resolution: "hourly" });
-    }
-  } catch (error) {
-    if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
-    state.error = error?.message || "Backtest failed";
-    state.progress = "";
-  }
-};
-
 const loadAttribution = ({ resolution = "hourly" } = {}) => {
   const sourceResult = result.value;
   if (!sourceResult) return Promise.resolve();
@@ -981,7 +942,7 @@ const loadAttribution = ({ resolution = "hourly" } = {}) => {
       const response = await runAttributionInWorker({
         datasetKey: useHourlyData
           ? hourlyDatasetKey
-          : loadedDataKey || requiredDataKey.value,
+          : sourceResult.datasetKey,
         loadRequest: useHourlyData
           ? {
               start: range.start,
@@ -1132,13 +1093,13 @@ const loadCyclePreview = async (cycle) => {
   }
 };
 
-const loadBacktest = async () => {
+const runBacktest = async () => {
   const runSequence = ++currentRunSequence;
   clearCycleDetail({ clearCache: true });
   clearAttribution();
   result.value = null;
   state.error = "";
-  state.progress = "Loading data";
+  state.progress = "Starting backtest";
   const selection = appliedPeriod.value;
   try {
     const period = await runPeriodFor(currentUnderlying.value.dataRoot, selection);
@@ -1166,8 +1127,7 @@ const loadBacktest = async () => {
       },
     });
     if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
-    loadedDataKey = datasetKey;
-    result.value = { ...response.result, period };
+    result.value = { ...response.result, period, datasetKey };
     state.progress = "";
     if (chartMode.value === "greeks") void loadAttribution();
     else if ((chartMode.value === "weekly" || chartMode.value === "bootstrap") && showDailyPnl.value) {
@@ -1184,16 +1144,7 @@ const scheduleBacktest = () => {
   state.error = "";
   clearTimeout(runDebounce);
   if (mode.value !== "single") return;
-  runDebounce = setTimeout(() => {
-    if (
-      requiredDataKey.value !== loadedDataKey ||
-      !hasWorkerDataset(requiredDataKey.value)
-    ) {
-      void loadBacktest();
-    } else {
-      void runCurrent();
-    }
-  }, 80);
+  runDebounce = setTimeout(runBacktest, 80);
 };
 
 let scheduledUiKey = "";
@@ -1307,7 +1258,7 @@ function switchUnderlying(nextUnderlying) {
   result.value = null;
   clearCycleDetail({ clearCache: true });
   clearAttribution();
-  if (mode.value === "single") void loadBacktest();
+  if (mode.value === "single") void runBacktest();
   else if (mode.value === "sweep") void runSweep();
 }
 
@@ -1384,7 +1335,7 @@ function closeMenusOutside(event) {
   if (!event.target.closest(".toolbarField, .viewMenu")) closeToolbar();
 }
 onMounted(() => {
-  loadBacktest();
+  runBacktest();
   document.addEventListener("click", closeMenusOutside);
 });
 onUnmounted(() => {

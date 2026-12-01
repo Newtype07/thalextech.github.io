@@ -1,7 +1,6 @@
 let worker;
 let nextRequestId = 1;
 const pendingRequests = new Map();
-const preparedDatasetKeys = new Set();
 
 const getWorker = () => {
   if (worker) return worker;
@@ -25,18 +24,12 @@ const getWorker = () => {
       request.reject(new Error(data.message || "Backtest worker failed"));
       return;
     }
-    if (data.datasetKey) {
-      // Mirror the engine's eviction so stale keys don't linger client-side.
-      preparedDatasetKeys.clear();
-      preparedDatasetKeys.add(data.datasetKey);
-    }
     request.resolve(data);
   });
   worker.addEventListener("error", (event) => {
     const error = new Error(event.message || "Backtest worker crashed");
     for (const request of pendingRequests.values()) request.reject(error);
     pendingRequests.clear();
-    preparedDatasetKeys.clear();
     worker?.terminate();
     worker = null;
   });
@@ -56,9 +49,6 @@ const requestWorker = (message, callbacks = {}) => {
     getWorker().postMessage({ ...message, requestId });
   });
 };
-
-export const hasWorkerDataset = (datasetKey) =>
-  preparedDatasetKeys.has(datasetKey);
 
 export const runSingleInWorker = ({
   datasetKey,
