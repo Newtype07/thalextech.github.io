@@ -25,7 +25,11 @@ const getWorker = () => {
       request.reject(new Error(data.message || "Backtest worker failed"));
       return;
     }
-    if (data.datasetKey) preparedDatasetKeys.add(data.datasetKey);
+    if (data.datasetKey) {
+      // Mirror the engine's eviction so stale keys don't linger client-side.
+      preparedDatasetKeys.clear();
+      preparedDatasetKeys.add(data.datasetKey);
+    }
     request.resolve(data);
   });
   worker.addEventListener("error", (event) => {
