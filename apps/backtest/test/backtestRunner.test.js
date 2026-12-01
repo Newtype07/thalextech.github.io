@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
-import { BACKTEST_CONFIG_SCHEMA, parseBacktestConfig } from "../src/lib/backtestContract.js";
+import { BACKTEST_CONFIG_SCHEMA, hoursForConfig, parseBacktestConfig } from "../src/lib/backtestContract.js";
+import { createBacktestWorkerEngine } from "../src/lib/backtestWorkerEngine.js";
 import { loadThalexHistory } from "../src/lib/thalexParquet.js";
 import { prepareBacktestData, runWeeklyStraddleBacktest, requiredQuoteDteDays } from "../src/lib/weeklyStraddleBacktest.js";
 
@@ -18,18 +19,18 @@ fs.mkdirSync(path.join(directory, "src"));
 fs.writeFileSync(path.join(directory, "package.json"), '{"type":"module"}');
 fs.cpSync(new URL("../src/lib", import.meta.url), path.join(directory, "src/lib"), { recursive: true });
 for (const name of ["run-backtest.mjs", "backtestData.mjs"]) fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(directory, "scripts", name));
-const bucketBounds = [10, 28, 60];
-const bucketKeys = ["000-010", "010-028", "028-plus"];
+const bucketBounds = [10, 28, 60, 75, Infinity];
+const bucketKeys = ["000-010", "010-028", "028-060", "060-075", "075-plus"];
 for (const underlying of ["BTC", "ETH"]) {
   const root = path.join(directory, "public/runtime-data/thalex", underlying === "ETH" ? "eth" : "");
   fs.mkdirSync(root, { recursive: true });
   const spot = underlying === "BTC" ? 100_000 : 2_000;
   const entries = [Date.UTC(2025, 5, 6, 8) / 1000, Date.UTC(2025, 7, 1, 8) / 1000];
-  const expiries = entries.flatMap(ts => [ts + 7 * 86400, ts + 30 * 86400]);
+  const expiries = entries.flatMap(ts => [7, 30, 55, 63].map(days => ts + days * 86400));
   const manifest = {
     schema: "thalex-option-backtest", version: 4, underlying, resolutionSeconds: 3600,
     pricing: { model: "black-scholes-zero-rate", daysPerYear: 365, deltaScale: 100_000_000 },
-    dteBuckets: bucketKeys.map((key, i) => ({ key, minExclusive: i ? bucketBounds[i - 1] : 0, maxInclusive: i === 2 ? null : bucketBounds[i] })),
+    dteBuckets: bucketKeys.map((key, i) => ({ key, minExclusive: i ? bucketBounds[i - 1] : 0, maxInclusive: bucketBounds[i] })),
     instruments: expiries.flatMap((expiry, i) => [1, -1].map(type => [`${underlying}-fixture-${i}-${type}`, expiry, spot, type])),
   };
   fs.writeFileSync(path.join(root, "prepared_manifest.json"), JSON.stringify(manifest));
@@ -124,6 +125,51 @@ test("browser and Node loaders produce the same backtest for identical effective
       assert.deepEqual(runWeeklyStraddleBacktest({ preparedData, config }), node.result);
     }
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("calendar cells select the same legs as standalone runs when sharing wider DTE coverage", async (t) => {
+  t.mock.method(globalThis, "fetch", async url => ({
+    ok: true,
+    json: async () => JSON.parse(fs.readFileSync(path.join(directory, "public", url))),
+  }));
+  let preparations = 0;
+  const engine = createBacktestWorkerEngine({
+    loadThalexHistory,
+    prepareBacktestData: (data) => {
+      preparations += 1;
+      return prepareBacktestData(data);
+    },
+    runWeeklyStraddleBacktest,
+  });
+  const narrow = { ...june, end: "2025-07-10", structure: "calendar_spread", targetDteDays: 30, farTargetDteDays: 60 };
+  const wider = { ...narrow, farTargetDteDays: 61, minWeeklyDteDays: 14, maxWeeklyDteDays: 60 };
+  const configs = [narrow, wider].map(input => parseBacktestConfig(input));
+  const runRequest = async (type, loadedFor, configs) => {
+    const hourlyOffsets = hoursForConfig(loadedFor);
+    const maxDteDays = requiredQuoteDteDays(loadedFor);
+    const results = [];
+    await engine.handleRequest({
+      type,
+      datasetKey: `BTC|${hourlyOffsets}|${maxDteDays}`,
+      loadRequest: { start: loadedFor.start, end: loadedFor.end, hourlyOffsets, maxDteDays },
+      config: loadedFor,
+      configs,
+    }, event => {
+      if (event.result) results.push(event.result);
+    });
+    return results;
+  };
+  const [single] = await runRequest("run-single", configs[0]);
+  const sweep = await runRequest("run-sweep", configs[1], configs);
+  assert.equal(preparations, 2);
+
+  const standalone = await runner.runBacktestBatch([narrow, wider]);
+  assert.deepEqual(single, standalone[0].result);
+  assert.ok(single.counts.closedCycles > 0);
+  const farDteDays = ({ cycleSummary: [cycle] }) =>
+    (Math.max(...cycle.legs.map(leg => leg.expirationTs)) - cycle.entryTs) / 86_400;
+  assert.deepEqual(sweep.map(farDteDays), [55, 63]);
+  assert.deepEqual(sweep, standalone.map(output => output.result));
 });
 
 test("CLI JSON and output file contain the same schema-valid report, with flags overriding config", () => {

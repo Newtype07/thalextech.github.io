@@ -8,6 +8,9 @@ import { exactOptionAttribution, entryIvOptionAttribution, markState } from "./e
 import { createHedgeReplay, buildDecisionTimes } from "./hedgeLifecycle.js";
 import { assignUnderlyingHolding, extendUnderlyingHoldingDetail, isUnderlyingHoldingStructure } from "./underlyingHolding.js";
 import { mean, sampleStdDev } from "./statistics.js";
+import { requiredQuoteDteDays, selectDteBuckets } from "./backtestHistoryRequirements.js";
+
+export { requiredQuoteDteDays };
 
 /** Enter at the configured hour on every weekday (daily roll). */
 export const ENTRY_WEEKDAY_EVERY_DAY = -1;
@@ -140,14 +143,6 @@ export const normalizeBacktestConfig = (input = {}) => {
   config.includeGreekAttribution = config.includeGreekAttribution === true;
   return config;
 };
-
-export const requiredQuoteDteDays = (config = {}) => Math.max(
-  0,
-  Number(config.maxWeeklyDteDays) || 0,
-  config.structure === "calendar_spread"
-    ? Number(config.farTargetDteDays) || 0
-    : 0,
-);
 
 export const nextWeeklyExitTs = (entryTs, exitWeekday, exitHourUtc) => {
   if (![entryTs, exitWeekday, exitHourUtc].every(Number.isFinite)) return Number.NaN;
@@ -585,6 +580,7 @@ const buildEntryPlan = ({
   config,
   quoteGroups,
   instrumentNamesById = [],
+  maxQuoteDteDays,
 }) => {
   const { quoteGroupsByEntry, expiryGroupsByEntry } =
     quoteGroups || buildQuoteGroups(quotes);
@@ -615,7 +611,8 @@ const buildEntryPlan = ({
     let selected;
     if (config.structure === "calendar_spread") {
       const farGroup = (expiryGroupsByEntry.get(entry.entryTs) || [])
-        .filter((candidate) => candidate.expirationTs > entry.expirationTs)
+        .filter((candidate) => candidate.expirationTs > entry.expirationTs
+          && candidate.dteDays <= maxQuoteDteDays)
         .sort((a, b) =>
           Math.abs(a.dteDays - config.farTargetDteDays) -
           Math.abs(b.dteDays - config.farTargetDteDays)
@@ -1382,6 +1379,7 @@ export const prepareBacktestData = ({
   indexRows = [],
   quoteSnapshots = [],
   instruments = [],
+  dteBuckets = [],
   config = {},
 }) => {
   const { dataEnd, indexByTs } = prepareDataWindow({ indexRows, quoteSnapshots, config });
@@ -1391,6 +1389,7 @@ export const prepareBacktestData = ({
     indexRows: indexRows.slice().sort((a, b) => a.ts - b.ts),
     quotes,
     dataEnd,
+    dteBuckets,
     instrumentNamesById: instruments.map((instrument) => instrument.name),
   };
   preparedData.indexes = buildBacktestIndexes(preparedData, indexByTs);
@@ -1431,6 +1430,7 @@ export const runWeeklyStraddleBacktest = ({
   indexRows,
   quoteSnapshots,
   instruments,
+  dteBuckets,
   preparedData,
   config: inc = {},
 }) => {
@@ -1440,12 +1440,14 @@ export const runWeeklyStraddleBacktest = ({
     indexRows,
     quoteSnapshots,
     instruments,
+    dteBuckets,
     config,
   });
   const {
     indexRows: pi = [],
     quotes,
     dataEnd: preparedDataEnd,
+    dteBuckets: loadedDteBuckets = [],
     instrumentNamesById = [],
   } = p;
   const dataEnd = new Date(
@@ -1471,6 +1473,8 @@ export const runWeeklyStraddleBacktest = ({
     config: c,
     quoteGroups: indexes.quoteGroups,
     instrumentNamesById,
+    maxQuoteDteDays: selectDteBuckets(loadedDteBuckets, requiredQuoteDteDays(c))
+      .at(-1)?.maxInclusive ?? Infinity,
   });
   if (isUnderlyingHoldingStructure(c.structure)) {
     entryPlan = assignUnderlyingHolding(entryPlan, pi, c.start, dataEnd);

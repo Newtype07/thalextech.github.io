@@ -51,10 +51,9 @@ import {
   computeMaxDrawdown,
   normalizeBacktestConfig,
   prepareCycleDetailData,
-  requiredQuoteDteDays,
 } from "./lib/weeklyStraddleBacktest.js";
 
-import { hoursForConfig } from "./lib/backtestContract.js";
+import { hoursForConfig, requiredQuoteDteDays } from "./lib/backtestHistoryRequirements.js";
 import { MATURITY_OPTIONS, CALENDAR_MATURITY_OPTIONS, maturityConfigOverrides } from "./lib/backtestMaturities.js";
 
 const DEFAULT_MATURITY_DAYS = 7;
@@ -145,6 +144,11 @@ const ui = reactive({
   exitHourUtc: 20,
   longOption: false,
   investmentMode: "notional",
+});
+
+const hedgeThresholdPeriodDraft = ref(ui.hedgeThresholdPeriodHours);
+watch(() => ui.hedgeThresholdPeriodHours, hours => {
+  hedgeThresholdPeriodDraft.value = hours;
 });
 
 // Applying a sweep result also carries its expiry search window, so the
@@ -401,18 +405,6 @@ const formatUsd = { format: formatPnlUsd };
 const formatNumber = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,
 });
-
-const requiredHours = computed(() => hoursForConfig(ui));
-const requiredMaxDteDays = computed(() =>
-  Math.max(
-    Number(currentMaturity.value.maxDteDays) || 0,
-    Number(entryExpiryOverrides.value.maxWeeklyDteDays) || 0,
-    Number(currentMaturity.value.farDays) || 0,
-  ),
-);
-const requiredDataKey = computed(
-  () => `${underlying.value}|${requiredHours.value.join(",")}|dte:${requiredMaxDteDays.value}`,
-);
 
 const maxDrawdown = computed(() => {
   return computeMaxDrawdown(result.value?.cycleSummary);
@@ -921,12 +913,18 @@ const loadAttribution = () => {
   const request = (async () => {
     try {
       const range = sourceResult.period;
+      const config = buildConfig({
+        start: sourceResult.cycleSummary?.[0]?.holdingStartTs != null
+          ? new Date(sourceResult.cycleSummary[0].holdingStartTs * 1000) : range.start,
+        end: sourceResult.dataEnd || range.end,
+      });
+      const maxDteDays = requiredQuoteDteDays(config);
       const hourlyDatasetKey = [
         underlying.value,
         "attribution-hourly",
         Math.floor(range.start.getTime() / 1_000),
         Math.floor(range.end.getTime() / 1_000),
-        `dte:${requiredMaxDteDays.value}`,
+        `dte:${maxDteDays}`,
       ].join("|");
       const response = await runAttributionInWorker({
         datasetKey: hourlyDatasetKey,
@@ -934,14 +932,10 @@ const loadAttribution = () => {
           start: range.start,
           end: range.end,
           hourlyOffsets: Array.from({ length: 24 }, (_, hour) => hour),
-          maxDteDays: requiredMaxDteDays.value,
+          maxDteDays,
           dataRoot: currentUnderlying.value.dataRoot,
         },
-        config: buildConfig({
-          start: sourceResult.cycleSummary?.[0]?.holdingStartTs != null
-            ? new Date(sourceResult.cycleSummary[0].holdingStartTs * 1000) : range.start,
-          end: sourceResult.dataEnd || range.end,
-        }),
+        config,
       });
       if (
         attributionSequence !== currentAttributionSequence ||
@@ -1088,14 +1082,16 @@ const runBacktest = async () => {
     const period = await runPeriodFor(currentUnderlying.value.dataRoot, selection);
     if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
     const config = buildConfig(period);
-    const datasetKey = requiredDataKey.value;
+    const hourlyOffsets = hoursForConfig(config);
+    const maxDteDays = requiredQuoteDteDays(config);
+    const datasetKey = `${underlying.value}|${hourlyOffsets.join(",")}|dte:${maxDteDays}`;
     const response = await runSingleInWorker({
       datasetKey,
       loadRequest: {
         start: DATA_RANGE_START,
         end: DATA_RANGE_END,
-        hourlyOffsets: requiredHours.value,
-        maxDteDays: requiredMaxDteDays.value,
+        hourlyOffsets,
+        maxDteDays,
         dataRoot: currentUnderlying.value.dataRoot,
       },
       prepareConfig: {
@@ -1568,12 +1564,14 @@ onUnmounted(() => {
                     :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaThreshold = threshold">±{{ threshold }}</button>
                 </div>
               </div>
-              <div class="inst-field">
-                <span class="inst-label">Period</span>
-                <div class="inst-choices hourChoices" role="group" aria-label="Hedge threshold period in hours">
-                  <button v-for="hours in 24" :key="hours" type="button" class="inst-choice"
-                    :class="{ active: ui.hedgeThresholdPeriodHours === hours }" :aria-pressed="ui.hedgeThresholdPeriodHours === hours"
-                    :disabled="!ui.hedgeEnabled" @click="ui.hedgeThresholdPeriodHours = hours">{{ hours }}h</button>
+              <div class="inst-field hedgeThresholdPeriod">
+                <label class="inst-label" for="hedge-threshold-period">Period</label>
+                <div class="hedgeThresholdSlider">
+                  <input id="hedge-threshold-period" v-model.number="hedgeThresholdPeriodDraft" type="range"
+                    min="1" max="24" step="1" :disabled="!ui.hedgeEnabled"
+                    :aria-valuetext="`${hedgeThresholdPeriodDraft} hours`"
+                    @change="ui.hedgeThresholdPeriodHours = hedgeThresholdPeriodDraft">
+                  <span class="hedgeThresholdHours">{{ hedgeThresholdPeriodDraft }}h</span>
                 </div>
               </div>
             </template>
@@ -3567,6 +3565,25 @@ onUnmounted(() => {
 @media(prefers-reduced-motion: reduce) { .toolbarChoices-enter-active, .toolbarChoices-leave-active, .toolbarChoices .inst-choice { transition: none; } }
 .toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(6, max-content); gap: 4px 12px; }
 #entry-choices .hourChoices, #hedge-choices .hourChoices { column-gap: min(20px, 6%); }
+.toolbarChoices .hedgeThresholdPeriod { align-items: center; }
+.hedgeThresholdSlider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3ch;
+  align-items: center;
+  gap: 12px;
+}
+.hedgeThresholdSlider input {
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  color-scheme: dark;
+  accent-color: #e6e9ef;
+}
+.hedgeThresholdHours {
+  color: #f1f2f5;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
 @media(max-width: 500px) {
   .toolbarChoices .inst-field { grid-template-columns: minmax(0, 1fr); }
   .toolbarChoices .inst-choices { column-gap: 14px; }

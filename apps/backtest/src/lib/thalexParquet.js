@@ -2,6 +2,9 @@ import {
   OPTION_PRICING_DAYS_PER_YEAR,
   PRECOMPUTED_DELTA_SCALE,
 } from "./optionRisk.js";
+import { selectDteBuckets } from "./backtestHistoryRequirements.js";
+
+export { selectDteBuckets };
 
 export const THALEX_ARTIFACT_VERSION = 4;
 
@@ -66,13 +69,6 @@ const decodeDteBuckets = (manifest) => {
     );
   }
   return buckets;
-};
-
-export const selectDteBuckets = (buckets, maxDteDays) => {
-  if (!buckets.length || !Number.isFinite(Number(maxDteDays))) return buckets;
-  const requestedMax = Math.max(0, Number(maxDteDays));
-  const finalIndex = buckets.findIndex((bucket) => requestedMax <= bucket.maxInclusive);
-  return finalIndex < 0 ? buckets : buckets.slice(0, finalIndex + 1);
 };
 
 export const decodeInstrumentDictionary = (manifest) => {

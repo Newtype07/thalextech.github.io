@@ -1,6 +1,7 @@
 import { DEFAULT_BACKTEST_CONFIG, normalizeBacktestConfig, computeMaxDrawdown } from "./weeklyStraddleBacktest.js";
 import { MATURITY_OPTIONS, CALENDAR_MATURITY_OPTIONS, maturityConfigOverrides } from "./backtestMaturities.js";
-import { isUnderlyingHoldingStructure } from "./underlyingHolding.js";
+
+export { hoursForConfig } from "./backtestHistoryRequirements.js";
 
 const number = (exclusiveMinimum = 0) => ({ type: "number", exclusiveMinimum });
 const integer = (minimum, maximum) => ({ type: "integer", minimum, ...(maximum == null ? {} : { maximum }) });
@@ -133,28 +134,6 @@ export function parseBacktestConfig(input = {}, now = new Date()) {
   }
   if (structure === "calendar_spread" && far <= target) invalid("farTargetDteDays must exceed targetDteDays");
   return config;
-}
-
-/** Required quote sampling belongs to the strategy, independent of transport. */
-export function hoursForConfig(config) {
-  if (isUnderlyingHoldingStructure(config.structure)
-    || (config.hedgeEnabled && config.hedgeMode !== "time")) {
-    return Array.from({ length: 24 }, (_, hour) => hour);
-  }
-  const hours = new Set([config.entryHourUtc, 8]);
-  if (config.exitMode === "weekly_schedule") hours.add(config.exitHourUtc);
-  if (config.hedgeEnabled) {
-    const addCycle = (start) => {
-      let hour = start;
-      do {
-        hours.add(hour);
-        hour = (hour + config.hedgeIntervalHours) % 24;
-      } while (hour !== start);
-    };
-    addCycle(config.entryHourUtc);
-    if (config.exitMode === "after_days") addCycle(8);
-  }
-  return [...hours].sort((a, b) => a - b);
 }
 
 /** JSON-safe public report, without duplicated copies of engine results. */

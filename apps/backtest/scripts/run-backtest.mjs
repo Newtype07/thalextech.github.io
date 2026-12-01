@@ -3,8 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { prepareBacktestData, runWeeklyStraddleBacktest, requiredQuoteDteDays } from "../src/lib/weeklyStraddleBacktest.js";
-import { BACKTEST_CONFIG_SCHEMA, BacktestInputError, parseBacktestConfig, hoursForConfig, buildBacktestReport } from "../src/lib/backtestContract.js";
+import { prepareBacktestData, runWeeklyStraddleBacktest } from "../src/lib/weeklyStraddleBacktest.js";
+import { BACKTEST_CONFIG_SCHEMA, BacktestInputError, parseBacktestConfig, buildBacktestReport } from "../src/lib/backtestContract.js";
+import { hoursForConfig, requiredQuoteDteDays } from "../src/lib/backtestHistoryRequirements.js";
 import { loadDataForHours } from "./backtestData.mjs";
 
 export { hoursForConfig, loadDataForHours, buildBacktestReport };

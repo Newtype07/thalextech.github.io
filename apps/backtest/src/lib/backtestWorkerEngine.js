@@ -48,6 +48,7 @@ export const createBacktestWorkerEngine = ({
       indexRows: loaded.indexRows,
       quoteSnapshots: loaded.quoteSnapshots,
       instruments: loaded.artifact.instruments,
+      dteBuckets: loaded.artifact.dteBuckets,
       config,
     });
     const prepareMs = now() - startedAt;

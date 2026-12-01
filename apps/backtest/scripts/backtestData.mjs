@@ -3,7 +3,8 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { getUnderlying } from "../src/lib/underlyings.js";
-import { decodeInstrumentDictionary, decodePreparedShard, selectDteBuckets } from "../src/lib/thalexParquet.js";
+import { decodeInstrumentDictionary, decodePreparedShard } from "../src/lib/thalexParquet.js";
+import { selectDteBuckets } from "../src/lib/backtestHistoryRequirements.js";
 
 const PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
 const iso = (ts) => Number.isFinite(ts) ? new Date(ts * 1000).toISOString() : null;
@@ -53,6 +54,7 @@ export async function loadDataForHours(hours, start = null, end = null, maxDteDa
   quoteSnapshots.sort((a, b) => a[0] - b[0]);
   return {
     indexRows, quoteSnapshots, instruments,
+    dteBuckets: buckets,
     data: {
       underlying,
       artifactSchema: manifest.schema,
