@@ -2,7 +2,7 @@
 import * as d3 from "d3";
 import { onMounted, ref, watch } from "vue";
 import { snapTradeWindow } from "../trade-window.js";
-import { exportChartToPng } from "../../../../lib/export-png.js";
+import { copyChartToClipboard, exportChartToPng } from "../../../../lib/export-png.js";
 
 const props = defineProps({
   indexData: { type: Array, default: () => [] },
@@ -390,7 +390,7 @@ function drawExportPageTitle({ ctx, width, padding, pageTitle }) {
   ctx.restore();
 }
 
-function exportPng({
+function pngOptions({
   filename = "combo-pnl.png",
   scale = 4,
   padding = 24,
@@ -400,7 +400,7 @@ function exportPng({
     ? Math.max(padding, 82)
     : padding;
 
-  exportChartToPng({
+  return {
     element: svgRef.value,
     filename,
     scale,
@@ -416,10 +416,13 @@ function exportPng({
         pageTitle,
       });
     },
-  });
+  };
 }
 
-defineExpose({ exportPng });
+defineExpose({
+  exportPng: (options) => exportChartToPng(pngOptions(options)),
+  copyImage: (options) => copyChartToClipboard(pngOptions(options)),
+});
 
 const isHiddenSeries = (key) => hiddenDetailSeriesKeys.has(key);
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseCustomBacktestPeriod, resolveBacktestPeriod } from "../src/lib/backtestPeriod.js";
+import { parseCustomBacktestPeriod, resolveBacktestPeriod, usesDailyChartResolution } from "../src/lib/backtestPeriod.js";
 
 test("custom periods include both UTC dates and reject invalid calendar ranges", () => {
   const range = parseCustomBacktestPeriod("2025-03-30", "2025-03-30");
@@ -33,4 +33,17 @@ test("relative periods use asset coverage, including leap days and shorter histo
     end,
   });
   assert.equal(resolveBacktestPeriod({ id: "180d" }, null), null);
+});
+
+test("daily chart resolution includes the 180th UTC date", () => {
+  const coverage = {
+    start: new Date("2023-01-01T00:00:00Z"),
+    end: new Date("2024-02-29T08:00:00Z"),
+  };
+  for (const id of ["90d", "180d"]) {
+    assert.equal(usesDailyChartResolution(resolveBacktestPeriod({ id }, coverage)), true);
+  }
+  assert.equal(usesDailyChartResolution(parseCustomBacktestPeriod("2023-09-03", "2024-02-29")), true);
+  assert.equal(usesDailyChartResolution(parseCustomBacktestPeriod("2023-09-02", "2024-02-29")), false);
+  assert.equal(usesDailyChartResolution(null), false);
 });

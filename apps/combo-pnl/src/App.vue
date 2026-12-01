@@ -11,6 +11,7 @@ import {
 } from "vue";
 import DeltaHedgeControls from "../../../lib/components/DeltaHedgeControls.vue";
 import DeltaHedgeToggle from "../../../lib/components/DeltaHedgeToggle.vue";
+import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
 import SettingsSidePanel from "../../../lib/components/SettingsSidePanel.vue";
 import { DEFAULT_HEDGE_POLICY } from "../../../lib/delta-hedging/index.js";
 import { applyDeltaHedge, summarizeComboHedge } from "./delta-hedging.js";
@@ -288,13 +289,13 @@ const chartSubtitle = computed(() => {
   return `${from} - ${to}`;
 });
 
-const handleSavePng = () => {
-  if (!chartRef.value) return;
-  chartRef.value.exportPng({
-    filename: `combo-pnl-${activeResolutionLabel.value}.png`,
-    pageTitle: exportPageTitle.value,
-  });
-};
+const screenshotOptions = computed(() => ({
+  filename: `combo-pnl-${activeResolutionLabel.value}.png`,
+  pageTitle: exportPageTitle.value,
+}));
+
+const handleSavePng = () => chartRef.value?.exportPng(screenshotOptions.value);
+const handleCopyImage = () => chartRef.value.copyImage(screenshotOptions.value);
 
 const indexDisplay = computed(() => {
   const snapshot = indexByName.value[activeIndexName.value];
@@ -1241,14 +1242,11 @@ watch(
           Trade on Thalex
         </a>
       </div>
-      <button
-        class="savePngButton"
-        type="button"
-        @click="handleSavePng"
-        :disabled="ui.loading || !comboSeries.length"
-      >
-        Save PNG
-      </button>
+      <ScreenshotActions
+        :disabled="ui.loading || !comboSeries.length || !chartRef"
+        :save="handleSavePng"
+        :copy="handleCopyImage"
+      />
     </div>
     <div class="builderRow">
       <div ref="builderMainRef" class="builderMain" :style="{ '--combo-editor-scale': comboEditorScale, height: comboEditorHeight === null ? undefined : `${comboEditorHeight}px` }">
@@ -1572,32 +1570,6 @@ watch(
   line-height: 1;
   text-decoration: none;
   white-space: nowrap;
-}
-
-.savePngButton {
-  box-sizing: border-box;
-  flex: 0 0 auto;
-  height: var(--top-control-height);
-  padding: 0 16px;
-  border-radius: 999px;
-  border: 1px solid #3d3d42;
-  background: #11141a;
-  color: #f0f1f4;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: none;
-}
-
-.savePngButton:hover:not(:disabled) {
-  background: #1c2029;
-  border-color: #596171;
-  color: #fff;
-}
-
-.savePngButton:disabled {
-  cursor: default;
-  opacity: 0.45;
 }
 
 .settingsTitle {

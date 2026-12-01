@@ -1,4 +1,12 @@
 const DAY_MS = 86_400_000;
+const DAILY_CHART_MAX_DAYS = 180;
+
+export function usesDailyChartResolution(period) {
+  if (!period) return false;
+  const { start, end } = period;
+  const days = Math.floor(end / DAY_MS) - Math.floor(start / DAY_MS) + 1;
+  return days >= 1 && days <= DAILY_CHART_MAX_DAYS;
+}
 
 export const BACKTEST_PERIOD_PRESETS = [
   { id: "all", label: "All history" },

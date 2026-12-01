@@ -9,6 +9,7 @@ import SweepResultsChart from "./components/SweepResultsChart.vue";
 import MaturityRollSweepChart from "./components/MaturityRollSweepChart.vue";
 import { maturityRollSweepConfigs } from "./lib/maturityRollSweep.js";
 import HedgeSweepChart from "./components/HedgeSweepChart.vue";
+import HedgeDialSweepChart from "./components/HedgeDialSweepChart.vue";
 import { createSweepResultBuffer } from "./lib/sweepResultBuffer.js";
 import { DEFAULT_SWEEP_COLOR } from "./lib/sweepColors.js";
 import SweepColorControls from "./components/SweepColorControls.vue";
@@ -37,6 +38,7 @@ import {
   formatBacktestPeriod,
   parseCustomBacktestPeriod,
   resolveBacktestPeriod,
+  usesDailyChartResolution,
   utcDate,
 } from "./lib/backtestPeriod.js";
 import { isUnderlyingHoldingStructure } from "./lib/underlyingHolding.js";
@@ -61,7 +63,6 @@ const DATA_RANGE_START = new Date(0);
 const DATA_RANGE_END = new Date();
 const DEFAULT_PERIOD = { start: DEFAULT_BACKTEST_CONFIG.start, end: DATA_RANGE_END };
 const ALL_HISTORY = { id: "all" };
-const DAILY_PNL_CYCLE_THRESHOLD = 24;
 const underlying = ref("BTC");
 const currentUnderlying = computed(() => getUnderlying(underlying.value));
 
@@ -123,7 +124,7 @@ const SERIAL_ANCHOR_WEEKDAY_OPTIONS = [
   ...WEEKDAY_OPTIONS,
 ];
 
-const HEDGE_TOLERANCE_OPTIONS = [0.01, ...Array.from({ length: 10 }, (_, index) => (index + 1) / 20)];
+const HEDGE_TOLERANCE_OPTIONS = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5];
 
 const ui = reactive({
   structure: "straddle",
@@ -386,8 +387,8 @@ const availableSweepDimensions = computed(() =>
 );
 const sweepChartComponent = computed(() => ({
   hedge_frequency: HourSweepGridChart,
-  hedge_tolerance: HedgeSweepChart,
-  hedge_threshold: HedgeSweepChart,
+  hedge_tolerance: HedgeDialSweepChart,
+  hedge_threshold: HedgeDialSweepChart,
   maturity: MaturityRollSweepChart,
   entry_hour: EntryHourSweepChart,
   entry_weekday: HourSweepGridChart,
@@ -590,15 +591,11 @@ const cycleDetailCache = new Map();
 let currentCycleDetailSequence = 0;
 const cycleRows = computed(() => result.value?.cycleSummary || []);
 const showDailyPnl = computed(
-  () =>
-    cycleRows.value.length > 0 &&
-    cycleRows.value.length < DAILY_PNL_CYCLE_THRESHOLD,
+  () => cycleRows.value.length > 0 && usesDailyChartResolution(result.value?.period),
 );
-const sweepShowDaily = computed(() => {
-  const counts = sweepResults.value.map(row => row.observations).filter(Number.isFinite);
-  if (!counts.length) return false;
-  return Math.max(...counts) < DAILY_PNL_CYCLE_THRESHOLD;
-});
+const sweepShowDaily = computed(() =>
+  usesDailyChartResolution(sweepResults.value[0]?.config),
+);
 const dailyPnlRows = computed(() =>
   buildDailyPnlRows({
     rows: attributionRows.value,
