@@ -1239,13 +1239,17 @@ test("tolerance primary uses OHLC trigger fills and reports missing ranges", () 
 
 });
 
-test("threshold summary and detail agree with nonzero fees", () => {
+test("threshold summary and detail agree for hour-sharded history with nonzero fees", () => {
   const data = buildToleranceFixture();
+  // Prepared history shards group observations by UTC hour across days.
+  const indexRows = data.indexRows.slice().sort((a, b) => a.ts % DAY_SECONDS - b.ts % DAY_SECONDS);
   const config = { ...data.config, hedgeMode: "threshold", hedgeCostBps: 3,
     hedgeDeltaThreshold: 0.02, hedgeThresholdPeriodHours: 1 };
-  const cycle = runWeeklyStraddleBacktest({ ...data, config }).cycleSummary[0];
+  const cycle = runWeeklyStraddleBacktest({ ...data, indexRows, config }).cycleSummary[0];
   const detail = buildCycleDetail({ plan: cycle, config,
-    preparedData: prepareCycleDetailData({ ...data, config, plan: cycle }) });
+    preparedData: prepareCycleDetailData({ ...data, indexRows, config, plan: cycle }) });
+  assert.ok(detail.some(row => row.hedgeTrades.some(trade => trade.reason === "threshold")));
+  assert.equal(cycle.hedgeDataGapCount, 0);
   assert.ok(cycle.hedgeCostUsd > 0);
   assert.ok(Math.abs(cycle.hedgePnlUsd - detail.at(-1).hedgePnlUsd) < 1e-8);
   assert.ok(Math.abs(cycle.hedgeCostUsd - detail.reduce((sum, r) => sum + r.hedgeCostUsd, 0)) < 1e-8);

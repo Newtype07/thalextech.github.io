@@ -1118,30 +1118,32 @@ const scheduleBacktest = () => {
   runDebounce = setTimeout(runBacktest, 16);
 };
 
+const runInputs = () => [
+  ui.maturityDays,
+  ui.structure,
+  ui.targetDelta,
+  ui.wingDelta,
+  ui.entryWeekday,
+  ui.entryHourUtc,
+  ui.hedgeEnabled,
+  ui.hedgeIntervalHours,
+  ui.hedgeMode,
+  ui.hedgeDeltaTolerance,
+  ui.hedgeDeltaThreshold,
+  ui.hedgeThresholdPeriodHours,
+  ui.exitMode,
+  ui.exitHoldDays,
+  ui.exitWeekday,
+  ui.exitHourUtc,
+  ui.longOption,
+  ui.investmentMode,
+  entryExpiryOverrides.value.minWeeklyDteDays,
+  entryExpiryOverrides.value.maxWeeklyDteDays,
+];
+
 let scheduledUiKey = "";
 watch(
-  () => [
-    ui.maturityDays,
-    ui.structure,
-    ui.targetDelta,
-    ui.wingDelta,
-    ui.entryWeekday,
-    ui.entryHourUtc,
-    ui.hedgeEnabled,
-    ui.hedgeIntervalHours,
-    ui.hedgeMode,
-    ui.hedgeDeltaTolerance,
-    ui.hedgeDeltaThreshold,
-    ui.hedgeThresholdPeriodHours,
-    ui.exitMode,
-    ui.exitHoldDays,
-    ui.exitWeekday,
-    ui.exitHourUtc,
-    ui.longOption,
-    ui.investmentMode,
-    entryExpiryOverrides.value.minWeeklyDteDays,
-    entryExpiryOverrides.value.maxWeeklyDteDays,
-  ],
+  runInputs,
   () => {
     if (holdsUnderlying.value) {
       ui.longOption = false;
@@ -1175,26 +1177,7 @@ watch(
     if (Number(ui.maturityDays) === 1 && sweepDimension.value === "entry_weekday") {
       sweepDimension.value = "entry_hour";
     }
-    const uiKey = [
-      ui.maturityDays,
-      ui.structure,
-      ui.targetDelta,
-      ui.wingDelta,
-      ui.entryWeekday,
-      ui.entryHourUtc,
-      ui.hedgeEnabled,
-      ui.hedgeIntervalHours,
-      ui.hedgeMode,
-      ui.hedgeDeltaTolerance,
-      ui.exitMode,
-      ui.exitHoldDays,
-      ui.exitWeekday,
-      ui.exitHourUtc,
-      ui.longOption,
-      ui.investmentMode,
-      entryExpiryOverrides.value.minWeeklyDteDays,
-      entryExpiryOverrides.value.maxWeeklyDteDays,
-    ].join("|");
+    const uiKey = runInputs().join("|");
     if (uiKey === scheduledUiKey) return;
     scheduledUiKey = uiKey;
     if (mode.value === "sweep") {

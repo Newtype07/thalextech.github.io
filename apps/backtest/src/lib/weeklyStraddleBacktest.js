@@ -1387,7 +1387,8 @@ export const prepareBacktestData = ({
   const { dataEnd, indexByTs } = prepareDataWindow({ indexRows, quoteSnapshots, config });
   const quotes = buildAggregateQuotes({ quoteSnapshots, instruments, indexByTs });
   const preparedData = {
-    indexRows,
+    // History arrives in hour shards. Hedge replay uses chronological slices.
+    indexRows: indexRows.slice().sort((a, b) => a.ts - b.ts),
     quotes,
     dataEnd,
     instrumentNamesById: instruments.map((instrument) => instrument.name),
