@@ -355,6 +355,7 @@ const sweepProgress = ref("");
 const sweepTiming = ref(null);
 let sweepRunDebounce = null;
 let sweepRerunPending = false;
+let requestedSweepKey;
 
 const state = reactive({
   error: "",
@@ -678,6 +679,14 @@ const buildConfig = (overrides = {}) => {
   });
 };
 
+const sweepPlan = computed(() => {
+  const cells = sweepConfigs.value;
+  const configs = cells.map(cell => buildConfig(cell.overrides));
+  // Selecting a tile often changes only inputs the sweep already varies.
+  const key = JSON.stringify(cells.map((cell, index) => [cell.key, configs[index]]));
+  return { cells, configs, key };
+});
+
 const runSweep = async () => {
   clearTimeout(sweepRunDebounce);
   sweepRunDebounce = null;
@@ -695,20 +704,21 @@ const runSweep = async () => {
   const requestedDataRoot = currentUnderlying.value.dataRoot;
   const selection = appliedPeriod.value;
   const dimension = sweepDimension.value;
-  const isCurrent = () => requestedUnderlying === underlying.value && selection === appliedPeriod.value && dimension === sweepDimension.value;
+  let planKey;
+  const isCurrent = () => mode.value === "sweep" && requestedUnderlying === underlying.value
+    && selection === appliedPeriod.value && dimension === sweepDimension.value
+    && (planKey === undefined || planKey === sweepPlan.value.key);
   const startedAt = performance.now();
   let resultBuffer;
   try {
+    const plan = sweepPlan.value;
+    planKey = requestedSweepKey = plan.key;
     // Let the running state paint before data preparation and synchronous simulations begin.
     await new Promise((resolve) => setTimeout(resolve, 0));
     const period = await runPeriodFor(requestedDataRoot, selection);
-    if (!isCurrent() || mode.value !== "sweep") return;
-    const cells = sweepConfigs.value;
-    const configs = cells.map((cell) => buildConfig({
-      ...cell.overrides,
-      ...period,
-      includeGreekAttribution: false,
-    }));
+    if (!isCurrent()) return;
+    const cells = plan.cells;
+    const configs = plan.configs.map(config => ({ ...config, ...period }));
     const sweepHours = [...new Set(configs.flatMap(hoursForConfig))].sort((a, b) => a - b);
     const sweepHoursKey = sweepHours.join(",");
     const sweepMaxDteDays = Math.max(...configs.map(requiredQuoteDteDays));
@@ -817,13 +827,6 @@ const scheduleSweep = () => {
 };
 
 const applySweepResult = (cell) => {
-  if (["entry_weekday", "hedge_frequency"].includes(sweepDimension.value)) {
-    appliedSweepExpiry.value = {
-      maturityDays: ui.maturityDays, entryWeekday: cell.config.entryWeekday,
-      entryHourUtc: cell.config.entryHourUtc,
-      window: { minWeeklyDteDays: cell.config.minWeeklyDteDays, maxWeeklyDteDays: cell.config.maxWeeklyDteDays },
-    };
-  }
   if (sweepDimension.value === "entry_hour") {
     ui.entryHourUtc = cell.config.entryHourUtc;
   } else if (sweepDimension.value === "entry_weekday") {
@@ -851,7 +854,16 @@ const applySweepResult = (cell) => {
     if (ui.structure === "butterfly") ui.wingDelta = cell.config.wingDelta;
     else ui.targetDelta = cell.config.targetDelta;
   }
-  mode.value = "single";
+  const { minWeeklyDteDays, maxWeeklyDteDays } = cell.config;
+  const maturity = maturityConfigOverrides(currentMaturity.value);
+  appliedSweepExpiry.value = minWeeklyDteDays === maturity.minWeeklyDteDays && maxWeeklyDteDays === maturity.maxWeeklyDteDays
+    ? null
+    : {
+        maturityDays: ui.maturityDays,
+        entryWeekday: Number(ui.entryWeekday),
+        entryHourUtc: Number(ui.entryHourUtc),
+        window: { minWeeklyDteDays, maxWeeklyDteDays },
+      };
 };
 
 const switchMode = (nextMode) => {
@@ -1181,7 +1193,11 @@ watch(
     if (uiKey === scheduledUiKey) return;
     scheduledUiKey = uiKey;
     if (mode.value === "sweep") {
-      scheduleSweep();
+      clearTimeout(runDebounce);
+      currentRunSequence += 1;
+      state.progress = "";
+      result.value = null;
+      if (sweepPlan.value.key !== requestedSweepKey) scheduleSweep();
     } else if (mode.value === "single") {
       scheduleBacktest();
     } else {
