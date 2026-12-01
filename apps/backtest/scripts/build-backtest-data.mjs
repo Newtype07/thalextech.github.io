@@ -321,13 +321,17 @@ export async function buildBacktestData({
 
   if (ivRvOnly) return;
 
+  const coverage = {
+    indexStartTs: indexRows[0]?.ts ?? null,
+    indexEndTs: indexRows.at(-1)?.ts ?? null,
+  };
+  await fs.writeFile(path.join(RUNTIME_DATA_DIR, "coverage.json"), JSON.stringify(coverage));
   const manifest = {
     schema: ARTIFACT_SCHEMA,
     version: ARTIFACT_VERSION,
     underlying: UNDERLYING,
     resolutionSeconds: 3_600,
-    indexStartTs: indexRows[0]?.ts ?? null,
-    indexEndTs: indexRows.at(-1)?.ts ?? null,
+    ...coverage,
     pricing: {
       model: "black-scholes-zero-rate",
       daysPerYear: OPTION_PRICING_DAYS_PER_YEAR,

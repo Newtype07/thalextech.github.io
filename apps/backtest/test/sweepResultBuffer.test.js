@@ -2,8 +2,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSweepResultBuffer } from '../src/lib/sweepResultBuffer.js';
 
-test('streaming sweep defers color metrics and batches redraws', context => {
+function mockAnimationFrames(context) {
   context.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.requestAnimationFrame = callback => setTimeout(callback, 16);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  context.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+}
+
+test('streaming sweep defers color metrics and batches redraws', context => {
+  mockAnimationFrames(context);
   let reads = 0;
   const publications = [];
   const buffer = createSweepResultBuffer(168, rows => publications.push(rows));
@@ -14,7 +24,7 @@ test('streaming sweep defers color metrics and batches redraws', context => {
   }
   assert.equal(publications.length, 1, 'first result appears immediately; the rest are batched');
   assert.equal(reads, 0, 'streaming results does not calculate unselected color metrics');
-  context.mock.timers.tick(100);
+  context.mock.timers.tick(16);
   assert.equal(publications.length, 2);
   assert.equal(publications[1].length, 168);
   assert.equal(publications[0][0], publications[1][0], 'completed rows keep their identity');
@@ -27,7 +37,7 @@ test('streaming sweep defers color metrics and batches redraws', context => {
 });
 
 test('completion flush preserves out-of-order results and cancels the pending timer', context => {
-  context.mock.timers.enable({ apis: ['setTimeout'] });
+  mockAnimationFrames(context);
   const publications = [];
   const buffer = createSweepResultBuffer(3, rows => publications.push(rows));
   const row = key => ({ key, sharpe: 1, weeklyReturns: [{ pnl: 3 }] });

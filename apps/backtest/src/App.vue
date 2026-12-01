@@ -126,6 +126,7 @@ const SERIAL_ANCHOR_WEEKDAY_OPTIONS = [
 ];
 
 const HEDGE_TOLERANCE_OPTIONS = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5];
+const HEDGE_THRESHOLD_GRID = hedgeThresholdPeriodGrid(HEDGE_TOLERANCE_OPTIONS);
 
 const ui = reactive({
   structure: "straddle",
@@ -1972,7 +1973,7 @@ onUnmounted(() => {
               :color-by="sweepColorBy"
               v-bind="sweepDimension === 'maturity' ? { cells: sweepConfigs }
                 : sweepDimension === 'hedge_frequency' ? { grid: HEDGE_FREQUENCY_HOUR_GRID }
-                : sweepDimension === 'hedge_threshold' ? { grid: hedgeThresholdPeriodGrid(HEDGE_TOLERANCE_OPTIONS) } : {}"
+                : sweepDimension === 'hedge_threshold' ? { grid: HEDGE_THRESHOLD_GRID } : {}"
               @select="applySweepResult"
               @inspect="inspectedSweepKey = $event?.key ?? null"
             />

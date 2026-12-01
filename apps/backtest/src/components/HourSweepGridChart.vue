@@ -20,7 +20,8 @@ const fitTypography = useSweepTypography(chartRef);
 let activeKey;
 const hourLabel = hour => `${String(hour).padStart(2, "0")}:00`;
 
-function draw() {
+let updateResults;
+function mountGrid() {
   const host = chartRef.value;
   if (!host) return;
   host.replaceChildren();
@@ -29,14 +30,12 @@ function draw() {
   const sectorText = sectorLabel ?? hourLabel;
   const axisText = sectorAxisLabel ?? (sector => String(sector).padStart(2, "0"));
   const axisStep = sectorAxisStep ?? 3;
-  const cells = buildCells(props.rows);
-  const valid = cells.filter(cell => cell.result);
-  const colors = createSweepColors(props.rows, props.colorBy);
+  let best;
   const cx = 400, cy = 390, inner = 92, outer = 320;
   const gap = .46, step = (Math.PI * 2 - gap) / sectors, ringWidth = (outer - inner) / rings.length;
   const svg = d3.select(host).append("svg").attr("viewBox", "44 35 712 720")
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif')
-    .attr("role", "img").attr("aria-label", `${gridLabel} sweep in UTC. Color by ${colors.label}.`);
+    .attr("role", "img");
   const plot = svg.append("g").attr("transform", `translate(${cx},${cy})`);
   const label = (value, x, y, fill) => plot.append("text")
     .attr("x", x).attr("y", y).attr("fill", fill).attr("font-size", 16).attr("text-anchor", "middle").text(value);
@@ -46,15 +45,12 @@ function draw() {
     innerRadius: inner + cell.ring * ringWidth, outerRadius: inner + (cell.ring + 1) * ringWidth });
   const setting = cell => `${rings[cell.ring].label} ${sectorText(cell.hour)}`;
   const describe = cell => `${setting(cell)} UTC · ${cell.result ? sweepPerformance(cell.result, { compact: false }).join(" · ") : "Awaiting result"}`;
-  const paths = plot.append("g").selectAll("path").data(cells).join("path")
+  const paths = plot.append("g").selectAll("path").data(buildCells([])).join("path")
     .attr("d", cell => arc(position(cell)))
-    .attr("fill", cell => colors.color(cell.result))
     .attr("stroke", "#090b0e")
     .attr("data-cell", cell => cell.key).attr("role", "button")
-    .attr("tabindex", cell => cell.result ? 0 : null).attr("aria-disabled", cell => !cell.result)
-    .attr("aria-label", cell => cell.result ? `${describe(cell)}. Apply result.` : describe(cell))
-    .style("cursor", cell => cell.result ? "pointer" : "default");
-  paths.append("title").text(describe);
+    .attr("aria-disabled", true);
+  paths.append("title");
   rings.forEach((option, ring) => {
     label(option.label, 0, -(inner + (ring + .5) * ringWidth) + 4, "#989da7").attr("data-sweep-row-label", "");
   });
@@ -83,19 +79,42 @@ function draw() {
         plot.select(`[data-cell="${ring}-${hour}"]`).node()?.focus();
       }
     });
-  const best = colors.best(valid, cell => cell.result) ?? valid[0];
-  const showBest = () => { activeKey = undefined; inspect(best, true); };
-  const selected = cells.find(cell => cell.key === activeKey);
-  if (selected) inspect(selected);
-  else showBest();
+  function showBest() { activeKey = undefined; inspect(best, true); }
+  updateResults = () => {
+    const cells = buildCells(props.rows);
+    const colors = createSweepColors(props.rows, props.colorBy);
+    svg.attr("aria-label", `${gridLabel} sweep in UTC. Color by ${colors.label}.`);
+    paths.each(function(previous, index) {
+      const cell = cells[index];
+      const path = d3.select(this).datum(cell);
+      const fill = colors.color(cell.result);
+      if (this.getAttribute("fill") !== fill) path.attr("fill", fill);
+      if (previous.result === cell.result && this.getAttribute("aria-label") != null) return;
+      const description = describe(cell);
+      path.attr("tabindex", cell.result ? 0 : null).attr("aria-disabled", !cell.result)
+        .attr("aria-label", cell.result ? `${description}. Apply result.` : description)
+        .style("cursor", cell.result ? "pointer" : "default");
+      this.children[0].textContent = description;
+    });
+    const valid = cells.filter(cell => cell.result);
+    best = colors.best(valid, cell => cell.result) ?? valid[0];
+    const selected = cells.find(cell => cell.key === activeKey);
+    if (selected) inspect(selected);
+    else showBest();
+  };
   svg.on("pointerleave", showBest).on("focusout", event => {
     if (!host.contains(event.relatedTarget)) showBest();
   });
   fitTypography();
 }
+function draw() {
+  if (!updateResults) mountGrid();
+  updateResults?.();
+}
 onMounted(draw);
-watch(() => [props.rows, props.colorBy], ([, colorBy], [, previous]) => {
-  if (colorBy !== previous) activeKey = undefined;
+watch(() => [props.rows, props.colorBy, props.grid], ([, colorBy, grid], [, previousColor, previousGrid]) => {
+  if (grid !== previousGrid) updateResults = undefined;
+  if (grid !== previousGrid || colorBy !== previousColor) activeKey = undefined;
   draw();
 }, { flush: "post" });
 function exportPng(options = {}) {

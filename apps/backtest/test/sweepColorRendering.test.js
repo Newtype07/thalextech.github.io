@@ -112,6 +112,7 @@ test('weekday × hour follows the active ranking and returns to it after inspect
  const nodes = node => [node, ...node.children.flatMap(nodes)];
  const labels = () => nodes(target).map(node => node.textContent);
  chart.draw();
+ const initialCell = nodes(target).find(node => node.attributes['data-cell'] === '5-8');
  assert.ok(labels().includes('Wed 14:00'));
  assert.ok(labels().includes('Sharpe 4.00'));
  assert.ok(labels().includes('Total $5.1k'));
@@ -126,6 +127,7 @@ test('weekday × hour follows the active ranking and returns to it after inspect
  assert.ok(labels().includes('Sharpe 5.00'));
  const svg = target.children[0];
  const cell = nodes(target).find(node => node.attributes['data-cell'] === '5-8');
+ assert.equal(cell, initialCell, "streaming and recoloring preserve the interactive SVG node");
  assert.equal(cell.listeners.pointerenter, undefined);
  cell.listeners.pointermove.call(cell, {});
  assert.ok(labels().includes('Fri 08:00'));

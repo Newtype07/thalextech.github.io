@@ -178,10 +178,17 @@ const loadManifest = (dataRoot) => {
   return manifestCache.get(dataRoot);
 };
 
+async function loadCoverageMetadata(dataRoot) {
+  const response = await fetch(dataUrl(dataRoot, "coverage.json"), { cache: "no-cache" });
+  if (response.ok) return response.json();
+  if (response.status !== 404) throw new Error("Unable to load history coverage");
+  // Older datasets keep coverage in the manifest or its companion IV/RV file.
+  return (await loadManifest(dataRoot)).manifest;
+}
+
 export function loadThalexHistoryCoverage(dataRoot) {
   if (!coverageCache.has(dataRoot)) {
-    const request = loadManifest(dataRoot).then(async ({ manifest }) => {
-      let { indexStartTs, indexEndTs } = manifest;
+    const request = loadCoverageMetadata(dataRoot).then(async ({ indexStartTs, indexEndTs }) => {
       if (indexStartTs === undefined && indexEndTs === undefined) {
         // Version 4 artifacts built before coverage metadata have the same
         // ordered index timestamps in the companion hourly IV/RV file.
