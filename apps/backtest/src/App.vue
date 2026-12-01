@@ -8,7 +8,6 @@ import BootstrapChart from "./components/BootstrapChart.vue";
 import SweepResultsChart from "./components/SweepResultsChart.vue";
 import MaturityRollSweepChart from "./components/MaturityRollSweepChart.vue";
 import { maturityRollSweepConfigs } from "./lib/maturityRollSweep.js";
-import HedgeSweepChart from "./components/HedgeSweepChart.vue";
 import HedgeDialSweepChart from "./components/HedgeDialSweepChart.vue";
 import { createSweepResultBuffer } from "./lib/sweepResultBuffer.js";
 import { DEFAULT_SWEEP_COLOR } from "./lib/sweepColors.js";
@@ -564,8 +563,6 @@ const attributionError = ref("");
 let attributionResult = null;
 let attributionLoadPromise = null;
 let attributionLoadResult = null;
-let attributionDataResolution = null;
-let attributionLoadResolution = null;
 let currentAttributionSequence = 0;
 const hoveredCycle = ref(null);
 const cycleHoverAnchor = ref({ x: 0, y: 0 });
@@ -605,8 +602,6 @@ const clearAttribution = () => {
   attributionResult = null;
   attributionLoadPromise = null;
   attributionLoadResult = null;
-  attributionDataResolution = null;
-  attributionLoadResolution = null;
 };
 
 const clearCycleDetail = ({ clearCache = false } = {}) => {
@@ -867,7 +862,7 @@ const switchMode = (nextMode) => {
   if (nextMode === "single") {
     if (!result.value) scheduleBacktest();
     else if ((chartMode.value === "weekly" || chartMode.value === "bootstrap") && showDailyPnl.value) {
-      void loadAttribution({ resolution: "hourly" });
+      void loadAttribution();
     }
   } else if (nextMode === "sweep" && previousMode !== "sweep") {
     void runSweep();
@@ -882,7 +877,7 @@ const selectSingleView = (nextChartMode) => {
   if (!result.value) scheduleBacktest();
   else if (nextChartMode === "greeks") void loadAttribution();
   else if ((nextChartMode === "weekly" || nextChartMode === "bootstrap") && showDailyPnl.value) {
-    void loadAttribution({ resolution: "hourly" });
+    void loadAttribution();
   }
   requestAnimationFrame(() => {
     if (document.activeElement instanceof HTMLElement)
@@ -899,27 +894,11 @@ const exploreRun = (question) => {
   }
 };
 
-const loadAttribution = ({ resolution = "hourly" } = {}) => {
+const loadAttribution = () => {
   const sourceResult = result.value;
   if (!sourceResult) return Promise.resolve();
-  const hasRequiredResolution =
-    attributionDataResolution === "hourly" ||
-    attributionDataResolution === resolution;
-  if (
-    attributionResult === sourceResult &&
-    attributionRows.value.length &&
-    hasRequiredResolution
-  ) {
-    return Promise.resolve();
-  }
-  const pendingResolutionSatisfies =
-    attributionLoadResolution === "hourly" ||
-    attributionLoadResolution === resolution;
-  if (
-    attributionLoadPromise &&
-    attributionLoadResult === sourceResult &&
-    pendingResolutionSatisfies
-  ) {
+  if (attributionResult === sourceResult && attributionRows.value.length) return Promise.resolve();
+  if (attributionLoadPromise && attributionLoadResult === sourceResult) {
     return attributionLoadPromise;
   }
 
@@ -927,11 +906,9 @@ const loadAttribution = ({ resolution = "hourly" } = {}) => {
   attributionLoading.value = true;
   attributionError.value = "";
   attributionLoadResult = sourceResult;
-  attributionLoadResolution = resolution;
   const request = (async () => {
     try {
       const range = sourceResult.period;
-      const useHourlyData = resolution === "hourly";
       const hourlyDatasetKey = [
         underlying.value,
         "attribution-hourly",
@@ -940,18 +917,14 @@ const loadAttribution = ({ resolution = "hourly" } = {}) => {
         `dte:${requiredMaxDteDays.value}`,
       ].join("|");
       const response = await runAttributionInWorker({
-        datasetKey: useHourlyData
-          ? hourlyDatasetKey
-          : sourceResult.datasetKey,
-        loadRequest: useHourlyData
-          ? {
-              start: range.start,
-              end: range.end,
-              hourlyOffsets: Array.from({ length: 24 }, (_, hour) => hour),
-              maxDteDays: requiredMaxDteDays.value,
-              dataRoot: currentUnderlying.value.dataRoot,
-            }
-          : undefined,
+        datasetKey: hourlyDatasetKey,
+        loadRequest: {
+          start: range.start,
+          end: range.end,
+          hourlyOffsets: Array.from({ length: 24 }, (_, hour) => hour),
+          maxDteDays: requiredMaxDteDays.value,
+          dataRoot: currentUnderlying.value.dataRoot,
+        },
         config: buildConfig({
           start: sourceResult.cycleSummary?.[0]?.holdingStartTs != null
             ? new Date(sourceResult.cycleSummary[0].holdingStartTs * 1000) : range.start,
@@ -966,7 +939,6 @@ const loadAttribution = ({ resolution = "hourly" } = {}) => {
       attributionRows.value = response.result?.timeline || [];
       attributionCycleRows.value = enrichAttributionCycles(response.result?.cycles || [], sourceResult.cycleSummary || []);
       attributionResult = sourceResult;
-      attributionDataResolution = resolution;
     } catch (error) {
       if (attributionSequence !== currentAttributionSequence) return;
       attributionError.value =
@@ -982,7 +954,6 @@ const loadAttribution = ({ resolution = "hourly" } = {}) => {
     if (attributionLoadPromise === request) {
       attributionLoadPromise = null;
       attributionLoadResult = null;
-      attributionLoadResolution = null;
     }
   });
   return request;
@@ -1127,11 +1098,11 @@ const runBacktest = async () => {
       },
     });
     if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
-    result.value = { ...response.result, period, datasetKey };
+    result.value = { ...response.result, period };
     state.progress = "";
     if (chartMode.value === "greeks") void loadAttribution();
     else if ((chartMode.value === "weekly" || chartMode.value === "bootstrap") && showDailyPnl.value) {
-      void loadAttribution({ resolution: "hourly" });
+      void loadAttribution();
     }
   } catch (error) {
     if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
@@ -1144,7 +1115,7 @@ const scheduleBacktest = () => {
   state.error = "";
   clearTimeout(runDebounce);
   if (mode.value !== "single") return;
-  runDebounce = setTimeout(runBacktest, 80);
+  runDebounce = setTimeout(runBacktest, 16);
 };
 
 let scheduledUiKey = "";
