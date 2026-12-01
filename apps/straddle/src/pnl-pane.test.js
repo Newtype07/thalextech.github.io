@@ -49,11 +49,17 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       const url = new URL(input);
       let result;
       if (url.pathname.endsWith("/instruments")) {
-        result = history.legs.map(leg => ({ instrument_name: leg.name, type: "option", underlying: "BTCUSD",
+        const fartherPair = history.legs.map(leg => ({ ...leg, strike: 85800, name: `${leg.name}-85800` }));
+        const unpairedCall = { ...history.legs[0], strike: 83000, name: "unpaired-call" };
+        result = [...history.legs, ...fartherPair, unpairedCall].map(leg => ({
+          instrument_name: leg.name, type: "option", underlying: "BTCUSD",
           strike_price: leg.strike, expiration_timestamp: leg.expiry, option_type: leg.type,
           create_time: history.observations[0].ts - 86400 }));
       } else if (url.pathname.endsWith("/index_price_historical_data")) {
-        result = { index: history.observations.map(point => [point.ts, point.spot, point.spot, point.spot, point.spot]) };
+        const index = url.searchParams.get("resolution") === "1m"
+          ? [[history.observations.at(-1).ts, 83000, 83000, 83000, 83000]]
+          : history.observations.map(point => [point.ts, point.spot, point.spot, point.spot, point.spot]);
+        result = { index };
       } else if (url.pathname.endsWith("/mark_price_historical_data")) {
         const leg = history.legs.findIndex(item => item.name === url.searchParams.get("instrument_name"));
         assert.ok(leg >= 0, "only selected fixture legs are requested");
@@ -81,6 +87,8 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       assert.deepEqual(errors, [], "no component runtime errors");
     };
     await settle();
+    assert.equal(window.document.querySelector("#option-strike").textContent.trim(), "81,000",
+      "the default is the complete pair nearest the recent spot");
     const button = [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Straddle P&L");
     assert.ok(button);
     button.click();

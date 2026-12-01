@@ -20,6 +20,7 @@ import StraddleBreakEvenChart from "./components/StraddleBreakEvenChart.vue";
 import {
   fetchIndexHistory,
   fetchInstruments,
+  fetchLatestIndexPrice,
   fetchMarkHistory,
 } from "../../../lib/thalex.js";
 
@@ -215,57 +216,6 @@ const getLatestIndexClose = (rows) => {
   return null;
 };
 
-const getDefaultStrikeValue = ({
-  maturityInstruments,
-  indexPrice,
-  fallbackStrikes,
-}) => {
-  const pairedStrikeSet = new Set(
-    (fallbackStrikes || [])
-      .map((strike) => Number(strike?.value))
-      .filter((strike) => Number.isFinite(strike)),
-  );
-  const calls = (maturityInstruments || [])
-    .filter(
-      (instrument) =>
-        instrument?.option_type_normalized === "call" &&
-        Number.isFinite(instrument?.strike) &&
-        (pairedStrikeSet.size === 0 || pairedStrikeSet.has(instrument.strike)),
-    )
-    .sort((a, b) => a.strike - b.strike);
-
-  if (Number.isFinite(indexPrice) && calls.length) {
-    const above = [];
-    const seenStrikes = new Set();
-    for (const instrument of calls) {
-      if (instrument.strike <= indexPrice) continue;
-      if (seenStrikes.has(instrument.strike)) continue;
-      seenStrikes.add(instrument.strike);
-      above.push(instrument);
-      if (above.length === 2) break;
-    }
-    if (above.length) {
-      let selected = above[0];
-      for (const candidate of above.slice(1)) {
-        const candidateCreated = Number(candidate?.create_time_s);
-        const selectedCreated = Number(selected?.create_time_s);
-        if (
-          Number.isFinite(candidateCreated) &&
-          (!Number.isFinite(selectedCreated) ||
-            candidateCreated < selectedCreated)
-        ) {
-          selected = candidate;
-        }
-      }
-      if (Number.isFinite(selected?.strike)) {
-        return String(selected.strike);
-      }
-    }
-  }
-
-  return getMiddleStrikeValue(fallbackStrikes);
-};
-
 const getTimestampRange = () => {
   const now = Math.floor(Date.now() / 1000);
   const resolutionConfig = RESOLUTION_CONFIG[ui.resolutionKey];
@@ -341,13 +291,6 @@ const maturityDropdownOptions = computed(() => {
     return [{ value: ALL_MATURITIES_VALUE, label: "All maturities" }, ...base];
   }
   return base;
-});
-
-const optionInstrumentsForMaturity = computed(() => {
-  const maturityTs = selectedMaturityTs.value;
-  return data.optionInstruments.filter(
-    (instrument) => instrument?.expiration_ts === maturityTs,
-  );
 });
 
 const optionStrikes = computed(() => {
@@ -866,6 +809,13 @@ const rebuildOptionInstruments = () => {
     );
 };
 
+const selectDefaultStrike = (spot) => {
+  const indexPrice = Number.isFinite(spot?.index_price_close)
+    ? spot.index_price_close
+    : getLatestIndexClose(data.index[ui.resolutionKey]);
+  ui.optionStrike = getClosestStrikeValue(optionStrikes.value, indexPrice);
+};
+
 const switchUnderlying = async (next) => {
   if (next === underlying.value) return;
   if (!UNDERLYING_OPTIONS.some((opt) => opt.value === next)) return;
@@ -884,13 +834,16 @@ const switchUnderlying = async (next) => {
   try {
     rebuildOptionInstruments();
     const { resolution, from, to } = getTimestampRange();
-    const prefetchedIndex = await fetchIndexHistory({
-      index_name: next,
-      resolution,
-      from,
-      to,
-      count: maxPointsToFetch.value,
-    });
+    const [prefetchedIndex, spot] = await Promise.all([
+      fetchIndexHistory({
+        index_name: next,
+        resolution,
+        from,
+        to,
+        count: maxPointsToFetch.value,
+      }),
+      fetchLatestIndexPrice(next).catch(() => null),
+    ]);
     data.index[ui.resolutionKey] = prefetchedIndex || [];
     prefetchedIndexForInitialLoad = {
       resolutionKey: ui.resolutionKey,
@@ -926,14 +879,7 @@ const switchUnderlying = async (next) => {
         ui.optionMaturity = String(closestExpiry);
       }
     }
-    const latestIndexClose = getLatestIndexClose(data.index[ui.resolutionKey]);
-    ui.optionStrike = isAllMaturities.value
-      ? getClosestStrikeValue(optionStrikes.value, latestIndexClose)
-      : getDefaultStrikeValue({
-          maturityInstruments: optionInstrumentsForMaturity.value,
-          indexPrice: latestIndexClose,
-          fallbackStrikes: optionStrikes.value,
-        });
+    selectDefaultStrike(spot);
   } finally {
     isInitializing.value = false;
     ui.loading = false;
@@ -945,7 +891,7 @@ onMounted(async () => {
   ui.loading = true;
   try {
     const { resolution, from, to } = getTimestampRange();
-    const [fetchedInstruments, prefetchedIndex] = await Promise.all([
+    const [fetchedInstruments, prefetchedIndex, spot] = await Promise.all([
       fetchInstruments(),
       fetchIndexHistory({
         index_name: underlying.value,
@@ -954,6 +900,7 @@ onMounted(async () => {
         to,
         count: maxPointsToFetch.value,
       }),
+      fetchLatestIndexPrice(underlying.value).catch(() => null),
     ]);
 
     allInstruments.value = fetchedInstruments || [];
@@ -983,14 +930,7 @@ onMounted(async () => {
       rows: prefetchedIndex || [],
     };
 
-    const latestIndexClose = getLatestIndexClose(data.index[ui.resolutionKey]);
-    ui.optionStrike = isAllMaturities.value
-      ? getClosestStrikeValue(optionStrikes.value, latestIndexClose)
-      : getDefaultStrikeValue({
-          maturityInstruments: optionInstrumentsForMaturity.value,
-          indexPrice: latestIndexClose,
-          fallbackStrikes: optionStrikes.value,
-        });
+    selectDefaultStrike(spot);
   } finally {
     isInitializing.value = false;
     ui.loading = false;
