@@ -90,7 +90,7 @@ const underlying = ref("BTCUSD");
 const selectedInstrument = ref(null);
 const detailView = ref("break-even");
 const overviewMetric = ref("break-even");
-const strikeRangePercent = ref(0);
+const strikeRangePercent = ref(50);
 const overviewPriceActive = computed(() => !selectedInstrument.value);
 const lastIntradayResolution = ref(ui.resolutionKey);
 const priceViewActive = computed(() =>

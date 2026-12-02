@@ -39,6 +39,7 @@ const RESOLUTION_CONFIG = {
 const DEFAULT_HISTORY_POINT_LIMIT = 1500;
 const MIN_HISTORY_POINT_LIMIT = 100;
 const MAX_HISTORY_POINT_LIMIT = 10000;
+const MIN_AUTO_SPOT_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 const HISTORY_POINT_DEBOUNCE_MS = 350;
 const DEFAULT_CIRCLE_SIZE = 4;
 const MIN_CIRCLE_SIZE = 2;
@@ -49,6 +50,7 @@ const ALL_MATURITIES_MARK_POINTS = 30;
 const ALL_MATURITIES_MARK_INTERVAL_SECONDS = 60;
 const PUT_BREAK_EVEN_COLOR = "#ca6660";
 const CALL_BREAK_EVEN_COLOR = "#3aaa7a";
+const PRICE_LABEL_COLOR = "#e3e4e7";
 const BREAK_EVEN_MAX_OPACITY = 0.9;
 const BREAK_EVEN_MIN_OPACITY = 0.3;
 const CONE_MODE_TOOLTIP = "Curves show the prices needed to break even when closing at each date; at expiry they reach strike ± premium. Assumes constant implied volatility, zero rates and no fees, from the latest loaded index close. The cone can be asymmetric when the straddle has directional exposure.";
@@ -138,6 +140,9 @@ const requestedMaxPoints = computed(() => {
 const manualMaxPointsToFetch = ref(DEFAULT_HISTORY_POINT_LIMIT);
 const breakEvenManualLookback = ref(null);
 const historyInterval = computed(() => RESOLUTION_CONFIG[ui.resolutionKey].interval_seconds);
+const breakEvenPointLimit = computed(() =>
+  Math.max(MAX_HISTORY_POINT_LIMIT, Math.ceil(MIN_AUTO_SPOT_LOOKBACK_SECONDS / historyInterval.value) + 1),
+);
 const maxPointsToFetch = computed(() => breakEvenTimeWindow.value?.pointCount ?? manualMaxPointsToFetch.value);
 
 function updatePeriod(pointCount) {
@@ -288,7 +293,7 @@ const breakEvenHorizonTs = computed(() => isAllMaturities.value
 
 
 // Use the longest listed maturity for the all-maturities horizon so changing
-// strike doesn't change the time scale. Cones retain their exact 2:1 window.
+// strike doesn't change the time scale. Cones retain the exact automatic span.
 const breakEvenTimeWindow = computed(() => {
   if (ui.mode !== "breakeven") return null;
   const interval = historyInterval.value;
@@ -300,9 +305,10 @@ const breakEvenTimeWindow = computed(() => {
   const timeToExpiry = expiryTs - entryTs;
   if (!Number.isFinite(timeToExpiry) || timeToExpiry <= 0) return null;
 
-  const targetSpan = isConeMode.value ? 2 * timeToExpiry : breakEvenManualLookback.value ?? 2 * timeToExpiry;
+  const automaticSpan = Math.max(MIN_AUTO_SPOT_LOOKBACK_SECONDS, 2 * timeToExpiry);
+  const targetSpan = isConeMode.value ? automaticSpan : breakEvenManualLookback.value ?? automaticSpan;
   const intervals = isConeMode.value ? Math.ceil(targetSpan / interval) : Math.round(targetSpan / interval);
-  const pointCount = Math.min(MAX_HISTORY_POINT_LIMIT, Math.max(2, intervals + 1));
+  const pointCount = Math.min(breakEvenPointLimit.value, Math.max(2, intervals + 1));
   return {
     from: entryTs - (isConeMode.value ? targetSpan : interval * (pointCount - 1)),
     to: expiryTs,
@@ -388,6 +394,23 @@ const chartExportTitle = computed(() => {
   return `${underlyingLabel.value} · ${expiry} · ${strike} · ${view}`;
 });
 
+function breakEvenEndpointLabel(date, side, value) {
+  const arrow = side === "low" ? "↓" : "↑";
+  const price = formatChartPrice(value);
+  const color = side === "low" ? PUT_BREAK_EVEN_COLOR : CALL_BREAK_EVEN_COLOR;
+  return {
+    color,
+    label: `${date} ${arrow} ${price}`,
+    labelColor: PRICE_LABEL_COLOR,
+    labelOpacity: 1,
+    labelSegments: [
+      { text: date },
+      { text: ` ${arrow} `, color },
+      { text: price },
+    ],
+  };
+}
+
 const allMaturityBreakEvenLevels = computed(() => {
   if (!isAllMaturities.value) return [];
   const marks = allMaturityMarks.value;
@@ -425,17 +448,15 @@ const allMaturityBreakEvenLevels = computed(() => {
     levels.push({
       id: `be-low-${e.expiryTs}`,
       value: e.low,
-      color: PUT_BREAK_EVEN_COLOR,
+      ...breakEvenEndpointLabel(e.date, "low", e.low),
       opacity: opacityFor(e.low),
-      label: `${e.date} ↓ ${formatChartPrice(e.low)}`,
       expiryTs: e.expiryTs,
     });
     levels.push({
       id: `be-high-${e.expiryTs}`,
       value: e.high,
-      color: CALL_BREAK_EVEN_COLOR,
+      ...breakEvenEndpointLabel(e.date, "high", e.high),
       opacity: opacityFor(e.high),
-      label: `${e.date} ↑ ${formatChartPrice(e.high)}`,
       expiryTs: e.expiryTs,
     });
   }
@@ -557,9 +578,8 @@ const chartBreakEvenLevels = computed(() => {
       id: `be-${side}-${cone.expiryTs}`,
       expiryTs: cone.expiryTs,
       value: terminal[side],
-      color: side === "low" ? PUT_BREAK_EVEN_COLOR : CALL_BREAK_EVEN_COLOR,
+      ...breakEvenEndpointLabel(maturityFormatter.format(terminal.date), side, terminal[side]),
       opacity: 0.8,
-      label: `${maturityFormatter.format(terminal.date)} ${side === "low" ? "↓" : "↑"} ${formatChartPrice(terminal[side])}`,
       tooltip: isInitiallyHedgedCone.value
         ? "Expiry break-even including a fixed hedge of the initial delta. The curve includes both straddle and hedge P&L, at constant implied volatility and before fees."
         : "Expiry break-even. The curve shows earlier holding-period break-evens at constant implied volatility, before fees.",
@@ -760,7 +780,7 @@ async function load({ callInstrument, putInstrument, allowStrikeFallback }) {
           resolution,
           from,
           to,
-          count: maxPointsToFetch.value,
+          count: Math.min(maxPointsToFetch.value, MAX_HISTORY_POINT_LIMIT),
         });
       } catch (error) {
         if (allowStrikeFallback && error instanceof InvalidHistoryResponseError) return [];
@@ -1164,7 +1184,7 @@ watch(
             :model-value="ui.mode === 'breakeven' ? maxPointsToFetch : requestedMaxPoints"
             :automatic="ui.mode === 'breakeven' ? breakEvenManualLookback === null : null"
             :min-points="ui.mode === 'breakeven' ? 2 : MIN_HISTORY_POINT_LIMIT"
-            :max-points="MAX_HISTORY_POINT_LIMIT"
+            :max-points="ui.mode === 'breakeven' ? breakEvenPointLimit : MAX_HISTORY_POINT_LIMIT"
             :interval-seconds="historyInterval"
             :end-ts="getTimestampRange().to"
             @update:model-value="updatePeriod"
@@ -1257,6 +1277,7 @@ watch(
         background-color="#000"
         :index-stroke-width="indexStrokeForDensity"
         :break-even-stroke-width="1"
+        :break-even-label-color="PRICE_LABEL_COLOR"
         :price-labels-on-right="!isAllMaturities && !isConeMode"
         :actual-data="breakEvenActualData"
         :projected-data="breakEvenProjectedData"

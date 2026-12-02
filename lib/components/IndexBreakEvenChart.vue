@@ -533,6 +533,7 @@ function render() {
       selectable: true,
       expiryTs: level.expiryTs,
       opacity: level.opacity,
+      labelOpacity: level.labelOpacity,
     })),
     {
       id: "break-even-low",
@@ -681,7 +682,7 @@ function render() {
     .attr("paint-order", "stroke")
     .attr("stroke", props.backgroundColor)
     .attr("stroke-width", 3)
-    .attr("opacity", label => Number.isFinite(label?.opacity) ? label.opacity : null)
+    .attr("opacity", label => label.labelOpacity ?? (Number.isFinite(label.opacity) ? label.opacity : null))
     .text((label) => label.segments ? "" : label.text)
     .attr("role", label => label.selectable ? "button" : null)
     .attr("tabindex", label => label.selectable || label.tooltip ? 0 : null)

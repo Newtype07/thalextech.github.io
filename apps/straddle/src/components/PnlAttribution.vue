@@ -54,10 +54,15 @@ const state = computed(() => {
 });
 const result = computed(() => state.value.result);
 const headline = computed(() => {
-  if (!result.value || props.loading) return "P&L";
+  if (!result.value || props.loading) return { text: "P&L" };
   const entryMark = Math.abs(result.value.path[0].mark);
-  const roi = entryMark > 0 ? d3.format(".1%")(result.value.marked / entryMark) : "—";
-  return `${positionSide.value === "short" ? "Short" : "Long"} P&L ${money(result.value.marked)} · ROI ${roi}`;
+  const marked = result.value.marked;
+  const roi = entryMark > 0 ? marked / entryMark : null;
+  return {
+    text: `${positionSide.value === "short" ? "Short" : "Long"} P&L ${money(marked)} · ROI `,
+    roiText: roi === null ? "—" : d3.format(".1%")(roi),
+    roiColor: roi > 0 ? "#3aaa7a" : roi < 0 ? "#ca6660" : undefined,
+  };
 });
 const rangeLabel = computed(() => result.value
   ? date(result.value.path[0].ts) + " - " + date(result.value.path.at(-1).ts) : "");
@@ -164,7 +169,7 @@ defineExpose({ exportPng });
           <clipPath :id="totalAreaId + '-above-clip'"><rect :x="layout.left" :y="layout.top" :width="layout.span" :height="plot.totalArea.zero - layout.top" /></clipPath>
           <clipPath :id="totalAreaId + '-below-clip'"><rect :x="layout.left" :y="plot.totalArea.zero" :width="layout.span" :height="layout.bottom - plot.totalArea.zero" /></clipPath>
         </defs>
-        <text id="attribution-title" :x="layout.right" y="30" text-anchor="end" fill="#e3e4e7" :font-size="PNL_LABEL_FONT_SIZE">{{ headline }}</text>
+        <text id="attribution-title" :x="layout.right" y="30" text-anchor="end" fill="#e3e4e7" :font-size="PNL_LABEL_FONT_SIZE">{{ headline.text }}<tspan v-if="headline.roiText" :fill="headline.roiColor">{{ headline.roiText }}</tspan></text>
         <g class="position-toggle" data-export-omit role="group" aria-label="Position side" transform="translate(16,10)">
           <g v-for="(side, index) in ['long', 'short']" :key="side" :transform="`translate(${3 + index * 58},0)`" role="button" tabindex="0" :aria-label="side === 'long' ? 'Long position' : 'Short position'" :aria-pressed="positionSide === side" @click="positionSide = side" @keydown.enter.prevent="positionSide = side" @keydown.space.prevent="positionSide = side">
             <rect class="position-toggle-target" width="58" height="28" rx="6" fill="transparent" />

@@ -100,6 +100,43 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     await settle();
     assert.equal(window.document.querySelector("#option-strike .pillValue").textContent.trim(), "81,000",
       "the default is the complete pair nearest the recent spot");
+    const period = window.document.querySelector(".periodPicker .toolbarTrigger");
+    const periodValue = () => period.querySelector(".pillValue").textContent;
+    assert.equal(periodValue(), "Auto · 30d", "short maturities use the 30-day automatic floor");
+    period.click();
+    await settle();
+    const preset = label => [...window.document.querySelectorAll(".periodPresets button")]
+      .find(button => button.textContent.trim() === label);
+    preset("7d").click();
+    await settle();
+    assert.equal(periodValue(), "7d", "manual lookbacks can still be shorter than 30 days");
+    preset("Auto").click();
+    await settle();
+    assert.equal(periodValue(), "Auto · 30d");
+    period.click();
+    const selectResolution = async label => {
+      window.document.querySelector("#resolution").click();
+      await settle();
+      [...window.document.querySelectorAll("#resolution-menu button")]
+        .find(button => button.textContent.trim() === label).click();
+      await settle();
+    };
+    const requestsBeforeMinute = globalThis.fetch.mock.callCount();
+    await selectResolution("1m");
+    assert.equal(periodValue(), "Auto · 30d");
+    const minuteIndexRequests = globalThis.fetch.mock.calls.slice(requestsBeforeMinute)
+      .map(call => new URL(call.arguments[0]))
+      .filter(url => url.pathname.endsWith("/index_price_historical_data") && url.searchParams.get("resolution") === "1m");
+    assert.ok(
+      minuteIndexRequests.some(({ searchParams }) =>
+        Number(searchParams.get("to")) - Number(searchParams.get("from")) === 30 * 86400 &&
+        Number(searchParams.get("count")) <= 1440),
+      "minute-resolution spot history requests the full 30-day interval in bounded pages",
+    );
+    await selectResolution("1h");
+    const singlePrices = [...window.document.querySelectorAll(".priceLabels text")]
+      .filter(node => /^BE (Low|High) = /.test(node.textContent));
+    assert.deepEqual(singlePrices.map(node => node.getAttribute("fill")), ["#e3e4e7", "#e3e4e7"]);
     const button = [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Straddle P&L");
     assert.ok(button);
     button.click();
@@ -147,6 +184,8 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     const scatter = window.document.querySelector(".chartWrap svg");
     const spotLabel = [...scatter.querySelectorAll("text")].find(node => node.textContent.startsWith("Spot "));
     const pnlHeadline = pane.querySelector("#attribution-title");
+    assert.equal(pnlHeadline.getAttribute("fill"), "#e3e4e7");
+    assert.equal(pnlHeadline.querySelector("tspan").getAttribute("fill"), "#ca6660", "negative ROI is red");
     assert.equal(pane.querySelector("svg").getAttribute("font-family"), spotLabel.style.fontFamily);
     assert.equal(Number(pnlHeadline.getAttribute("font-size")), parseFloat(spotLabel.style.fontSize), "primary data labels match across panes");
     assert.equal(pane.querySelector(".range").tagName.toLowerCase(), "desc", "selected period is available to screen readers without a visible caption");
@@ -185,6 +224,7 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.equal(shortButton.getAttribute("aria-pressed"), "true");
     assert.equal(longButton.getAttribute("aria-pressed"), "false");
     assert.match(pane.querySelector("#attribution-title").textContent, /^Short P&L \$409\.71 · ROI 13\.7%$/, "short ROI uses the absolute entry premium");
+    assert.equal(pnlHeadline.querySelector("tspan").getAttribute("fill"), "#3aaa7a", "positive ROI is green");
     const shortComponents = legend.map(node => Number(node.querySelector(".composition-value").textContent.replaceAll("−", "-").replaceAll(/[$,]/g, "")));
     shortComponents.forEach((value, index) => assert.ok(Math.abs(value + components[index]) < 0.005, "all attribution components reverse sign"));
     assert.notDeepEqual([...pane.querySelectorAll("path.pnl-line")].map(node => node.getAttribute("d")), longPaths, "chart lines update for the short position");
@@ -266,6 +306,24 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     await settle();
     assert.equal(chartError(), undefined, "a manual strike selection recovers when all strikes are lower");
     assert.equal(selectedStrike(), "84,000");
+
+    [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Break-even").click();
+    await settle();
+    assert.match(window.document.querySelector(".periodPicker .pillValue").textContent, /^Auto · 4\d(?:\.\d)?d$/,
+      "longer maturities retain the maturity-based automatic window");
+
+    [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Theta cone").click();
+    await settle();
+    const coneLabels = [...window.document.querySelectorAll(".priceLabels text[role=button]")];
+    assert.equal(coneLabels.length, 2);
+    for (const label of coneLabels) {
+      const [maturity, arrow, price] = label.querySelectorAll("tspan");
+      assert.equal(label.getAttribute("fill"), "#e3e4e7");
+      assert.equal(label.getAttribute("opacity"), "1");
+      assert.equal(maturity.hasAttribute("fill"), false);
+      assert.equal(price.hasAttribute("fill"), false);
+      assert.equal(arrow.getAttribute("fill"), arrow.textContent.includes("↓") ? "#ca6660" : "#3aaa7a");
+    }
   } finally {
     app?.unmount();
     await window.happyDOM.close();
