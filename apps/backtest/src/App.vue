@@ -146,11 +146,6 @@ const ui = reactive({
   investmentMode: "notional",
 });
 
-const hedgeThresholdPeriodDraft = ref(ui.hedgeThresholdPeriodHours);
-watch(() => ui.hedgeThresholdPeriodHours, hours => {
-  hedgeThresholdPeriodDraft.value = hours;
-});
-
 // Applying a sweep result also carries its expiry search window, so the
 // resulting single run reproduces that cell. Manual entry/maturity changes
 // return to the normal maturity settings.
@@ -182,6 +177,16 @@ const currentMaturity = computed(
     maturityOptions.value[0],
 );
 const holdsUnderlying = computed(() => isUnderlyingHoldingStructure(ui.structure));
+const hedgeHoursSetting = computed(() => {
+  if (ui.hedgeMode === "time" || holdsUnderlying.value) return "hedgeIntervalHours";
+  return ui.hedgeMode === "threshold" ? "hedgeThresholdPeriodHours" : null;
+});
+const hedgeHoursDraft = ref();
+watch(
+  [hedgeHoursSetting, () => hedgeHoursSetting.value && ui[hedgeHoursSetting.value]],
+  ([, hours]) => { hedgeHoursDraft.value = hours; },
+  { immediate: true },
+);
 const isVerticalSpread = computed(() => ["call_spread", "put_spread"].includes(ui.structure));
 const hasNearWingDeltas = computed(() => isVerticalSpread.value || ui.structure === "condor");
 const hasWings = computed(() => hasNearWingDeltas.value || ui.structure === "butterfly");
@@ -1537,44 +1542,32 @@ onUnmounted(() => {
                   :aria-pressed="ui.hedgeMode === 'threshold'" :disabled="!ui.hedgeEnabled" @click="ui.hedgeMode = 'threshold'">Delta threshold</button>
               </div>
             </div>
-            <div v-if="ui.hedgeMode === 'time' || holdsUnderlying" class="inst-field">
-              <span class="inst-label">Frequency</span>
-              <div class="inst-choices hourChoices" role="group" aria-label="Hedge frequency in hours">
-                <button v-for="hours in 24" :key="hours" type="button" class="inst-choice"
-                  :class="{ active: ui.hedgeIntervalHours === hours }" :aria-pressed="ui.hedgeIntervalHours === hours"
-                  :disabled="!ui.hedgeEnabled" @click="ui.hedgeIntervalHours = hours">{{ hours }}h</button>
+            <div v-if="!holdsUnderlying && ui.hedgeMode === 'tolerance'" class="inst-field">
+              <span class="inst-label">Delta tolerance</span>
+              <div class="inst-choices" role="group" aria-label="Hedge delta tolerance">
+                <button v-for="tolerance in HEDGE_TOLERANCE_OPTIONS" :key="tolerance" type="button" class="inst-choice"
+                  :class="{ active: ui.hedgeDeltaTolerance === tolerance }" :aria-pressed="ui.hedgeDeltaTolerance === tolerance"
+                  :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaTolerance = tolerance">±{{ tolerance }}</button>
               </div>
             </div>
-            <template v-else-if="ui.hedgeMode === 'tolerance'">
-              <div class="inst-field">
-                <span class="inst-label">Delta tolerance</span>
-                <div class="inst-choices" role="group" aria-label="Hedge delta tolerance">
-                  <button v-for="tolerance in HEDGE_TOLERANCE_OPTIONS" :key="tolerance" type="button" class="inst-choice"
-                    :class="{ active: ui.hedgeDeltaTolerance === tolerance }" :aria-pressed="ui.hedgeDeltaTolerance === tolerance"
-                    :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaTolerance = tolerance">±{{ tolerance }}</button>
-                </div>
+            <div v-else-if="!holdsUnderlying && ui.hedgeMode === 'threshold'" class="inst-field">
+              <span class="inst-label">Delta threshold</span>
+              <div class="inst-choices" role="group" aria-label="Hedge delta threshold">
+                <button v-for="threshold in HEDGE_TOLERANCE_OPTIONS" :key="threshold" type="button" class="inst-choice"
+                  :class="{ active: ui.hedgeDeltaThreshold === threshold }" :aria-pressed="ui.hedgeDeltaThreshold === threshold"
+                  :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaThreshold = threshold">±{{ threshold }}</button>
               </div>
-            </template>
-            <template v-else-if="ui.hedgeMode === 'threshold'">
-              <div class="inst-field">
-                <span class="inst-label">Delta threshold</span>
-                <div class="inst-choices" role="group" aria-label="Hedge delta threshold">
-                  <button v-for="threshold in HEDGE_TOLERANCE_OPTIONS" :key="threshold" type="button" class="inst-choice"
-                    :class="{ active: ui.hedgeDeltaThreshold === threshold }" :aria-pressed="ui.hedgeDeltaThreshold === threshold"
-                    :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaThreshold = threshold">±{{ threshold }}</button>
-                </div>
+            </div>
+            <div v-if="hedgeHoursSetting" class="inst-field hedgeHoursField">
+              <label class="inst-label" for="hedge-hours">{{ hedgeHoursSetting === 'hedgeIntervalHours' ? 'Frequency' : 'Period' }}</label>
+              <div class="hedgeHoursSlider">
+                <input id="hedge-hours" v-model.number="hedgeHoursDraft" type="range"
+                  min="1" max="24" step="1" :disabled="!ui.hedgeEnabled"
+                  :aria-valuetext="hedgeHoursDraft === 1 ? '1 hour' : `${hedgeHoursDraft} hours`"
+                  @change="ui[hedgeHoursSetting] = hedgeHoursDraft">
+                <span class="hedgeHoursValue">{{ hedgeHoursDraft }}h</span>
               </div>
-              <div class="inst-field hedgeThresholdPeriod">
-                <label class="inst-label" for="hedge-threshold-period">Period</label>
-                <div class="hedgeThresholdSlider">
-                  <input id="hedge-threshold-period" v-model.number="hedgeThresholdPeriodDraft" type="range"
-                    min="1" max="24" step="1" :disabled="!ui.hedgeEnabled"
-                    :aria-valuetext="`${hedgeThresholdPeriodDraft} hours`"
-                    @change="ui.hedgeThresholdPeriodHours = hedgeThresholdPeriodDraft">
-                  <span class="hedgeThresholdHours">{{ hedgeThresholdPeriodDraft }}h</span>
-                </div>
-              </div>
-            </template>
+            </div>
           </div>
           </Transition>
         </div>
@@ -3564,22 +3557,22 @@ onUnmounted(() => {
 .toolbarChoices-leave-active { pointer-events: none; }
 @media(prefers-reduced-motion: reduce) { .toolbarChoices-enter-active, .toolbarChoices-leave-active, .toolbarChoices .inst-choice { transition: none; } }
 .toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(6, max-content); gap: 4px 12px; }
-#entry-choices .hourChoices, #hedge-choices .hourChoices { column-gap: min(20px, 6%); }
-.toolbarChoices .hedgeThresholdPeriod { align-items: center; }
-.hedgeThresholdSlider {
+#entry-choices .hourChoices { column-gap: min(20px, 6%); }
+.toolbarChoices .hedgeHoursField { align-items: center; }
+.hedgeHoursSlider {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 3ch;
   align-items: center;
   gap: 12px;
 }
-.hedgeThresholdSlider input {
+.hedgeHoursSlider input {
   width: 100%;
   height: 28px;
   margin: 0;
   color-scheme: dark;
   accent-color: #e6e9ef;
 }
-.hedgeThresholdHours {
+.hedgeHoursValue {
   color: #f1f2f5;
   font-variant-numeric: tabular-nums;
   text-align: right;
