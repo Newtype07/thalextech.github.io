@@ -2,8 +2,11 @@
 import * as d3 from "d3";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
+import { priceLabelPositions } from "../../../../lib/price-label-positions.js";
 import { calcConditionalWinningPrice, calcConditionalSpreadWinningPrice, calcOptionNd2 } from "../lib/breakEvenSnapshot.js";
 import IndexBreakEvenChart from "../../../../lib/components/IndexBreakEvenChart.vue";
+import StyledSelectMenu from "../../../../lib/components/StyledSelectMenu.vue";
+import { sparseUtcAxis } from "../../../../lib/components/sparseUtcAxis.js";
 
 import { buildTrackProbabilityHistory } from "../lib/trackSelection.js";
 
@@ -17,11 +20,8 @@ const props = defineProps({
   expiryTs: { type: Number, default: null },
   forwardSnapshot: { type: Object, default: null },
   forwardHistory: { type: Array, default: () => [] },
-  title: { type: String, default: "BTC Latest Break-Evens and Price History" },
-  subtitle: { type: String, default: "" },
   loading: { type: Boolean, default: false },
   selectedInstrument: { type: String, default: null },
-  selectedOption: { type: Object, default: null },
   detailView: { type: String, default: "break-even" },
   overviewMetric: { type: String, default: "break-even" },
 });
@@ -40,27 +40,34 @@ const detailView = computed(() => props.detailView);
 const priceChartRef = ref(null);
 const overviewPriceChartRef = ref(null);
 const selectedTrack = computed(() => props.tracks.find(track => track.instrumentName === selectedInstrument.value));
-const selectedLabel = computed(() => {
-  const strike = selectedTrack.value?.strike ?? props.selectedOption?.strike;
-  const type = selectedTrack.value?.optionType ?? props.selectedOption?.option_type_normalized;
-  return Number.isFinite(strike) ? `${type === "put" ? "Put" : "Call"} ${formatPrice(strike)}` : "";
-});
-const selectedTitle = computed(() => {
-  const expiry = Number.isFinite(props.expiryTs)
-    ? new Date(props.expiryTs * 1000).toISOString().slice(0, 10) : "n/a";
-  return `${selectedLabel.value} · Expiry ${expiry}`;
-});
 const clearSelection = () => { selectedInstrument.value = null; };
-
-const layout = {
-  width: 1800,
-  height: 900,
-  margin: { top: 96, right: 140, bottom: 78, left: 140 },
-};
 
 const CHART_FONT_FAMILY = '"Helvetica Neue", Helvetica, -apple-system, sans-serif';
 const formatPrice = d3.format(",.0f");
 const formatProb = d3.format(".1%");
+const winBrightness = d3.scalePow().exponent(0.55).domain([0, 1]).clamp(true);
+const probabilityStops = [0, 0.05, 0.15, 0.30, 0.45, 1];
+const probabilityColorScale = colors => d3.scaleLinear(probabilityStops, colors)
+  .interpolate(d3.interpolateLab)
+  .clamp(true);
+const putProbabilityColor = probabilityColorScale([
+  "#b96570", "#d46d79", "#f47784", "#ff928d", "#ffb4a1", "#ffe4d9",
+]);
+const callProbabilityColor = probabilityColorScale([
+  "#3d936e", "#36ad7b", "#35cc89", "#54e99d", "#93f8b8", "#dcffea",
+]);
+const putLevelColor = d3.interpolateRgb("#6c3a3b", "#bb6961");
+const callLevelColor = d3.interpolateRgb("#2b6048", "#4ba774");
+const priceLabelColor = "#f5f5f7";
+
+const winColor = (optionType, probability) => {
+  if (!Number.isFinite(probability)) return "#acaeb5";
+  return (optionType === "put" ? putProbabilityColor : callProbabilityColor)(probability);
+};
+const levelColor = (optionType, probability) => {
+  if (!Number.isFinite(probability)) return "#555861";
+  return (optionType === "put" ? putLevelColor : callLevelColor)(winBrightness(probability));
+};
 const timeToExpiry = computed(() => {
   const valuationTs = props.forwardSnapshot?.ts;
   return Number.isFinite(props.expiryTs) && Number.isFinite(valuationTs)
@@ -113,6 +120,13 @@ const shortLegCandidates = computed(() => {
     .filter(snap => isPut ? snap.strike < track.strike : snap.strike > track.strike)
     .sort((a, b) => isPut ? b.strike - a.strike : a.strike - b.strike);
 });
+const shortLegOptions = computed(() => [
+  { value: "", label: "None" },
+  ...shortLegCandidates.value.map(candidate => ({
+    value: candidate.strike,
+    label: `${formatPrice(candidate.strike)} · premium ${formatPrice(candidate.mark)}`,
+  })),
+]);
 const shortLegSnapshot = computed(() => {
   const strike = Number(shortLegStrike.value);
   if (!Number.isFinite(strike)) return null;
@@ -168,7 +182,6 @@ const getBreakEvenTooltipForSelection = track => {
   const isPut = track.optionType === "put";
   return `Spread BE — long ${formatPrice(track.strike)} / short ${formatPrice(spread.shortLeg.strike)}. Net premium ${formatPrice(spread.netPremium)}, max profit ${formatPrice(spread.maxProfit)} ${isPut ? "below" : "above"} ${formatPrice(spread.shortLeg.strike)}.`;
 };
-const clearShortLeg = () => { shortLegStrike.value = null; };
 const selectedWinningPriceLevels = computed(() => {
   const track = selectedTrack.value;
   const levels = [];
@@ -178,7 +191,8 @@ const selectedWinningPriceLevels = computed(() => {
       id: "average-winning-price",
       value,
       label: `AWP = ${formatPrice(value)}`,
-      color: "#ffffff",
+      color: levelColor(track.optionType, selectedWinProbability.value),
+      labelColor: priceLabelColor,
       tooltip: getWinningPriceTooltip(track),
     });
   }
@@ -189,7 +203,7 @@ const selectedWinningPriceLevels = computed(() => {
       id: "short-leg-strike",
       value: spread.shortLeg.strike,
       label: `Short ${isPut ? "P" : "C"} ${formatPrice(spread.shortLeg.strike)}`,
-      color: track.optionType === "put" ? "#fbbf24" : "#fbbf24",
+      color: "#fbbf24",
       tooltip: `Short strike — payoff caps here. ${isPut ? "Below" : "Above"} it, the spread pays its max of ${formatPrice(spread.maxProfit)}.`,
     });
   }
@@ -200,18 +214,25 @@ const overviewLevels = computed(() => props.tracks.map(track => {
   const probabilityText = Number.isFinite(probability) ? formatProb(probability) : "n/a";
   const showAwp = props.overviewMetric === "awp";
   const value = showAwp ? getWinningPrice(track) : track.currentBreakEven;
+  const priceText = `${track.optionType === "put" ? "P" : "C"} ${formatPrice(track.strike)} · ${formatPrice(value)}`;
   return {
     id: track.instrumentName,
     value,
-    label: `${track.optionType === "put" ? "P" : "C"} ${formatPrice(track.strike)} · ${showAwp ? "AWP" : "BE"} ${Number.isFinite(value) ? formatPrice(value) : "n/a"} · P(win)=${probabilityText}`,
-    tooltip: `${showAwp ? getWinningPriceTooltip(track) : getBreakEvenTooltip(track)}\n\n${getWinProbabilityTooltip(track)}`,
-    color: track.optionType === "put" ? "#f87171" : "#4ade80",
-    labelColor: track.optionType === "put" ? "#ff3030" : "#00e05a",
+    label: `${priceText} · ${probabilityText}`,
+    labelColor: priceLabelColor,
+    labelSegments: [
+      { text: priceText },
+      { text: " · ", color: "#9599a2" },
+      { text: probabilityText, color: winColor(track.optionType, probability) },
+    ],
+    tooltip: `${showAwp ? "AWP" : "BE"} ${formatPrice(value)} · P(win) ${probabilityText}\n\n${showAwp ? getWinningPriceTooltip(track) : getBreakEvenTooltip(track)}\n\n${getWinProbabilityTooltip(track)}`,
+    color: levelColor(track.optionType, probability),
+    opacity: 1,
   };
 }).filter(level => Number.isFinite(level.value)));
 const selectedSubtitle = computed(() => {
   const track = selectedTrack.value;
-  if (!track) return props.subtitle;
+  if (!track) return "";
   const probabilityAboveStrike = calcOptionNd2({
     optionType: "call",
     spot: props.forwardSnapshot?.value ?? null,
@@ -221,12 +242,12 @@ const selectedSubtitle = computed(() => {
   });
   const probability = Number.isFinite(probabilityAboveStrike) ? formatProb(probabilityAboveStrike) : "n/a";
   const winProbability = Number.isFinite(selectedWinProbability.value) ? formatProb(selectedWinProbability.value) : "n/a";
-  return `P(win) = ${winProbability} · N(d2) = ${probability}`;
+  const label = `${track.optionType === "put" ? "Put" : "Call"} ${formatPrice(track.strike)}`;
+  return `${label} · P(win) ${winProbability} · N(d2) ${probability}`;
 });
 const selectedSubtitleTooltip = computed(() => `${selectedWinProbabilityTooltip.value}\n` +
   `N(d2) — model probability of finishing above the strike. Same model, strike threshold instead of BE.`,
 );
-const Y_AXIS_LABEL_PADDING = 72;
 
 const axisStyle = (axisG) => {
   axisG.selectAll("line").remove();
@@ -238,20 +259,16 @@ const axisStyle = (axisG) => {
     .style("font-family", CHART_FONT_FAMILY);
 };
 
-function exportPng({ filename = "break-even.png", scale = 4, padding = 24 } = {}) {
-  if (!selectedInstrument.value) {
-    overviewPriceChartRef.value?.exportPng({ filename, scale, padding, priceLabelFontSize: 13 });
-    return;
-  }
-  if (selectedTrack.value && detailView.value === "break-even") {
-    priceChartRef.value?.exportPng({ filename, scale, padding });
+function exportPng({ filename = "break-even.png", scale = 4, padding = 24, title, onBlob, onError } = {}) {
+  const options = { filename, scale, padding, title, onBlob, onError };
+  const priceChart = selectedInstrument.value ? priceChartRef.value : overviewPriceChartRef.value;
+  if (priceChart) {
+    priceChart.exportPng(options);
     return;
   }
   exportChartToPng({
-    element: svgRef.value,
-    filename,
-    scale,
-    padding,
+    ...options,
+    element: selectedTrack.value && detailView.value === "probability" ? svgRef.value : null,
   });
 }
 
@@ -266,12 +283,11 @@ function render() {
   const selected = selectedTrack.value;
   if (!selected || detailView.value !== "probability") return;
 
-  const bounds = window.matchMedia("(min-width: 960px)").matches
-    ? svgEl.getBoundingClientRect() : null;
-  const width = bounds?.width > 0 ? bounds.width : layout.width;
-  const height = bounds?.height > 0 ? bounds.height : layout.height;
-  const { margin } = layout;
-  const innerWidth = width - margin.left - margin.right;
+  const bounds = svgEl.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+  const { width, height } = bounds;
+  const margin = { top: 48, right: width < 560 ? 110 : 132, bottom: 42, left: width < 560 ? 18 : 34 };
+  const innerWidth = Math.max(1, width - margin.left - margin.right);
   const innerHeight = height - margin.top - margin.bottom;
 
   svg.attr("viewBox", `0 0 ${width} ${height}`);
@@ -283,28 +299,11 @@ function render() {
     .attr("height", height)
     .attr("fill", "black");
 
-  svg
-    .append("text")
-    .attr("x", width / 2)
-    .attr("y", 36)
-    .attr("text-anchor", "middle")
-    .attr("fill", "#e8eaed")
-    .style("font-size", "18px")
-    .style("font-weight", 650)
-    .style("font-family", CHART_FONT_FAMILY)
-    .text(selectedTitle.value);
-
-  if (selectedSubtitle.value) {
-    svg
-      .append("text")
-      .attr("x", width / 2)
-      .attr("y", 62)
-      .attr("text-anchor", "middle")
-      .attr("fill", "#70767d")
-      .style("font-size", "14px")
-      .style("font-family", CHART_FONT_FAMILY)
-      .text(selectedSubtitle.value);
-  }
+  svg.append("text")
+    .attr("x", width / 2).attr("y", 24)
+    .attr("text-anchor", "middle").attr("fill", "#70767d")
+    .style("font-size", "12px").style("font-family", CHART_FONT_FAMILY)
+    .text(selectedSubtitle.value);
 
   const indexActual = (props.indexData || []).filter(
     (point) => point?.date instanceof Date && Number.isFinite(point?.value),
@@ -347,43 +346,10 @@ function render() {
     .append("g")
     .attr("transform", `translate(${margin.left},${margin.top})`);
 
-  const timeAxis = d3.axisBottom(x).ticks(10).tickSize(0).tickPadding(15);
-  const ticks = x.ticks(10);
-  const tickInterval = ticks.length > 1 ? +ticks[1] - +ticks[0] : +domainEnd - +domainStart;
-  timeAxis.tickFormat(d3.utcFormat(tickInterval < 60 * 1000
-    ? "%b %d %H:%M:%S"
-    : tickInterval < 24 * 60 * 60 * 1000 ? "%b %d %H:%M" : "%b %d"));
-
   g.append("g")
     .attr("transform", `translate(0,${innerHeight})`)
-    .call(timeAxis)
+    .call(sparseUtcAxis(d3.axisBottom(x), innerWidth))
     .call(axisStyle);
-
-  g.append("g")
-    .attr("transform", `translate(${innerWidth + 14},0)`)
-    .call(
-      d3.axisRight(y).ticks(6).tickSize(0).tickPadding(15).tickFormat(d3.format(",.0f")),
-    )
-    .call(axisStyle);
-
-  g.append("text")
-    .attr("x", innerWidth / 2)
-    .attr("y", innerHeight + 58)
-    .attr("text-anchor", "middle")
-    .attr("fill", "#70767d")
-    .style("font-size", "12px")
-    .style("font-family", CHART_FONT_FAMILY)
-    .text("Date (UTC)");
-
-  g.append("text")
-    .attr("transform", "rotate(-90)")
-    .attr("x", -innerHeight / 2)
-    .attr("y", -Y_AXIS_LABEL_PADDING)
-    .attr("text-anchor", "middle")
-    .attr("fill", "#70767d")
-    .style("font-size", "12px")
-    .style("font-family", CHART_FONT_FAMILY)
-    .text(probabilityLabel);
 
   const [minProbability, maxProbability] = d3.extent(probabilityHistory, point => point.probability);
   const probabilitySpan = maxProbability - minProbability;
@@ -403,13 +369,6 @@ function render() {
     .attr("y1", latestProbabilityY).attr("y2", latestProbabilityY)
     .attr("stroke", probabilityColor).attr("stroke-width", 1)
     .attr("opacity", 0.6).attr("pointer-events", "none");
-  g.append("g")
-    .call(d3.axisLeft(probabilityY).ticks(5).tickSize(0).tickPadding(12).tickFormat(probabilityY.tickFormat(5, "%")))
-    .call(axisStyle);
-  g.append("text").attr("transform", `translate(${innerWidth + 100},${innerHeight / 2}) rotate(90)`)
-    .attr("text-anchor", "middle").attr("fill", "#70767d").style("font-size", "12px")
-    .style("font-family", CHART_FONT_FAMILY)
-    .text("Index price (USD)");
   const historicalIndexLine = d3.line()
     .x(point => x(point.date))
     .y(point => y(point.value))
@@ -438,14 +397,34 @@ function render() {
     g.append("circle").attr("cx", x(point.date)).attr("cy", probabilityY(point.probability))
       .attr("r", 2).attr("fill", probabilityColor);
   }
-  g.append("text")
-    .attr("class", "latestProbabilityLabel")
-    .attr("x", innerWidth - 8).attr("y", latestProbabilityY - 10)
-    .attr("text-anchor", "end").attr("fill", probabilityColor)
+  const labels = [{
+    text: `${probabilityLabel} ${formatProb(latestProbability)}`,
+    x: innerWidth + 10,
+    y: latestProbabilityY,
+    color: probabilityColor,
+  }];
+  const latestVisibleSpot = visibleIndex.at(-1);
+  if (latestVisibleSpot) {
+    labels.push({
+      text: `Spot ${formatPrice(latestVisibleSpot.value)}`,
+      x: x(latestVisibleSpot.date) + 10,
+      y: y(latestVisibleSpot.value),
+      color: "#858b94",
+    });
+  }
+  const positions = priceLabelPositions(labels.map(label => label.y), 8, innerHeight - 8);
+  g.selectAll(".endLabel")
+    .data(labels)
+    .join("text")
+    .attr("class", "endLabel")
+    .attr("x", label => label.x)
+    .attr("y", (_, index) => positions[index])
+    .attr("dominant-baseline", "middle")
+    .attr("fill", label => label.color)
     .attr("paint-order", "stroke").attr("stroke", "#000").attr("stroke-width", 3)
     .attr("pointer-events", "none")
-    .style("font-size", "14px").style("font-family", CHART_FONT_FAMILY)
-    .text(`Latest ${probabilityLabel} = ${formatProb(latestProbability)}`);
+    .style("font-size", "12px").style("font-family", CHART_FONT_FAMILY)
+    .text(label => label.text);
 }
 
 watch(
@@ -478,46 +457,33 @@ onUnmounted(() => resizeObserver?.disconnect());
 
 <template>
   <div class="chartWrap" @keydown.esc="clearSelection">
-    <div v-if="selectedTrack && detailView === 'break-even' && shortLegCandidates.length" class="spreadControl">
-      <label class="spreadLabel" :for="`short-leg-${selectedInstrument}`">
-        Short leg:
-      </label>
-      <select
-        :id="`short-leg-${selectedInstrument}`"
-        class="spreadSelect"
-        :value="shortLegStrike ?? ''"
-        @change="shortLegStrike = $event.target.value === '' ? null : Number($event.target.value)"
-      >
-        <option value="">None (single leg)</option>
-        <option v-for="candidate in shortLegCandidates" :key="candidate.instrumentName" :value="candidate.strike">
-          {{ selectedTrack.optionType === 'put' ? 'P' : 'C' }} {{ formatPrice(candidate.strike) }} · premium {{ formatPrice(candidate.mark) }}
-        </option>
-      </select>
-      <button
-        v-if="shortLegStrike != null"
-        type="button"
-        class="spreadClear"
-        @click="clearShortLeg"
-      >Clear</button>
-      <span v-if="spreadMetrics" class="spreadSummary">
-        Net premium {{ formatPrice(spreadMetrics.netPremium) }} · Max profit {{ formatPrice(spreadMetrics.maxProfit) }}
-      </span>
-    </div>
+    <Teleport defer to="#short-leg-toolbar">
+      <StyledSelectMenu
+        v-if="selectedTrack && detailView === 'break-even' && shortLegCandidates.length"
+        id="short-leg"
+        :model-value="shortLegStrike ?? ''"
+        toolbar
+        label="Short leg"
+        :options="shortLegOptions"
+        @update:model-value="shortLegStrike = $event === '' ? null : $event"
+      />
+    </Teleport>
     <IndexBreakEvenChart
       v-if="!selectedInstrument"
       class="priceChart"
       fit-container
+      minimal-axes
       background-color="#000"
       ref="overviewPriceChartRef"
       :actual-data="indexData"
       :projected-data="indexProjectedData"
       :break-even-levels="overviewLevels"
+      :break-even-stroke-width="1.25"
       :index-stroke-width="2"
       :index-curve="d3.curveNatural"
       :current-index="spotPrice"
       :expiry-ts="expiryTs"
-      :title="title"
-      :subtitle="subtitle"
+      title=""
       :loading="loading"
       @select-break-even="selectedInstrument = $event"
     />
@@ -525,6 +491,7 @@ onUnmounted(() => resizeObserver?.disconnect());
       v-if="selectedTrack && detailView === 'break-even'"
       class="priceChart"
       fit-container
+      minimal-axes
       background-color="#000"
       :key="selectedInstrument"
       ref="priceChartRef"
@@ -536,15 +503,16 @@ onUnmounted(() => resizeObserver?.disconnect());
       :break-even-high-label="spreadMetrics ? 'Spread BE' : 'BE'"
       :break-even-low-tooltip="selectedBreakEvenTooltip"
       :break-even-high-tooltip="selectedBreakEvenTooltip"
-      :break-even-label-color="selectedTrack.optionType === 'put' ? '#f87171' : '#4ade80'"
+      :break-even-stroke-color="levelColor(selectedTrack.optionType, selectedWinProbability)"
+      :break-even-label-color="priceLabelColor"
       :reference-levels="selectedWinningPriceLevels"
       price-labels-on-right
-      :break-even-stroke-width="4"
+      :break-even-stroke-width="1.5"
       :index-stroke-width="2"
       :index-curve="d3.curveNatural"
       :current-index="spotPrice"
       :expiry-ts="expiryTs"
-      :title="selectedTitle"
+      title=""
       :subtitle="selectedSubtitle"
       :subtitle-tooltip="selectedSubtitleTooltip"
       :loading="loading"
@@ -557,13 +525,6 @@ onUnmounted(() => resizeObserver?.disconnect());
 
 <style scoped>
 .selectionEmpty { min-height: 320px; display: grid; place-items: center; color: #aaa; font-size: 14px; }
-.spreadControl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 4px 16px 10px; color: #a9b0ba; font-size: 12px; }
-.spreadLabel { color: #70767d; }
-.spreadSelect { padding: 5px 10px; border: 1px solid #414751; border-radius: 6px; background: #15181d; color: #e8eaed; font: inherit; cursor: pointer; }
-.spreadSelect:focus-visible { outline: 2px solid #aab8cc; outline-offset: 2px; }
-.spreadClear { padding: 5px 10px; border: 1px solid #414751; border-radius: 6px; background: transparent; color: #c2c7cf; cursor: pointer; }
-.spreadClear:hover { background: #20252c; color: white; }
-.spreadSummary { color: #c2c7cf; }
 .chartWrap {
   position: relative;
   border-radius: 14px;
@@ -574,7 +535,7 @@ onUnmounted(() => resizeObserver?.disconnect());
 .chartSvg {
   display: block;
   width: 100%;
-  height: auto;
+  height: max(540px, calc(100dvh - 64px));
 }
 
 @media (min-width: 960px) {
@@ -585,7 +546,6 @@ onUnmounted(() => resizeObserver?.disconnect());
     min-height: 0;
   }
 
-  .spreadControl { flex-shrink: 0; }
   .priceChart { flex: 1; min-height: 0; }
   .chartSvg { flex: 1; height: 0; min-height: 0; }
 }

@@ -21,7 +21,7 @@ import HourSweepGridChart from "./components/HourSweepGridChart.vue";
 import StrikeDeltaSweepChart from "./components/StrikeDeltaSweepChart.vue";
 import { weekdayHourSweepConfigs } from "./lib/weekdayHourSweep.js";
 import RunHeadlineMetrics from "./components/RunHeadlineMetrics.vue";
-import CopyChartButton from "./components/CopyChartButton.vue";
+import CopyChartButton from "../../../lib/components/CopyChartButton.vue";
 import { equityDrawdown } from "./lib/equityDrawdown.js";
 import WeeklyBacktestChart from "./components/WeeklyBacktestChart.vue";
 import {
@@ -3395,12 +3395,7 @@ onUnmounted(() => {
 .topBar .configPills { position: static; }
 .toolbarField { padding: 14px 8px; margin: -14px -8px; }
 .periodPill { min-width: 0; margin-inline-start: auto; }
-.toolbarTrigger { position: relative; display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: visible; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.toolbarTrigger .pillLabel { flex-shrink: 0; }
-.toolbarTrigger .pillValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .instrumentTrigger .pillValue { font-weight: 650; }
-.toolbarTrigger:hover .pillLabel, .toolbarTrigger[aria-expanded="true"] .pillLabel { color: #f1f2f5; }
-.toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
 .toolbarChoices {
   --toolbar-menu-width: min(var(--toolbar-menu-preferred-width, 460px), 100% - 2 * var(--toolbar-menu-gutter));
   --toolbar-menu-offset: 3px;
@@ -3414,10 +3409,6 @@ onUnmounted(() => {
   min-height: min(clamp(140px, 18dvh, 172px), var(--toolbar-menu-max-height));
   max-height: var(--toolbar-menu-max-height);
   padding: 18px clamp(14px, 3.6vw, 22px);
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
   overflow-y: auto;
   cursor: default;
 }
@@ -3450,10 +3441,6 @@ onUnmounted(() => {
 .toolbarChoices .inst-field + .inst-field { margin-top: 12px; }
 .toolbarChoices .inst-label { margin: 0; color: #898e97; font-size: 12px; font-weight: 400; letter-spacing: 0; }
 .toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 4px 18px; width: auto; overflow: visible; border: 0; border-radius: 0; }
-.toolbarChoices .inst-choices .inst-choice { display: inline-block; flex: none; margin: 0; padding: 5px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 13px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
-.toolbarChoices .inst-choice.active, .toolbarChoices .inst-choice:hover:not(:disabled), .toolbarChoices .inst-choice:focus-visible { color: #f1f2f5; background: transparent; }
-.toolbarChoices .inst-choice:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
-.toolbarChoices .inst-choice:disabled { opacity: .35; cursor: default; }
 .toolbarChoices.periodChoices {
   left: auto;
   right: min(var(--toolbar-inline-padding), 100% - var(--toolbar-menu-gutter) - var(--toolbar-menu-width));
@@ -3503,51 +3490,6 @@ onUnmounted(() => {
 }
 .periodDateStart { left: var(--range-start, 0%); }
 .periodDateEnd { left: var(--range-end, 100%); }
-.periodSlider {
-  --thumb-size: 28px;
-  position: relative;
-  height: var(--thumb-size);
-}
-.periodSlider::before {
-  content: "";
-  position: absolute;
-  inset-inline: calc(var(--thumb-size) / 2);
-  top: calc(50% - 1px);
-  height: 2px;
-  background: linear-gradient(to right, #353940 var(--range-start, 0%), #aeb3bc 0 var(--range-end, 0%), #353940 0);
-}
-.periodSlider input {
-  appearance: none;
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  background: transparent;
-  pointer-events: none;
-  --thumb-background: radial-gradient(circle, #e6e9ef 0 5px, transparent 5.5px);
-}
-.periodSlider input:focus, .periodSlider input:active { z-index: 1; }
-.periodSlider input:focus-visible { outline-offset: 2px; }
-.periodSlider input:disabled { --thumb-background: none; }
-.periodSlider input::-webkit-slider-runnable-track { height: var(--thumb-size); background: transparent; }
-.periodSlider input::-moz-range-track { height: var(--thumb-size); background: transparent; }
-.periodSlider input::-webkit-slider-thumb {
-  appearance: none;
-  width: var(--thumb-size);
-  height: var(--thumb-size);
-  background: var(--thumb-background);
-  cursor: ew-resize;
-  pointer-events: auto;
-}
-.periodSlider input::-moz-range-thumb {
-  width: var(--thumb-size);
-  height: var(--thumb-size);
-  border: 0;
-  background: var(--thumb-background);
-  cursor: ew-resize;
-  pointer-events: auto;
-}
 @media (pointer: coarse) {
   .periodPresets .inst-choice { min-height: 44px; }
 }
@@ -3582,3 +3524,7 @@ onUnmounted(() => {
   .toolbarChoices .inst-choices { column-gap: 14px; }
 }
 </style>
+
+<style scoped src="../../../lib/components/toolbar.css"></style>
+
+<style scoped src="../../../lib/components/periodSlider.css"></style>

@@ -1,0 +1,17 @@
+.toolbarTrigger { position: relative; display: flex; align-items: center; gap: 8px; max-width: 100%; overflow: visible; white-space: nowrap; padding: 8px 5px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.toolbarTrigger .pillLabel { flex-shrink: 0; }
+.toolbarTrigger .pillValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.toolbarTrigger:hover .pillLabel, .toolbarTrigger[aria-expanded="true"] .pillLabel { color: #f1f2f5; }
+.toolbarTrigger:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
+
+.toolbarChoices {
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.09));
+  border-radius: 6px;
+  background: var(--color-surface, #131316);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
+}
+
+.toolbarChoices .inst-choices .inst-choice, .toolbarChoices .toolbarOption { display: inline-block; flex: none; margin: 0; padding: 5px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 13px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
+.toolbarChoices .inst-choice.active, .toolbarChoices .inst-choice:hover:not(:disabled), .toolbarChoices .inst-choice:focus-visible, .toolbarChoices .toolbarOption.active, .toolbarChoices .toolbarOption:hover:not(:disabled), .toolbarChoices .toolbarOption:focus-visible { color: #f1f2f5; background: transparent; }
+.toolbarChoices .inst-choice:focus-visible, .toolbarChoices .toolbarOption:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
+.toolbarChoices .inst-choice:disabled, .toolbarChoices .toolbarOption:disabled { opacity: .35; cursor: default; }

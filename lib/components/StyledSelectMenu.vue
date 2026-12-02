@@ -5,6 +5,8 @@ const props = defineProps({
   modelValue: { type: [String, Number], default: "" },
   label: { type: String, required: true },
   id: { type: String, required: true },
+  toolbar: { type: Boolean, default: false },
+  columns: { type: Number, default: 1 },
   options: { type: Array, default: () => [] },
 });
 
@@ -34,19 +36,20 @@ const updateMenuPosition = () => {
     : label?.parentElement?.contains(trigger) ? label.parentElement : trigger;
   const rect = anchor.getBoundingClientRect();
   const viewportPadding = 8;
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
   const width = Math.min(
     Math.max(rect.width, menuRef.value?.getBoundingClientRect().width ?? 0),
-    window.innerWidth - viewportPadding * 2,
+    viewportWidth - viewportPadding * 2,
   );
   const left = Math.min(
     Math.max(viewportPadding, rect.left),
-    window.innerWidth - width - viewportPadding,
+    viewportWidth - width - viewportPadding,
   );
   menuStyle.value = {
     top: `${rect.bottom + 6}px`,
     left: `${left}px`,
-    minWidth: `${Math.min(rect.width, window.innerWidth - viewportPadding * 2)}px`,
-    maxWidth: `${window.innerWidth - viewportPadding * 2}px`,
+    minWidth: `${Math.min(rect.width, viewportWidth - viewportPadding * 2)}px`,
+    maxWidth: `${viewportWidth - viewportPadding * 2}px`,
     maxHeight: `${Math.min(260, Math.max(100, window.innerHeight - rect.bottom - 16))}px`,
   };
 };
@@ -90,6 +93,23 @@ const focusOption = async (index) => {
   button?.scrollIntoView({ block: "nearest" });
 };
 
+const moveOption = (event, index) => {
+  const last = props.options.length - 1;
+  const columns = props.columns;
+  const offsets = { ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -1, ArrowRight: 1 };
+  const offset = offsets[event.key];
+  if (!offset) return;
+  const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+  if (horizontal && columns === 1) return;
+  event.preventDefault();
+  const next = index + offset;
+  if (columns === 1) {
+    void focusOption((next + props.options.length) % props.options.length);
+  } else if (next >= 0 && next <= last) {
+    void focusOption(next);
+  }
+};
+
 const openAtSelection = () => {
   void focusOption(Math.max(0, selectedIndex.value));
 };
@@ -127,18 +147,19 @@ onBeforeUnmount(removeOverlayListeners);
     <button
       :id="id"
       ref="triggerRef"
-      class="styledSelectTrigger"
+      :class="toolbar ? 'toolbarTrigger' : 'styledSelectTrigger'"
       type="button"
       aria-haspopup="listbox"
-      :aria-label="label"
+      :aria-label="toolbar && selectedLabel ? `${label}: ${selectedLabel}` : label"
       :aria-expanded="open"
       :aria-controls="open ? `${id}-menu` : undefined"
       @click="open ? close() : openAtSelection()"
       @keydown.down.prevent="openAtSelection"
       @keydown.up.prevent="openAtSelection"
     >
-      <span class="styledSelectValue">{{ selectedLabel }}</span>
-      <span class="styledSelectChevron" aria-hidden="true"></span>
+      <span v-if="toolbar" class="pillLabel">{{ label }}</span>
+      <span :class="toolbar ? 'pillValue' : 'styledSelectValue'">{{ selectedLabel }}</span>
+      <span v-if="!toolbar" class="styledSelectChevron" aria-hidden="true"></span>
     </button>
 
     <Teleport to="body">
@@ -146,8 +167,11 @@ onBeforeUnmount(removeOverlayListeners);
         v-if="open"
         :id="`${id}-menu`"
         ref="menuRef"
-        class="styledSelectMenu"
-        :style="menuStyle"
+        :class="[
+          toolbar ? 'toolbarChoices toolbarSelectMenu' : 'styledSelectMenu',
+          { selectGrid: columns > 1 },
+        ]"
+        :style="[menuStyle, { '--select-columns': columns }]"
         role="listbox"
         :aria-label="label"
         @focusout="handleFocusOut"
@@ -159,17 +183,16 @@ onBeforeUnmount(removeOverlayListeners);
           type="button"
           role="option"
           :aria-selected="index === selectedIndex"
-          :class="{ active: index === selectedIndex }"
+          :aria-label="option.menuLabel ? option.label : undefined"
+          :class="{ active: index === selectedIndex, toolbarOption: toolbar }"
           @click="selectOption(option)"
-          @keydown.down.prevent="focusOption((index + 1) % options.length)"
-          @keydown.up.prevent="
-            focusOption((index - 1 + options.length) % options.length)
-          "
+          @keydown="moveOption($event, index)"
           @keydown.home.prevent="focusOption(0)"
           @keydown.end.prevent="focusOption(options.length - 1)"
         >
-          <span>{{ option.label }}</span>
+          <span>{{ option.menuLabel ?? option.label }}</span>
           <span
+            v-if="!toolbar"
             class="styledSelectCheck"
             aria-hidden="true"
           >{{ index === selectedIndex ? '✓' : '' }}</span>
@@ -182,6 +205,37 @@ onBeforeUnmount(removeOverlayListeners);
 <style scoped>
 .styledSelect {
   min-width: 0;
+}
+
+.toolbarTrigger .pillLabel { color: #898e97; }
+
+.toolbarSelectMenu {
+  position: fixed;
+  z-index: 1000;
+  width: max-content;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  overflow: auto;
+  padding: 18px clamp(14px, 3.6vw, 22px);
+  font: 14px "Helvetica Neue", Helvetica, sans-serif;
+}
+
+.selectGrid {
+  display: grid;
+  grid-template-columns: repeat(var(--select-columns), minmax(0, 1fr));
+  gap: 5px clamp(6px, 2vw, 18px);
+}
+
+.toolbarSelectMenu.selectGrid .toolbarOption {
+  min-width: 0;
+  padding-inline: 5px;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .toolbarSelectMenu.selectGrid .toolbarOption { min-height: 44px; }
 }
 
 .styledSelectTrigger {
@@ -283,3 +337,5 @@ onBeforeUnmount(removeOverlayListeners);
   color: #fff;
 }
 </style>
+
+<style scoped src="./toolbar.css"></style>

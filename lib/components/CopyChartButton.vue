@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, ref } from "vue";
-import { copyRenderedChartToClipboard } from "../../../../lib/export-png.js";
+import { copyRenderedChartToClipboard } from "../export-png.js";
 
 const props = defineProps({
   renderPng: { type: Function, required: true },

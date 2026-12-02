@@ -9,6 +9,8 @@ import {
   watch,
 } from "vue";
 import BreakEvenChart from "./components/BreakEvenChart.vue";
+import HistoryPeriodPicker from "./components/HistoryPeriodPicker.vue";
+import CopyChartButton from "../../../lib/components/CopyChartButton.vue";
 import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
 import {
   calcGreeks,
@@ -19,6 +21,7 @@ import {
 
 import { createHistoryRequester } from "./lib/historyRequests.js";
 import { fetchIndexHistoryInChunks } from "./lib/indexHistory.js";
+import { aggregateIndexRows, indexSamplingForPeriod } from "./lib/indexSampling.js";
 import { findSameStrikeInstrument } from "./lib/trackSelection.js";
 import { findForwardProxy, buildParityForwardHistory } from "./lib/forwardParity.js";
 
@@ -53,6 +56,7 @@ const UNDERLYING_OPTIONS = [
 
 const ui = reactive({
   resolutionKey: "3600",
+  indexResolution: "auto",
   optionMaturity: "",
   instrumentMaxPoints: DEFAULT_LOOKBACK_POINT_LIMIT,
   priceMaxPoints: DEFAULT_PRICE_LOOKBACK_POINT_LIMIT,
@@ -104,7 +108,7 @@ const historyPointLimit = computed({
 const allInstruments = ref([]);
 const data = reactive({
   optionInstruments: [],
-  index: {},
+  index: [],
   markByInstrument: {},
 });
 const selectedOption = computed(() => data.optionInstruments.find(
@@ -112,9 +116,6 @@ const selectedOption = computed(() => data.optionInstruments.find(
 ));
 
 const chartRef = ref(null);
-const settingsMenuRef = ref(null);
-const settingsButtonRef = ref(null);
-const settingsOpen = ref(false);
 const isInitializing = ref(true);
 let loadRequestId = 0;
 let nowTimer = null;
@@ -124,6 +125,10 @@ const maturityFormatter = new Intl.DateTimeFormat("en-US", {
   day: "2-digit",
   year: "2-digit",
   timeZone: "UTC",
+});
+
+const exportMaturityFormatter = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
 });
 
 const normalizeCreateTimeSeconds = (value) => {
@@ -165,40 +170,30 @@ const maxPointsToFetch = computed(() => {
   );
 });
 
-const getTimestampRange = () => {
-  const now = Math.floor(Date.now() / 1000);
-  const resolutionConfig = RESOLUTION_CONFIG[ui.resolutionKey];
-  const resolution = resolutionConfig?.resolution;
-  const seconds =
-    resolutionConfig?.interval_seconds ?? Number(ui.resolutionKey) ?? 0;
-  const safeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : 3600;
-  const to = now - (now % safeSeconds);
-  return {
-    resolution,
-    from: to - safeSeconds * (maxPointsToFetch.value - 1),
-    to,
-  };
-};
-
-const toggleSettings = async () => {
-  settingsOpen.value = !settingsOpen.value;
-  if (settingsOpen.value) {
-    await nextTick();
-    settingsButtonRef.value?.focus?.();
+const historyInterval = computed(() => RESOLUTION_CONFIG[ui.resolutionKey].interval_seconds);
+const historySpan = computed(() => historyInterval.value * (maxPointsToFetch.value - 1));
+const automaticIndexSampling = computed(() => indexSamplingForPeriod(historySpan.value));
+const overviewIndexOptions = computed(() => [
+  { value: "auto", label: `Auto · ${automaticIndexSampling.value.label}` },
+  ...Object.values(RESOLUTION_CONFIG).filter(({ resolution }) =>
+    indexSamplingForPeriod(historySpan.value, resolution).label === resolution)
+    .map(({ resolution, label }) => ({ value: resolution, label })),
+]);
+const overviewIndexResolution = computed({
+  get: () => overviewIndexOptions.value.some(option => option.value === ui.indexResolution)
+    ? ui.indexResolution : "auto",
+  set: value => { ui.indexResolution = value; },
+});
+const indexSampling = computed(() => {
+  if (overviewPriceActive.value) {
+    return indexSamplingForPeriod(historySpan.value, overviewIndexResolution.value);
   }
-};
-
-const closeSettings = () => {
-  settingsOpen.value = false;
-};
-
-const handleDocumentPointerDown = (event) => {
-  if (!settingsOpen.value) return;
-  const target = event?.target;
-  if (!(target instanceof Node)) return;
-  if (settingsMenuRef.value?.contains(target)) return;
-  closeSettings();
-};
+  return priceViewActive.value
+    ? automaticIndexSampling.value
+    : indexSamplingForPeriod(historySpan.value, RESOLUTION_CONFIG[ui.resolutionKey].resolution);
+});
+const barStart = (ts, interval) => Math.floor(ts / interval) * interval;
+const historyEndTs = computed(() => barStart(nowTs.value, indexSampling.value.intervalSeconds));
 
 const getLatestIndexPoint = (rows) => {
   if (!Array.isArray(rows) || !rows.length) return null;
@@ -352,10 +347,10 @@ const optionMaturities = computed(() => {
     ),
   ).sort((a, b) => a - b);
 
-  return expirations.map((ts) => ({
-    value: String(ts),
-    label: `${maturityFormatter.format(new Date(ts * 1000))} UTC`,
-  }));
+  return expirations.map((ts) => {
+    const date = maturityFormatter.format(new Date(ts * 1000));
+    return { value: String(ts), label: `${date} UTC`, menuLabel: date };
+  });
 });
 
 const optionInstrumentsForMaturity = computed(() => {
@@ -389,9 +384,7 @@ const optionInstrumentsForMaturity = computed(() => {
   return Array.from(byStrikeAndType.values()).sort((a, b) => a.strike - b.strike);
 });
 
-const currentIndexRows = computed(() => data.index[ui.resolutionKey] || []);
-
-const latestIndexPoint = computed(() => getLatestIndexPoint(currentIndexRows.value));
+const latestIndexPoint = computed(() => getLatestIndexPoint(data.index));
 const latestSpot = computed(() => latestIndexPoint.value?.index_price_close ?? null);
 const latestSpotTs = computed(() => latestIndexPoint.value?.ts ?? null);
 const forwardProxy = computed(() => findForwardProxy(latestSpot.value, optionInstrumentsForMaturity.value));
@@ -406,7 +399,7 @@ const parityForwardHistory = computed(() => {
 });
 const forwardSnapshot = computed(() => parityForwardHistory.value.at(-1) ?? null);
 const chartIndexData = computed(() =>
-  (currentIndexRows.value || [])
+  data.index
     .filter(
       (row) =>
         Number.isFinite(row?.ts) && Number.isFinite(row?.index_price_close),
@@ -541,18 +534,11 @@ const maturitySnapshots = computed(() => {
   return snapshots;
 });
 
-const priceHistoryLabel = computed(() => ({ 900: "15-Minute", 3600: "Hourly", 86400: "Daily" })[ui.resolutionKey]);
-const breakEvenTitle = computed(() => `${underlying.value.slice(0, 3)} Latest ${overviewMetric.value === "awp" ? "AWPs" : "Break-Evens"} and ${priceHistoryLabel.value} Price History`);
-const breakEvenSubtitle = computed(() => {
-  const expiryTs = selectedMaturityTs.value;
-  if (!Number.isFinite(expiryTs)) return "";
-  const resolutionLabel = overviewPriceActive.value
-    ? `${RESOLUTION_CONFIG[ui.resolutionKey]?.label} · ${maxPointsToFetch.value} price points · Latest option marks`
-    : RESOLUTION_CONFIG[ui.resolutionKey]?.label || "";
-  return `Expiry: ${maturityFormatter.format(new Date(expiryTs * 1000))} UTC | Resolution: ${resolutionLabel} | OTM, |delta| < ${MAX_ABS_DELTA.toFixed(2)}`;
-});
-
-const canSavePng = computed(() => breakEvenTracks.value.length > 0);
+const chartExportDisabled = computed(() => ui.loading || !!ui.error || (
+  selectedInstrument.value
+    ? !breakEvenTracks.value.some(track => track.instrumentName === selectedInstrument.value)
+    : !breakEvenTracks.value.length
+));
 
 async function fetchMarkHistoriesByInstrument({
   instruments,
@@ -674,27 +660,28 @@ async function load() {
     ui.loading = false;
     return;
   }
-  const { resolution, from, to } = getTimestampRange();
-  // Index price history and recent option marks have different lookbacks.
+  const now = Math.floor(Date.now() / 1000);
+  const span = historySpan.value;
+  const sampling = indexSampling.value;
+  const indexTo = barStart(now, sampling.intervalSeconds);
   const markConfig = RESOLUTION_CONFIG[overviewPriceActive.value ? lastIntradayResolution.value : ui.resolutionKey];
-  const markTo = overviewPriceActive.value
-    ? Math.floor(Date.now() / 1000 / markConfig.interval_seconds) * markConfig.interval_seconds
-    : to;
+  const markTo = barStart(now, markConfig.interval_seconds);
   const markFrom = overviewPriceActive.value
     ? markTo - 23 * markConfig.interval_seconds
-    : from;
+    : markTo - span;
   try {
     const indexRows = await fetchIndexHistory({
       index_name: underlying.value,
-      resolution,
-      from,
-      to,
-      count: maxPointsToFetch.value,
+      resolution: sampling.resolution,
+      from: indexTo - span,
+      to: indexTo,
+      count: Math.floor(span / sampling.intervalSeconds) + 1,
     });
 
     if (requestId !== loadRequestId) return;
-    const normalizedIndexRows = Array.isArray(indexRows) ? indexRows : [];
-    data.index[ui.resolutionKey] = normalizedIndexRows;
+    data.index = sampling.bucketSeconds === sampling.intervalSeconds
+      ? indexRows
+      : aggregateIndexRows(indexRows, sampling.bucketSeconds);
     if (!instrumentName) data.markByInstrument = {};
 
     // Detail views still need both proxy legs, even when the selected option
@@ -736,13 +723,23 @@ async function load() {
   }
 }
 
-function handleSavePng() {
-  if (!chartRef.value) return;
+function renderChartPng(callbacks = {}) {
+  if (!chartRef.value) {
+    callbacks.onError?.(new Error("No chart is available to export."));
+    return;
+  }
   const expiryTs = selectedMaturityTs.value;
   const datePart = Number.isFinite(expiryTs)
     ? new Date(expiryTs * 1000).toISOString().slice(0, 10)
     : "expiry";
+  const view = overviewPriceActive.value
+    ? (overviewMetric.value === "awp" ? "Average win prices" : "Break-evens")
+    : (detailView.value === "probability" ? "Probability" : "Break-even");
+  const maturity = exportMaturityFormatter.format(new Date(expiryTs * 1000));
+  const title = `${underlying.value.slice(0, -3)} · ${maturity} · ${view}`;
   chartRef.value.exportPng({
+    ...callbacks,
+    title,
     filename: `break-even-${underlying.value}-${datePart}-${ui.resolutionKey}.png`,
   });
 }
@@ -781,7 +778,7 @@ const switchUnderlying = async (next) => {
   if (!UNDERLYING_OPTIONS.some((opt) => opt.value === next)) return;
   loadRequestId += 1;
   underlying.value = next;
-  data.index = {};
+  data.index = [];
   data.markByInstrument = {};
   ui.optionMaturity = "";
   isInitializing.value = true;
@@ -805,7 +802,6 @@ onMounted(async () => {
     nowTs.value = Math.floor(Date.now() / 1000);
   }, 30_000);
 
-  document.addEventListener("pointerdown", handleDocumentPointerDown);
   try {
     allInstruments.value = await fetchInstruments() || [];
     rebuildOptionInstruments();
@@ -823,7 +819,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   loadRequestId += 1;
-  document.removeEventListener("pointerdown", handleDocumentPointerDown);
   if (nowTimer) {
     window.clearInterval(nowTimer);
     nowTimer = null;
@@ -869,7 +864,8 @@ watch(selectedInstrument, (instrumentName, previous) => {
 }, { flush: "sync" });
 
 watch(
-  () => [ui.resolutionKey, ui.optionMaturity, maxPointsToFetch.value, selectedInstrument.value],
+  () => [ui.resolutionKey, ui.optionMaturity, maxPointsToFetch.value, selectedInstrument.value,
+    indexSampling.value.label],
   async () => {
     if (isInitializing.value) return;
     if (!ui.optionMaturity) return;
@@ -881,106 +877,80 @@ watch(
 
 <template>
   <div class="app">
-    <header class="header">
-      <div class="titleRow">
-        <h1>Break-even Analyzer</h1>
-      </div>
-
-      <div class="controls">
-        <div class="underlyingToggle" role="group" aria-label="Underlying">
+    <header class="topBar">
+      <div class="toolbar" role="group" aria-label="Chart controls">
+        <div class="toolbarGroup" role="group" aria-label="Underlying">
           <button
             v-for="opt in UNDERLYING_OPTIONS"
             :key="opt.value"
             type="button"
-            class="underlyingButton"
-            :class="{ underlyingButtonActive: underlying === opt.value }"
+            class="segment"
+            :aria-pressed="underlying === opt.value"
             :disabled="ui.loading && underlying !== opt.value"
             @click="switchUnderlying(opt.value)"
-          >
-            {{ opt.label }}
-          </button>
+          >{{ opt.label }}</button>
         </div>
-        <div class="field">
-          <label for="option-maturity">Maturity</label>
-          <StyledSelectMenu
-            id="option-maturity"
-            v-model="ui.optionMaturity"
-            label="Maturity"
-            :options="optionMaturities"
+
+        <StyledSelectMenu
+          id="option-maturity"
+          v-model="ui.optionMaturity"
+          toolbar
+          label="Maturity"
+          :columns="3"
+          :options="optionMaturities"
+        />
+        <StyledSelectMenu
+          v-if="overviewPriceActive"
+          id="index-resolution"
+          v-model="overviewIndexResolution"
+          toolbar
+          label="Index"
+          :options="overviewIndexOptions"
+        />
+        <StyledSelectMenu
+          v-else
+          id="resolution"
+          v-model="ui.resolutionKey"
+          toolbar
+          label="Option resolution"
+          :options="availableResolutionKeys.map(value => ({ value, label: RESOLUTION_CONFIG[value].label }))"
+        />
+
+        <div v-if="overviewPriceActive" class="toolbarGroup" role="group" aria-label="Price levels">
+          <button type="button" class="segment" :aria-pressed="overviewMetric === 'break-even'" @click="overviewMetric = 'break-even'">Break-even</button>
+          <button type="button" class="segment" :aria-pressed="overviewMetric === 'awp'" @click="overviewMetric = 'awp'">Average win prices</button>
+        </div>
+        <div v-else class="toolbarGroup" role="group" aria-label="Instrument chart view">
+          <button type="button" class="segment" :aria-pressed="detailView === 'break-even'" @click="detailView = 'break-even'">Break-even</button>
+          <button type="button" class="segment" :aria-pressed="detailView === 'probability'" @click="detailView = 'probability'">Probability</button>
+        </div>
+
+        <div id="short-leg-toolbar" />
+        <button v-if="selectedInstrument" class="segment" type="button" @click="selectedInstrument = null">Back to overview</button>
+
+        <div class="toolbarActions">
+          <HistoryPeriodPicker
+            :model-value="maxPointsToFetch"
+            :min-points="MIN_LOOKBACK_POINT_LIMIT"
+            :max-points="maxLookbackPointLimit"
+            :interval-seconds="historyInterval"
+            :end-ts="historyEndTs"
+            @update:model-value="historyPointLimit = $event"
           />
-        </div>
-
-        <div class="field">
-          <label for="resolution">Resolution</label>
-          <StyledSelectMenu
-            id="resolution"
-            v-model="ui.resolutionKey"
-            label="Resolution"
-            :options="availableResolutionKeys.map(value => ({ value, label: RESOLUTION_CONFIG[value].label }))"
-          />
-        </div>
-
-        <div v-if="overviewPriceActive" class="overviewToggle" role="group" aria-label="Main chart price levels">
-          <button type="button" :aria-pressed="overviewMetric === 'break-even'" @click="overviewMetric = 'break-even'">Break-even prices</button>
-          <button type="button" :aria-pressed="overviewMetric === 'awp'" @click="overviewMetric = 'awp'">Average win prices</button>
-        </div>
-        <div v-else class="overviewToggle" role="group" aria-label="Instrument chart view">
-          <button type="button" :aria-pressed="detailView === 'break-even'" @click="detailView = 'break-even'">Break-even price</button>
-          <button type="button" :aria-pressed="detailView === 'probability'" @click="detailView = 'probability'">Probability</button>
-        </div>
-
-        <span v-if="overviewPriceActive" class="overviewHint">
-          Click a line or label to explore.
-        </span>
-
-        <div class="controlsSpacer" />
-
-        <button
-          v-if="selectedInstrument"
-          class="backButton"
-          type="button"
-          @click="selectedInstrument = null"
-        >← Back to price context</button>
-
-        <button
-          class="saveButton"
-          type="button"
-          @click="handleSavePng"
-          :disabled="ui.loading || !!ui.error || !canSavePng"
-        >
-          Save PNG
-        </button>
-
-        <div class="settingsWrap" ref="settingsMenuRef">
           <button
-            ref="settingsButtonRef"
-            class="settingsButton settingsButton--icon"
+            class="segment iconButton"
             type="button"
-            title="Chart settings"
-            aria-label="Chart settings"
-            aria-haspopup="true"
-            :aria-expanded="settingsOpen ? 'true' : 'false'"
-            @click="toggleSettings"
-          ></button>
-          <div v-if="settingsOpen" class="settingsDropdown">
-            <div class="settingsTitle">Chart settings</div>
-            <div class="settingsHint">
-              Historic data points{{ overviewPriceActive ? ' (index)' : selectedInstrument ? ' (selected instrument and index)' : '' }}: {{ maxPointsToFetch }}
-            </div>
-            <input
-              v-model.number="historyPointLimit"
-              class="settingsSlider"
-              type="range"
-              aria-label="Historic data points"
-              :min="MIN_LOOKBACK_POINT_LIMIT"
-              :max="maxLookbackPointLimit"
-              step="10"
-            />
-            <div class="settingsRange">
-              <span>{{ MIN_LOOKBACK_POINT_LIMIT }}</span>
-              <span>{{ maxLookbackPointLimit.toLocaleString('en-US') }}</span>
-            </div>
-          </div>
+            title="Download PNG"
+            aria-label="Download PNG"
+            @click="renderChartPng()"
+            :disabled="chartExportDisabled"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12M8 11l4 4 4-4M5 20h14" />
+            </svg>
+          </button>
+          <CopyChartButton class="segment iconButton" :disabled="chartExportDisabled" :render-png="renderChartPng" />
         </div>
       </div>
 
@@ -992,7 +962,6 @@ watch(
         ref="chartRef"
         v-model:selected-instrument="selectedInstrument"
         :detail-view="detailView"
-        :selected-option="selectedOption"
         :overview-metric="overviewMetric"
         :tracks="breakEvenTracks"
         :maturity-snapshots="maturitySnapshots"
@@ -1003,8 +972,6 @@ watch(
         :forward-snapshot="forwardSnapshot"
         :forward-history="parityForwardHistory"
         :expiry-ts="selectedMaturityTs"
-        :title="breakEvenTitle"
-        :subtitle="breakEvenSubtitle"
         :loading="ui.loading"
       />
     </div>
@@ -1012,25 +979,84 @@ watch(
 </template>
 
 <style scoped>
-.overviewHint {
-  align-self: center;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-  max-width: 260px;
+.app {
+  max-width: none;
+  padding: 0;
+  font-family: "Helvetica Neue", Helvetica, sans-serif;
+}
+
+.topBar {
+  position: relative;
+  z-index: 30;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  height: 64px;
+  padding: 0 34px;
+  font-size: 14px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #3a3b40 transparent;
+}
+
+.toolbar > * { flex: none; }
+.toolbar > :empty { display: none; }
+
+.toolbarGroup, .toolbarActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.toolbarActions {
+  margin-inline-start: auto;
+  gap: 14px;
+}
+
+.segment {
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #70767d;
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms, color 120ms;
+}
+
+.segment[aria-pressed="true"], .segment[aria-expanded="true"] { color: #f0f1f3; }
+.segment:hover:not(:disabled), .segment:focus-visible { background: #ffffff08; color: #f0f1f3; }
+.segment:focus-visible { outline: 1px solid #898e97; outline-offset: 3px; }
+.segment:disabled { opacity: 0.35; cursor: default; }
+.iconButton { position: relative; display: grid; place-items: center; width: 30px; padding: 0; }
+.iconButton svg { width: 18px; height: 18px; }
+
+.chartWrap { position: relative; }
+
+@media (prefers-reduced-motion: reduce) {
+  .segment { transition: none; }
+}
+
+@media (max-width: 1280px) {
+  .toolbar { padding-inline: 22px; gap: 14px; font-size: 12px; }
+  .segment { font-size: 13px; padding-inline: 7px; }
 }
 
 @media (min-width: 960px) {
   .app {
-    max-width: none;
     height: 100dvh;
     min-height: 680px;
     display: flex;
     flex-direction: column;
-    padding: 12px 10px 14px;
   }
 
-  .header { flex-shrink: 0; margin-bottom: 10px; }
+  .topBar { flex-shrink: 0; }
 
   .app > .chartWrap {
     display: flex;
@@ -1040,177 +1066,6 @@ watch(
   }
 }
 
-.chartWrap {
-  position: relative;
-}
-
-.controlsSpacer { flex: 1; }
-
-.backButton {
-  align-self: center;
-  padding: 6px 12px;
-  border: 1px solid #414751;
-  border-radius: 5px;
-  background: transparent;
-  color: #c2c7cf;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.backButton:hover { background: #20252c; color: white; }
-.backButton:focus-visible { outline: 2px solid #aab8cc; outline-offset: 3px; }
-
-.overviewToggle {
-  display: flex;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid #414751;
-  border-radius: 8px;
-  background: #15181d;
-  align-self: center;
-}
-
-.overviewToggle button {
-  padding: 6px 12px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: #a9b0ba;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.overviewToggle button:hover { color: white; }
-.overviewToggle button[aria-pressed="true"] { background: #edf0f4; color: #15181d; font-weight: 600; }
-.overviewToggle button:focus-visible { outline: 2px solid #aab8cc; outline-offset: 3px; }
-
-.settingsWrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.settingsButton {
-  border: none;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(226, 232, 240, 0.7);
-  cursor: pointer;
-  box-shadow: none;
-}
-
-.settingsButton:hover {
-  background: rgba(255, 255, 255, 0.15);
-  color: #fff;
-}
-
-.settingsButton:focus-visible {
-  outline: 1px solid rgba(255, 255, 255, 0.7);
-  outline-offset: 2px;
-}
-
-.settingsButton--icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 14px;
-  line-height: 1;
-}
-
-.settingsButton--icon::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #e8ebf2;
-}
-
-.settingsDropdown {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 240px;
-  border: 0.5px solid rgba(255, 255, 255, 0.9);
-  background: #080a0f;
-  border-radius: 6px;
-  padding: 10px 12px 12px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
-  z-index: 20;
-  color: #a9abb6;
-  font-size: 10px;
-  font-weight: 600;
-  font-family: Arial, Helvetica, sans-serif;
-}
-
-.settingsTitle {
-  font-size: 10px;
-  color: #a9abb6;
-  font-weight: 600;
-  margin-bottom: 10px;
-}
-
-.settingsHint {
-  color: #a9abb6;
-  font-size: 10px;
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-
-.settingsSlider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 14px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.settingsSlider:focus {
-  outline: none;
-}
-
-.settingsSlider::-webkit-slider-runnable-track {
-  height: 2px;
-  background: rgba(245, 245, 245, 0.45);
-  border-radius: 999px;
-}
-
-.settingsSlider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 8px;
-  height: 8px;
-  margin-top: -3px;
-  border-radius: 50%;
-  border: none;
-  background: #f5f5f7;
-}
-
-.settingsSlider::-moz-range-track {
-  height: 2px;
-  background: rgba(245, 245, 245, 0.45);
-  border-radius: 999px;
-}
-
-.settingsSlider::-moz-range-thumb {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: none;
-  background: #f5f5f7;
-}
-
-.settingsRange {
-  margin-top: 4px;
-  display: flex;
-  justify-content: space-between;
-  color: #a9abb6;
-  font-size: 10px;
-  font-weight: 600;
-}
-
 </style>
+
+<style scoped src="../../../lib/components/toolbar.css"></style>

@@ -1,6 +1,6 @@
 <script setup>
 import * as d3 from "d3";
-import CopyChartButton from "./CopyChartButton.vue";
+import CopyChartButton from "../../../../lib/components/CopyChartButton.vue";
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   exportChartRegionToPng,

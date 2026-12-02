@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 // Execute the component's handler with controlled clipboard completion and time.
 // This checks success feedback without a browser or a real system clipboard.
-const source = readFileSync(new URL('../src/components/CopyChartButton.vue', import.meta.url), 'utf8')
+const source = readFileSync(new URL('../../../lib/components/CopyChartButton.vue', import.meta.url), 'utf8')
   .split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\n/gm, '');
 const setup = new Function('ref', 'onBeforeUnmount', 'defineProps', 'defineEmits', 'copyRenderedChartToClipboard', 'setTimeout', 'clearTimeout',
   source + '\nreturn { copy, copied, busy, error };');

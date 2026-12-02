@@ -3,6 +3,7 @@ import * as d3 from "d3";
 import { nextTick, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { exportChartToPng } from "../export-png.js";
 import { priceLabelPositions } from "../price-label-positions.js";
+import { sparseUtcAxis } from "./sparseUtcAxis.js";
 
 const props = defineProps({
   actualData: { type: Array, default: () => [] },
@@ -20,6 +21,7 @@ const props = defineProps({
   breakEvenHighLabel: { type: String, default: "BE High" },
   breakEvenLowTooltip: { type: String, default: "Lower terminal index price at which expiry profit is zero, before fees." },
   breakEvenHighTooltip: { type: String, default: "Upper terminal index price at which expiry profit is zero, before fees." },
+  breakEvenStrokeColor: { type: String, default: null },
   breakEvenLabelColor: { type: String, default: null },
   breakEvenWinProbability: { type: Number, default: null },
   breakEvenWinProbabilityTooltip: { type: String, default: "Model probability of expiring beyond the break-even price: above for calls, below for puts." },
@@ -35,6 +37,7 @@ const props = defineProps({
   loading: { type: Boolean, default: false },
   enablePriceLevels: { type: Boolean, default: false },
   backgroundColor: { type: String, default: "#0a0b0e" },
+  minimalAxes: { type: Boolean, default: false },
   fitContainer: { type: Boolean, default: false },
 });
 
@@ -137,12 +140,15 @@ const deCollidePriceLabels = (labels, minY, maxY) => {
   }
 };
 
-function exportPng({ filename = "straddle-break-even.png", scale = 4, padding = 24, priceLabelFontSize } = {}) {
+function exportPng({ filename = "straddle-break-even.png", scale = 4, padding = 24, priceLabelFontSize, title, onBlob, onError } = {}) {
   exportChartToPng({
     element: svgRef.value,
     filename,
     scale,
     padding,
+    title,
+    onBlob,
+    onError,
     prepareSvgClone: clone => {
       if (Number.isFinite(priceLabelFontSize) && priceLabelFontSize > 0) {
         d3.select(clone).selectAll(".priceLabels text").style("font-size", `${priceLabelFontSize}px`);
@@ -169,15 +175,20 @@ function render() {
       Number.isFinite(point.low) && Number.isFinite(point.high)),
   }));
   const referenceLevels = props.referenceLevels.filter(level => Number.isFinite(level?.value));
-  const bounds = props.fitContainer && window.matchMedia("(min-width: 960px)").matches
+  const bounds = props.fitContainer && (props.minimalAxes || window.matchMedia("(min-width: 960px)").matches)
     ? svgEl.getBoundingClientRect() : null;
   const width = bounds?.width > 0 ? bounds.width : layout.width;
   const height = bounds?.height > 0 ? bounds.height : layout.height;
-  const margin = {
+  const margin = props.minimalAxes ? {
+    top: props.subtitle ? 48 : 24,
+    right: levels.length ? (width < 560 ? 174 : 232) : 126,
+    bottom: 42,
+    left: width < 560 ? 18 : 34,
+  } : {
     ...layout.margin,
     right: levels.length ? 320 : props.priceLabelsOnRight ? 200 : layout.margin.right,
   };
-  const innerWidth = width - margin.left - margin.right;
+  const innerWidth = Math.max(1, width - margin.left - margin.right);
   const innerHeight = height - margin.top - margin.bottom;
 
   svg.attr("viewBox", `0 0 ${width} ${height}`);
@@ -189,7 +200,7 @@ function render() {
     .attr("height", height)
     .attr("fill", props.backgroundColor);
 
-  svg
+  if (props.title) svg
     .append("text")
     .attr("x", width / 2)
     .attr("y", 36)
@@ -204,10 +215,10 @@ function render() {
     svg
       .append("text")
       .attr("x", width / 2)
-      .attr("y", 62)
+      .attr("y", props.minimalAxes ? 24 : 62)
       .attr("text-anchor", "middle")
       .attr("fill", "#70767d")
-      .style("font-size", "14px")
+      .style("font-size", props.minimalAxes ? "12px" : "14px")
       .style("font-family", CHART_FONT_FAMILY)
       .text(props.subtitle)
       .attr("tabindex", props.subtitleTooltip ? 0 : null)
@@ -315,10 +326,10 @@ function render() {
 
   g.append("g")
     .attr("transform", `translate(0,${innerHeight})`)
-    .call(d3.axisBottom(x).ticks(10).tickSize(0).tickPadding(15))
+    .call(props.minimalAxes ? sparseUtcAxis(d3.axisBottom(x), innerWidth) : d3.axisBottom(x).ticks(10).tickSize(0).tickPadding(15))
     .call(axisStyle);
 
-  g.append("g")
+  if (!props.minimalAxes) g.append("g")
     .call(d3.axisLeft(y).ticks(5).tickSize(0).tickPadding(15).tickFormat(formatPrice))
     .call(axisStyle);
 
@@ -377,7 +388,7 @@ function render() {
       .attr("x2", innerWidth)
       .attr("y1", y(props.breakEvenLow))
       .attr("y2", y(props.breakEvenLow))
-      .attr("stroke", "firebrick")
+      .attr("stroke", props.breakEvenStrokeColor ?? "firebrick")
       .attr("stroke-width", props.breakEvenStrokeWidth)
       .attr("stroke-linecap", "round");
   }
@@ -387,7 +398,7 @@ function render() {
       .attr("x2", innerWidth)
       .attr("y1", y(props.breakEvenHigh))
       .attr("y2", y(props.breakEvenHigh))
-      .attr("stroke", "forestgreen")
+      .attr("stroke", props.breakEvenStrokeColor ?? "forestgreen")
       .attr("stroke-width", props.breakEvenStrokeWidth)
       .attr("stroke-linecap", "round");
   }
@@ -503,7 +514,7 @@ function render() {
     ...referenceLevels.map(level => ({
       id: level.id,
       value: level.value,
-      color: level.color,
+      color: level.labelColor ?? level.color,
       text: level.label,
       tooltip: level.tooltip,
     })),
@@ -511,7 +522,9 @@ function render() {
       id: level.id,
       value: level.value,
       color: level.labelColor ?? level.color,
+      leaderColor: level.color,
       text: level.label,
+      segments: level.labelSegments,
       tooltip: level.tooltip,
       selectable: true,
       expiryTs: level.expiryTs,
@@ -541,7 +554,7 @@ function render() {
       value: props.currentIndex,
       color: "#f5f5f7",
       text: Number.isFinite(props.currentIndex)
-        ? `Current = ${formatPrice(props.currentIndex)}`
+        ? `${props.minimalAxes ? "Spot " : "Current = "}${formatPrice(props.currentIndex)}`
         : "",
     },
     ...(hasWinProbability ? [{
@@ -644,11 +657,11 @@ function render() {
     .attr("x2", (label) => label.x2)
     .attr("y1", (label) => label.y1)
     .attr("y2", (label) => label.y2)
-    .attr("stroke", (label) => label.color)
+    .attr("stroke", (label) => label.leaderColor ?? label.color)
     .attr("stroke-width", 0.75)
     .attr("opacity", label => Number.isFinite(label?.opacity) ? label.opacity * 0.9 : 0.65);
 
-  g.append("g")
+  const labelNodes = g.append("g")
     .attr("class", "priceLabels")
     .selectAll("text")
     .data(priceLabels, (label) => label.id)
@@ -659,13 +672,13 @@ function render() {
     .attr("text-anchor", (label) => label.textAnchor)
     .attr("dominant-baseline", props.priceLabelsOnRight ? "middle" : null)
     .attr("fill", (label) => label.color)
-    .style("font-size", "14px")
+    .style("font-size", props.minimalAxes ? width < 560 ? "11px" : "12px" : "14px")
     .style("font-family", CHART_FONT_FAMILY)
     .attr("paint-order", "stroke")
     .attr("stroke", props.backgroundColor)
     .attr("stroke-width", 3)
     .attr("opacity", label => Number.isFinite(label?.opacity) ? label.opacity : null)
-    .text((label) => label.text)
+    .text((label) => label.segments ? "" : label.text)
     .attr("role", label => label.selectable ? "button" : null)
     .attr("tabindex", label => label.selectable || label.tooltip ? 0 : null)
     .attr("aria-label", label => label.tooltip ? `${label.text}. ${label.tooltip}` : label.text)
@@ -683,6 +696,14 @@ function render() {
         selectLevel(event, label);
       }
     });
+
+  labelNodes
+    .filter(label => label.segments)
+    .selectAll("tspan")
+    .data(label => label.segments)
+    .join("tspan")
+    .attr("fill", segment => segment.color)
+    .text(segment => segment.text);
 
   if (props.enablePriceLevels) {
     const levels = g.append("g").attr("class", "userPriceLevels");
@@ -751,6 +772,7 @@ watch(
     props.breakEvenHighLabel,
     props.breakEvenLowTooltip,
     props.breakEvenHighTooltip,
+    props.breakEvenStrokeColor,
     props.breakEvenLabelColor,
     props.breakEvenWinProbability,
     props.breakEvenWinProbabilityTooltip,
@@ -766,6 +788,7 @@ watch(
     props.loading,
     props.enablePriceLevels,
     props.backgroundColor,
+    props.minimalAxes,
     props.fitContainer,
     priceLevels.value,
   ],
@@ -787,7 +810,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="chartWrap" :class="{ 'chartWrap--fit': fitContainer }" :style="{ background: backgroundColor }">
+  <div class="chartWrap" :class="{ 'chartWrap--fit': fitContainer, 'chartWrap--minimal': minimalAxes }" :style="{ background: backgroundColor }">
     <div v-if="enablePriceLevels" class="priceLevelControls">
       <span>Click to add a price level. Drag a line or label to move it; click it to remove.</span>
       <button type="button" :disabled="!priceLevelHistory.length" @click="undoPriceLevels">Undo</button>
@@ -841,6 +864,12 @@ onUnmounted(() => {
   display: block;
   width: 100%;
   height: auto;
+}
+
+@media (max-width: 959px) {
+  .chartWrap--minimal.chartWrap--fit .chartSvg {
+    height: max(540px, calc(100dvh - 64px));
+  }
 }
 
 @media (min-width: 960px) {
