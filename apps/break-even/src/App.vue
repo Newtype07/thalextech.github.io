@@ -41,7 +41,8 @@ const RESOLUTION_CONFIG = {
   86400: { label: "1d", resolution: "1d", interval_seconds: 24 * 60 * 60 },
 };
 const DEFAULT_LOOKBACK_POINT_LIMIT = 360;
-const DEFAULT_PRICE_LOOKBACK_POINT_LIMIT = 800;
+const DEFAULT_PRICE_LOOKBACK_DAYS = 180;
+const MIN_DAILY_LOOKBACK_DAYS = 90;
 const MIN_LOOKBACK_POINT_LIMIT = 120;
 const MAX_LOOKBACK_POINT_LIMIT = 1440;
 const MAX_HOURLY_LOOKBACK_POINT_LIMIT = 10000;
@@ -54,12 +55,21 @@ const UNDERLYING_OPTIONS = [
   { value: "ETHUSD", label: "ETH" },
 ];
 
+const STRIKE_RANGE_OPTIONS = [
+  { value: 0, label: "All" },
+  ...[10, 20, 30].map(percent => ({
+    value: percent,
+    label: `±${percent}%`,
+    menuLabel: `±${percent}% of spot`,
+  })),
+];
+
 const ui = reactive({
   resolutionKey: "3600",
   indexResolution: "auto",
   optionMaturity: "",
   instrumentMaxPoints: DEFAULT_LOOKBACK_POINT_LIMIT,
-  priceMaxPoints: DEFAULT_PRICE_LOOKBACK_POINT_LIMIT,
+  priceLookbackSeconds: DEFAULT_PRICE_LOOKBACK_DAYS * SECONDS_PER_DAY,
   loading: false,
   error: "",
 });
@@ -74,6 +84,7 @@ const underlying = ref("BTCUSD");
 const selectedInstrument = ref(null);
 const detailView = ref("break-even");
 const overviewMetric = ref("break-even");
+const strikeRangePercent = ref(0);
 const overviewPriceActive = computed(() => !selectedInstrument.value);
 const lastIntradayResolution = ref(ui.resolutionKey);
 const priceViewActive = computed(() =>
@@ -92,16 +103,21 @@ watch([priceViewActive, overviewPriceActive, () => ui.optionMaturity, defaultPri
     ui.resolutionKey = lastIntradayResolution.value;
   }
 }, { flush: "sync" });
+const historyInterval = computed(() => RESOLUTION_CONFIG[ui.resolutionKey].interval_seconds);
+const minLookbackPointLimit = computed(() => historyInterval.value === SECONDS_PER_DAY
+  ? MIN_DAILY_LOOKBACK_DAYS + 1
+  : MIN_LOOKBACK_POINT_LIMIT,
+);
 const maxLookbackPointLimit = computed(() => ui.resolutionKey === "3600"
   ? MAX_HOURLY_LOOKBACK_POINT_LIMIT
   : MAX_LOOKBACK_POINT_LIMIT,
 );
 const historyPointLimit = computed({
-  get: () => Math.min(maxLookbackPointLimit.value, priceViewActive.value
-    ? ui.priceMaxPoints
-    : ui.instrumentMaxPoints),
+  get: () => priceViewActive.value
+    ? Math.round(ui.priceLookbackSeconds / historyInterval.value) + 1
+    : ui.instrumentMaxPoints,
   set: value => {
-    if (priceViewActive.value) ui.priceMaxPoints = value;
+    if (priceViewActive.value) ui.priceLookbackSeconds = (value - 1) * historyInterval.value;
     else ui.instrumentMaxPoints = value;
   },
 });
@@ -165,12 +181,11 @@ const maxPointsToFetch = computed(() => {
   const value = Math.floor(Number(historyPointLimit.value));
   if (!Number.isFinite(value)) return DEFAULT_LOOKBACK_POINT_LIMIT;
   return Math.max(
-    MIN_LOOKBACK_POINT_LIMIT,
+    minLookbackPointLimit.value,
     Math.min(maxLookbackPointLimit.value, value),
   );
 });
 
-const historyInterval = computed(() => RESOLUTION_CONFIG[ui.resolutionKey].interval_seconds);
 const historySpan = computed(() => historyInterval.value * (maxPointsToFetch.value - 1));
 const automaticIndexSampling = computed(() => indexSamplingForPeriod(historySpan.value));
 const overviewIndexOptions = computed(() => [
@@ -516,6 +531,15 @@ const breakEvenTracks = computed(() => {
     if (a.optionType === b.optionType) return 0;
     return a.optionType === "call" ? -1 : 1;
   });
+});
+
+const visibleTracks = computed(() => {
+  const tracks = breakEvenTracks.value;
+  const spot = latestSpot.value;
+  if (!overviewPriceActive.value || !strikeRangePercent.value || !Number.isFinite(spot)) return tracks;
+
+  const maxDistance = spot * strikeRangePercent.value / 100;
+  return tracks.filter(track => Math.abs(track.strike - spot) <= maxDistance);
 });
 
 const maturitySnapshots = computed(() => {
@@ -925,13 +949,22 @@ watch(
           <button type="button" class="segment" :aria-pressed="detailView === 'probability'" @click="detailView = 'probability'">Probability</button>
         </div>
 
+        <StyledSelectMenu
+          v-if="overviewPriceActive"
+          id="strike-range"
+          v-model="strikeRangePercent"
+          toolbar
+          label="Strikes"
+          :options="STRIKE_RANGE_OPTIONS"
+        />
+
         <div id="short-leg-toolbar" />
         <button v-if="selectedInstrument" class="segment" type="button" @click="selectedInstrument = null">Back to overview</button>
 
         <div class="toolbarActions">
           <HistoryPeriodPicker
             :model-value="maxPointsToFetch"
-            :min-points="MIN_LOOKBACK_POINT_LIMIT"
+            :min-points="minLookbackPointLimit"
             :max-points="maxLookbackPointLimit"
             :interval-seconds="historyInterval"
             :end-ts="historyEndTs"
@@ -963,7 +996,7 @@ watch(
         v-model:selected-instrument="selectedInstrument"
         :detail-view="detailView"
         :overview-metric="overviewMetric"
-        :tracks="breakEvenTracks"
+        :tracks="visibleTracks"
         :maturity-snapshots="maturitySnapshots"
         :index-data="chartIndexData"
         :index-projected-data="chartIndexProjectedData"

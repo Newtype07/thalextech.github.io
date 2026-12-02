@@ -45,28 +45,25 @@ const clearSelection = () => { selectedInstrument.value = null; };
 const CHART_FONT_FAMILY = '"Helvetica Neue", Helvetica, -apple-system, sans-serif';
 const formatPrice = d3.format(",.0f");
 const formatProb = d3.format(".1%");
-const winBrightness = d3.scalePow().exponent(0.55).domain([0, 1]).clamp(true);
-const probabilityStops = [0, 0.05, 0.15, 0.30, 0.45, 1];
+const probabilityStops = [0, 0.01, 0.05, 0.12, 0.25, 0.4, 1];
 const probabilityColorScale = colors => d3.scaleLinear(probabilityStops, colors)
   .interpolate(d3.interpolateLab)
   .clamp(true);
 const putProbabilityColor = probabilityColorScale([
-  "#b96570", "#d46d79", "#f47784", "#ff928d", "#ffb4a1", "#ffe4d9",
+  "#b35156", "#b95456", "#c45958", "#cd615a", "#d0685d", "#d87164", "#dc8c75",
 ]);
 const callProbabilityColor = probabilityColorScale([
-  "#3d936e", "#36ad7b", "#35cc89", "#54e99d", "#93f8b8", "#dcffea",
+  "#2d8c64", "#2e9568", "#2f9b6c", "#36a672", "#3caf79", "#49bb82", "#6ac594",
 ]);
-const putLevelColor = d3.interpolateRgb("#6c3a3b", "#bb6961");
-const callLevelColor = d3.interpolateRgb("#2b6048", "#4ba774");
-const priceLabelColor = "#f5f5f7";
+const indexStrokeForDensity = (pointCount, plotWidth) => {
+  const pixelsPerStep = plotWidth / Math.max(1, pointCount - 1);
+  return Math.min(1.7, 0.8 + 0.6 * pixelsPerStep);
+};
+const priceLabelColor = "#e3e4e7";
 
 const winColor = (optionType, probability) => {
-  if (!Number.isFinite(probability)) return "#acaeb5";
+  if (!Number.isFinite(probability)) return "#a0a2a8";
   return (optionType === "put" ? putProbabilityColor : callProbabilityColor)(probability);
-};
-const levelColor = (optionType, probability) => {
-  if (!Number.isFinite(probability)) return "#555861";
-  return (optionType === "put" ? putLevelColor : callLevelColor)(winBrightness(probability));
 };
 const timeToExpiry = computed(() => {
   const valuationTs = props.forwardSnapshot?.ts;
@@ -191,7 +188,7 @@ const selectedWinningPriceLevels = computed(() => {
       id: "average-winning-price",
       value,
       label: `AWP = ${formatPrice(value)}`,
-      color: levelColor(track.optionType, selectedWinProbability.value),
+      color: winColor(track.optionType, selectedWinProbability.value),
       labelColor: priceLabelColor,
       tooltip: getWinningPriceTooltip(track),
     });
@@ -212,6 +209,7 @@ const selectedWinningPriceLevels = computed(() => {
 const overviewLevels = computed(() => props.tracks.map(track => {
   const probability = getWinProbability(track);
   const probabilityText = Number.isFinite(probability) ? formatProb(probability) : "n/a";
+  const color = winColor(track.optionType, probability);
   const showAwp = props.overviewMetric === "awp";
   const value = showAwp ? getWinningPrice(track) : track.currentBreakEven;
   const priceText = `${track.optionType === "put" ? "P" : "C"} ${formatPrice(track.strike)} · ${formatPrice(value)}`;
@@ -222,11 +220,11 @@ const overviewLevels = computed(() => props.tracks.map(track => {
     labelColor: priceLabelColor,
     labelSegments: [
       { text: priceText },
-      { text: " · ", color: "#9599a2" },
-      { text: probabilityText, color: winColor(track.optionType, probability) },
+      { text: " · ", color: "#8c9099" },
+      { text: probabilityText, color },
     ],
     tooltip: `${showAwp ? "AWP" : "BE"} ${formatPrice(value)} · P(win) ${probabilityText}\n\n${showAwp ? getWinningPriceTooltip(track) : getBreakEvenTooltip(track)}\n\n${getWinProbabilityTooltip(track)}`,
-    color: levelColor(track.optionType, probability),
+    color,
     opacity: 1,
   };
 }).filter(level => Number.isFinite(level.value)));
@@ -375,7 +373,7 @@ function render() {
     .curve(d3.curveBasis);
   g.append("path").datum(visibleIndex)
     .attr("class", "historicalIndexLine").attr("fill", "none")
-    .attr("stroke", "#858b94").attr("stroke-width", 2)
+    .attr("stroke", "#858b94").attr("stroke-width", indexStrokeForDensity(visibleIndex.length, innerWidth))
     .attr("stroke-linecap", "round").attr("stroke-linejoin", "round")
     .attr("pointer-events", "none").attr("d", historicalIndexLine);
   if (visibleIndex.length === 1) {
@@ -478,8 +476,8 @@ onUnmounted(() => resizeObserver?.disconnect());
       :actual-data="indexData"
       :projected-data="indexProjectedData"
       :break-even-levels="overviewLevels"
-      :break-even-stroke-width="1.25"
-      :index-stroke-width="2"
+      :break-even-stroke-width="1"
+      :index-stroke-width="indexStrokeForDensity"
       :index-curve="d3.curveNatural"
       :current-index="spotPrice"
       :expiry-ts="expiryTs"
@@ -503,12 +501,12 @@ onUnmounted(() => resizeObserver?.disconnect());
       :break-even-high-label="spreadMetrics ? 'Spread BE' : 'BE'"
       :break-even-low-tooltip="selectedBreakEvenTooltip"
       :break-even-high-tooltip="selectedBreakEvenTooltip"
-      :break-even-stroke-color="levelColor(selectedTrack.optionType, selectedWinProbability)"
+      :break-even-stroke-color="winColor(selectedTrack.optionType, selectedWinProbability)"
       :break-even-label-color="priceLabelColor"
       :reference-levels="selectedWinningPriceLevels"
       price-labels-on-right
       :break-even-stroke-width="1.5"
-      :index-stroke-width="2"
+      :index-stroke-width="indexStrokeForDensity"
       :index-curve="d3.curveNatural"
       :current-index="spotPrice"
       :expiry-ts="expiryTs"

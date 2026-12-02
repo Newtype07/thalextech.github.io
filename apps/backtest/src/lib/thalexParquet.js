@@ -134,13 +134,34 @@ const fetchJson = async (url, missingMessage, options) => {
   return response.json();
 };
 
-const cachedPreparedShard = async (url, missingMessage) => {
+const fetchPreparedShard = async (url, hour, bucketKey) => {
+  let response = await fetch(url);
+  for (const backoffMs of [250, 1_000]) {
+    if (![429, 500, 502, 503, 504].includes(response.status)) break;
+    const retryAfter = response.headers.get("Retry-After");
+    const retryAfterMs = retryAfter == null ? NaN : /^\d+$/.test(retryAfter)
+      ? Number(retryAfter) * 1_000
+      : Date.parse(retryAfter) - Date.now();
+    const delayMs = Number.isFinite(retryAfterMs) ? Math.max(0, retryAfterMs) : backoffMs;
+    if (delayMs > 5_000) break;
+    await response.body?.cancel();
+    if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    response = await fetch(url, { cache: "reload" });
+  }
+  if (!response.ok) {
+    const problem = response.status === 404 ? "Missing" : "Unable to load";
+    throw new Error(`${problem} prepared data for hour ${hour}, DTE ${bucketKey} (HTTP ${response.status})`);
+  }
+  return response.json();
+};
+
+const cachedPreparedShard = async (url, hour, bucketKey) => {
   const cached = preparedShardCache.get(url)?.deref?.();
   if (cached) return cached;
   if (!preparedShardLoads.has(url)) {
     preparedShardLoads.set(
       url,
-      fetchJson(url, missingMessage)
+      fetchPreparedShard(url, hour, bucketKey)
         .then((payload) => {
           if (typeof WeakRef === "function") {
             preparedShardCache.set(url, new WeakRef(payload));
@@ -259,7 +280,8 @@ export async function loadThalexHistory({
       const filename = preparedFilename(hour, bucket.key);
       const payload = await cachedPreparedShard(
         dataUrl(dataRoot, filename),
-        `Missing prepared data for hour ${hour}, DTE ${bucket.key}`,
+        hour,
+        bucket.key,
       );
       const decoded = decodePreparedShard({
         payload,

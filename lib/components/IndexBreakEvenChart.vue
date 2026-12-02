@@ -26,7 +26,7 @@ const props = defineProps({
   breakEvenWinProbability: { type: Number, default: null },
   breakEvenWinProbabilityTooltip: { type: String, default: "Model probability of expiring beyond the break-even price: above for calls, below for puts." },
   breakEvenStrokeWidth: { type: Number, default: 2 },
-  indexStrokeWidth: { type: Number, default: 1.75 },
+  indexStrokeWidth: { type: [Number, Function], default: 1.75 },
   indexCurve: { type: Function, default: d3.curveBasis },
   currentIndex: { type: Number, default: null },
   currentIndexTooltip: { type: String, default: "Current — latest available closing price of the underlying index in the loaded history. This is the spot-price input to the chart." },
@@ -350,11 +350,15 @@ function render() {
     .y((d) => y(d.value))
     .curve(props.indexCurve);
 
+  const indexStrokeWidth = typeof props.indexStrokeWidth === "function"
+    ? props.indexStrokeWidth(actual.length, Math.abs(x(lastActualDate) - x(actual[0].date)))
+    : props.indexStrokeWidth;
+
   g.append("path")
     .datum(actual)
     .attr("fill", "none")
     .attr("stroke", "#f5f5f7")
-    .attr("stroke-width", props.indexStrokeWidth)
+    .attr("stroke-width", indexStrokeWidth)
     .attr("stroke-linecap", "round")
     .attr("stroke-linejoin", "round")
     .attr("d", line);
@@ -374,7 +378,7 @@ function render() {
       .attr("clip-path", `url(#${projectionClipId})`)
       .attr("fill", "none")
       .attr("stroke", "#f5f5f7")
-      .attr("stroke-width", props.indexStrokeWidth)
+      .attr("stroke-width", indexStrokeWidth)
       .attr("stroke-linecap", "round")
       .attr("stroke-linejoin", "round")
       .attr("stroke-dasharray", "6,4")
@@ -672,7 +676,7 @@ function render() {
     .attr("text-anchor", (label) => label.textAnchor)
     .attr("dominant-baseline", props.priceLabelsOnRight ? "middle" : null)
     .attr("fill", (label) => label.color)
-    .style("font-size", props.minimalAxes ? width < 560 ? "11px" : "12px" : "14px")
+    .style("font-size", props.minimalAxes ? width < 560 ? "11px" : "13px" : "14px")
     .style("font-family", CHART_FONT_FAMILY)
     .attr("paint-order", "stroke")
     .attr("stroke", props.backgroundColor)

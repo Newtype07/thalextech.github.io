@@ -125,6 +125,43 @@ test("history shards load concurrently while preserving hour order", async () =>
   }
 });
 
+test("a temporary HTTP failure on a maturity shard is retried", async (t) => {
+  const filename = "prepared_1h_h04utc_dte075-135.json";
+  const attempts = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("prepared_manifest.json")) {
+      return Response.json({
+        ...manifest,
+        dteBuckets: [
+          { key: "000-075", minExclusive: 0, maxInclusive: 75 },
+          { key: "075-135", minExclusive: 75, maxInclusive: 135 },
+        ],
+      });
+    }
+    if (url.endsWith(filename)) {
+      attempts.push(options?.cache);
+      if (attempts.length === 1) {
+        return new Response(null, { status: 503, headers: { "Retry-After": "0" } });
+      }
+    }
+    return Response.json({
+      schema: "thalex-option-backtest",
+      version: THALEX_ARTIFACT_VERSION,
+      hourlyOffset: 4,
+      quotes: [[100, [[0, 4_000, 0.55, 5_100]]]],
+    });
+  });
+  const loaded = await loadThalexHistory({
+    start: new Date(0),
+    end: new Date(1_000_000),
+    hourlyOffsets: [4],
+    maxDteDays: 90,
+    dataRoot: "test/retry-maturity-shard",
+  });
+  assert.equal(loaded.quoteSnapshots.length, 2);
+  assert.deepEqual(attempts, [undefined, "reload"]);
+});
+
 test("maturity buckets fetch only the additional DTE band", async () => {
   const originalFetch = globalThis.fetch;
   const requestedFiles = [];

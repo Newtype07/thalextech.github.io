@@ -1544,7 +1544,7 @@ onUnmounted(() => {
             </div>
             <div v-if="!holdsUnderlying && ui.hedgeMode === 'tolerance'" class="inst-field">
               <span class="inst-label">Delta tolerance</span>
-              <div class="inst-choices" role="group" aria-label="Hedge delta tolerance">
+              <div class="inst-choices hedgeDeltaChoices" role="group" aria-label="Hedge delta tolerance">
                 <button v-for="tolerance in HEDGE_TOLERANCE_OPTIONS" :key="tolerance" type="button" class="inst-choice"
                   :class="{ active: ui.hedgeDeltaTolerance === tolerance }" :aria-pressed="ui.hedgeDeltaTolerance === tolerance"
                   :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaTolerance = tolerance">±{{ tolerance }}</button>
@@ -1552,7 +1552,7 @@ onUnmounted(() => {
             </div>
             <div v-else-if="!holdsUnderlying && ui.hedgeMode === 'threshold'" class="inst-field">
               <span class="inst-label">Delta threshold</span>
-              <div class="inst-choices" role="group" aria-label="Hedge delta threshold">
+              <div class="inst-choices hedgeDeltaChoices" role="group" aria-label="Hedge delta threshold">
                 <button v-for="threshold in HEDGE_TOLERANCE_OPTIONS" :key="threshold" type="button" class="inst-choice"
                   :class="{ active: ui.hedgeDeltaThreshold === threshold }" :aria-pressed="ui.hedgeDeltaThreshold === threshold"
                   :disabled="!ui.hedgeEnabled" @click="ui.hedgeDeltaThreshold = threshold">±{{ threshold }}</button>
@@ -3500,6 +3500,11 @@ onUnmounted(() => {
 @media(prefers-reduced-motion: reduce) { .toolbarChoices-enter-active, .toolbarChoices-leave-active, .toolbarChoices .inst-choice { transition: none; } }
 .toolbarChoices .inst-choices.hourChoices { display: grid; grid-template-columns: repeat(6, max-content); gap: 4px 12px; }
 #entry-choices .hourChoices { column-gap: min(20px, 6%); }
+.toolbarChoices .inst-choices.hedgeDeltaChoices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-width: 240px;
+}
 .toolbarChoices .hedgeHoursField { align-items: center; }
 .hedgeHoursSlider {
   display: grid;
