@@ -95,6 +95,22 @@ test("sparse history renders selected stages, separates labels and preserves mis
     await nextTick();
     assert.equal(root.querySelector(".history-cloud"), cloud, "returning to Scatter retains its cached history");
 
+    const ticks = () => [...root.querySelectorAll(".vol-ticks .tick")]
+      .map(tick => [tick.textContent, tick.getAttribute("transform")]);
+    const lineTicks = ticks();
+    state.history = [...history,
+      { expiry: expiries[0], ts: end + 1, iv: 0.95 },
+      { expiry: expiries[1], ts: end + 1, iv: 0.21 },
+    ];
+    await nextTick();
+    assert.deepEqual(ticks(), lineTicks, "historical outliers do not move the scale fitted to IV and RV");
+    assert.equal(cloud.querySelectorAll("circle").length, history.length, "only in-range observations are shown");
+    assert.equal(cloud.querySelector("path"), null, "off-scale observations leave no edge markers");
+    state.current = [];
+    state.realized = [];
+    await nextTick();
+    assert.equal(cloud.querySelectorAll("circle").length, history.length + 2, "history is fully shown while both curves are absent");
+
     Object.defineProperty(root.querySelector(".chart-scroll"), "clientWidth", { value: 390 });
     state.view = "iv";
     state.expiries = Array.from({ length: 10 }, (_, index) => end + (index + 1) * 86400);

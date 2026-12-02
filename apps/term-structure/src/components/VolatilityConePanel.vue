@@ -29,7 +29,6 @@ async function load() {
 watch(() => props.asset, load, { immediate: true });
 onBeforeUnmount(() => controller?.abort());
 const cone = computed(() => buildVolatilityCone({ data: data.value, current: props.current, asOf: props.asOf ?? historyAsOf.value, lookback: lookback.value }));
-const date = ts => ts == null ? "Unavailable" : new Date(ts * 1000).toISOString().replace("T", " ").replace(":00.000Z", " UTC");
 </script>
 
 <template>
@@ -40,20 +39,10 @@ const date = ts => ts == null ? "Unavailable" : new Date(ts * 1000).toISOString(
     </Teleport>
     <p v-if="loading" role="status">Loading Parquet volatility history…</p>
     <p v-else-if="error" role="alert">{{ error }}</p>
-    <template v-else-if="data">
-      <VolatilityConeChart :points="cone.points" />
-      <p class="coneKey">Solid latest · Dashed median · Whiskers historical range</p>
-      <details class="coneSources">
-        <summary>Data sources</summary>
-        <p>ATM live marks · {{ cone.window.stepSeconds === 3600 ? 'hourly' : 'daily' }} historical closes · Parquet IV through {{ date(data.sourceThrough.marks) }} · RV through {{ date(data.sourceThrough.index) }}</p>
-        <p>Historical samples: {{ date(cone.window.from) }} (exclusive) – {{ date(cone.window.to) }}.</p>
-      </details>
-    </template>
+    <VolatilityConeChart v-else-if="data" :points="cone.points" />
   </section>
 </template>
 
 <style scoped>
 .conePanel { margin: 0 clamp(12px, 2.5vw, 36px) 16px; color: #898e97; font-size: 12px; line-height: 1.6; }
-.coneSources { margin-top: 14px; }
-.coneKey { margin: 0; text-align: center; }
 </style>

@@ -1,6 +1,7 @@
 <script setup>
 import * as d3 from "d3";
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { priceLabelPositions } from "../../../../lib/price-label-positions.js";
 
 const props = defineProps({ points: { type: Array, required: true } });
 const host = ref(null);
@@ -20,9 +21,17 @@ onUnmounted(() => observer?.disconnect());
 
 const percent = d3.format(".1%");
 const exactPercent = d3.format(".2%");
+const historicalCurves = [
+  { field: "p10", label: "P10", stroke: "#4b4e56" },
+  { field: "p25", label: "P25", stroke: "#70747d" },
+  { field: "p75", label: "P75", stroke: "#70747d" },
+  { field: "p90", label: "P90", stroke: "#4b4e56" },
+  { field: "median", label: "Median", stroke: "#a9abb6", dash: "4 4" },
+  { field: "average", label: "Average", stroke: "#858b94", dash: "1 3" },
+];
 const views = [
-  { key: "implied", current: "currentIv", label: "Implied volatility" },
-  { key: "realized", current: "currentRealized", label: "Realized volatility" },
+  { key: "implied", current: "currentIv", label: "Implied volatility", latestLabel: "Latest IV" },
+  { key: "realized", current: "currentRealized", label: "Realized volatility", latestLabel: "Latest RV" },
 ];
 const panels = computed(() => views.map(view => ({
   ...view,
@@ -36,7 +45,7 @@ const layout = computed(() => {
   const width = stacked.value ? hostWidth.value : (hostWidth.value - panelGap) / 2;
   const height = stacked.value ? 320 : 480;
   const bottom = height - 38;
-  const x = d3.scalePoint(props.points.map(point => point.tenorDays), [48, width - 58]);
+  const x = d3.scalePoint(props.points.map(point => point.tenorDays), [48, width - 108]);
   const values = panels.value.flatMap(panel => panel.points.flatMap(point =>
     [point.sample.min, point.sample.max, point.current],
   )).filter(Number.isFinite);
@@ -57,14 +66,24 @@ function curve(points, value) {
     .x(point => x(point.tenor))
     .y(point => y(value(point)))(points);
 }
-const median = point => point.sample.median;
 const current = point => point.current;
 const hasData = point => point.sample.count > 0 || Number.isFinite(point.current);
+function endLabels({ points, latestLabel }) {
+  const { x, y, bottom } = layout.value;
+  const labels = historicalCurves.flatMap(({ field, label }) => {
+    const last = points.findLast(point => Number.isFinite(point.sample[field]));
+    return last ? [{ label: `${label} ${percent(last.sample[field])}`, x: x(last.tenor), y: y(last.sample[field]), color: "#898e97" }] : [];
+  });
+  const latest = points.findLast(point => Number.isFinite(point.current));
+  if (latest) labels.push({ label: `${latestLabel} ${percent(latest.current)}`, x: x(latest.tenor), y: y(latest.current), color: "#f5f5f7" });
+  const positions = priceLabelPositions(labels.map(label => label.y), 46, bottom, 13);
+  return labels.map((label, index) => ({ ...label, labelY: positions[index] }));
+}
 function describe(point) {
   const { sample, tenor, current } = point;
   const latest = Number.isFinite(current) ? exactPercent(current) : "Unavailable";
   const historical = sample.count
-    ? `Historical range ${exactPercent(sample.min)} to ${exactPercent(sample.max)}, median ${exactPercent(sample.median)}.`
+    ? `Historical range ${exactPercent(sample.min)} to ${exactPercent(sample.max)}. ${historicalCurves.map(({ field, label }) => `${label} ${exactPercent(sample[field])}`).join(", ")}.`
     : "Historical range unavailable.";
   return `${tenor}D · Latest ${latest}. ${historical} ${sample.count} of ${sample.expectedCount} samples.`;
 }
@@ -73,7 +92,7 @@ function describe(point) {
 <template>
   <div ref="host" class="coneCharts" :class="{ stacked }">
     <svg v-for="panel in panels" :key="panel.key" :viewBox="`0 0 ${layout.width} ${layout.height}`"
-      role="group" :aria-label="`${panel.label} by tenor, with latest values and historical ranges`">
+      role="group" :aria-label="`${panel.label} by tenor, with latest values, historical ranges, and percentile curves`">
       <text class="paneLabel" x="48" y="24">{{ panel.label }}</text>
       <template v-if="panel.points.some(hasData)">
         <text v-for="tick in layout.y.ticks(3)" :key="tick" class="tick"
@@ -91,13 +110,17 @@ function describe(point) {
           </g>
           <circle v-if="Number.isFinite(point.current)" :cy="layout.y(point.current)" r="2.8" fill="#f5f5f7" />
         </g>
-        <path :d="curve(panel.points, median)" fill="none" stroke="#a9abb6" stroke-width="1"
-          stroke-dasharray="4 4" pointer-events="none" />
+        <path v-for="{ field, label, stroke, dash } in historicalCurves" :key="field"
+          :data-percentile="field.startsWith('p') ? label : null" :stroke-dasharray="dash"
+          :d="curve(panel.points, point => point.sample[field])" fill="none" :stroke="stroke" stroke-width="0.8"
+          pointer-events="none" />
         <path :d="curve(panel.points, current)" fill="none" stroke="#f5f5f7" stroke-width="1.5" pointer-events="none" />
 
-        <text v-for="point in panel.points.filter(p => Number.isFinite(p.current)).slice(-1)" :key="point.tenor"
-          class="coneLatest" :x="Math.min(layout.width - 6, layout.x(point.tenor) + 52)" :y="layout.y(point.current) - 9"
-          text-anchor="end">{{ percent(point.current) }}</text>
+        <g v-for="label in endLabels(panel)" :key="label.label" pointer-events="none">
+          <path :d="`M${label.x + 4},${label.y}L${label.x + 12},${label.labelY}`" fill="none" stroke="#555961" stroke-width="0.7" />
+          <text class="coneEndLabel" :x="label.x + 15" :y="label.labelY"
+            :fill="label.color" dominant-baseline="middle">{{ label.label }}</text>
+        </g>
       </template>
       <text v-else class="tick" x="50%" y="50%" text-anchor="middle">No observations</text>
     </svg>
@@ -110,7 +133,7 @@ function describe(point) {
 svg { display: block; width: 100%; }
 .paneLabel { fill: #e3e4e7; font-size: 13px; }
 .tick { fill: #898e97; font-size: 11px; }
-.coneLatest { fill: #f5f5f7; font-size: 11px; paint-order: stroke; stroke: #000; stroke-width: 4; }
+.coneEndLabel { font-size: 11px; paint-order: stroke; stroke: #000; stroke-width: 4; }
 .coneObservation:focus-visible { outline: none; }
 .coneObservation:focus-visible > rect { stroke: #898e97; stroke-dasharray: 2 3; }
 </style>

@@ -61,7 +61,7 @@ function draw() {
   const minWidth = props.expiries.length * 38 + (linesMode ? 150 : 155);
   const W = Math.max(host?.clientWidth || 1280, minWidth);
   const H = host?.clientHeight || 600;
-  const margin = { top: 48, right: linesMode ? 30 : 105, bottom: 44, left: linesMode ? 112 : 48 };
+  const margin = { top: linesMode ? 48 : 28, right: linesMode ? 30 : 105, bottom: 44, left: linesMode ? 112 : 48 };
   const plottedHistory = linesMode
     ? props.snapshots.flatMap(snapshot => snapshot.points.filter(Boolean))
     : props.history;
@@ -121,21 +121,17 @@ function draw() {
   const x = d3
     .scalePoint(expiries, [margin.left, W - margin.right])
     .padding(0.48);
-  const [lo, hi] = d3.extent(
-    [
-      ...plottedCurrent,
-      ...plottedHistory,
-      ...props.realized.filter((p) => p.iv != null),
-    ],
-    (p) => p.iv,
-  );
-  const pad = Math.max((hi - lo) * 0.14, 0.015);
+  const linePoints = linesMode ? plottedHistory : plottedCurrent;
+  const lineValues = [...linePoints, ...props.realized].map(point => point.iv).filter(Number.isFinite);
+  // The scatter cloud provides context. Only use its range before either line is available.
+  const [lo, hi] = lineValues.length ? d3.extent(lineValues) : d3.extent(plottedHistory, point => point.iv);
+  const pad = Math.max((hi - lo) * (linesMode ? 0.14 : 0.1), 0.015);
   const y = d3
     .scaleLinear(
       [Math.max(0, lo - pad), hi + pad],
       [H - margin.bottom, margin.top],
-    )
-    .nice(6);
+    );
+  if (linesMode) y.nice(6);
   const maxTicks = Math.max(2, Math.min(7, Math.floor((W - margin.left - margin.right) / 80)));
   const expiryTicks = expiries.length <= maxTicks ? expiries
     : Array.from({ length: maxTicks }, (_, i) =>
@@ -165,24 +161,25 @@ function draw() {
       jitterWidth;
     const scaleKey = JSON.stringify([expiries, x.range(), y.domain(), y.range(), props.view]);
     if (renderedHistory !== props.history || historyScaleKey !== scaleKey) {
-      const dots = historyLayer
+      const [minIv, maxIv] = y.domain();
+      const isOutside = point => point.iv < minIv || point.iv > maxIv;
+      const describeObservation = (p) =>
+        `${periodLabel(p.expiry)} · ${(p.iv * 100).toFixed(2)}%\nHourly close: ${stamp(new Date(p.ts * 1000))}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`;
+      const dotX = point => x(point.expiry) + jitter(point);
+      historyLayer
         .selectAll("circle")
-        .data(props.history, p => `${p.expiry}:${p.ts}`)
+        .data(props.history.filter(point => !isOutside(point)), p => `${p.expiry}:${p.ts}`)
         .join(enter => {
           const circle = enter.append("circle");
           circle.append("title");
           return circle;
         })
-        .attr("cx", (p) => x(p.expiry) + jitter(p))
+        .attr("cx", dotX)
         .attr("cy", (p) => y(p.iv))
         .attr("r", 1.8)
         .attr("fill", "#ffffff")
-        .attr("fill-opacity", 0.16);
-      dots.select("title")
-        .text(
-          (p) =>
-            `${periodLabel(p.expiry)} · ${(p.iv * 100).toFixed(2)}%\nHourly close: ${stamp(new Date(p.ts * 1000))}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`,
-        );
+        .attr("fill-opacity", 0.16)
+        .select("title").text(describeObservation);
       renderedHistory = props.history;
       historyScaleKey = scaleKey;
     }

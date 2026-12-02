@@ -179,18 +179,15 @@ const copyIvRvImage = () => copyRenderedChartToClipboard(exportIvRvPng);
         :save="() => exportIvRvPng()" :copy="copyIvRvImage" />
     </Teleport>
     <p v-if="ivRvError" role="alert">{{ ivRvError }}</p>
-    <IvRvChart v-else ref="ivRvChartRef" class="historyChart" :rows="ivRvRows" :loading="ivRvLoading" :show-index="ivRvShowIndex" />
-    <details v-if="ivRvRows.length" class="ivRvMethod">
-      <summary>Data sources</summary>
-      <p>Hourly Parquet history · opening ATM IV · {{ ivRvTenor }}D {{ ivRvAlignForward ? 'subsequent' : 'trailing' }} Parkinson RV · annualized, 365.25 days</p>
-    </details>
+    <IvRvChart v-else ref="ivRvChartRef" class="historyChart" :rows="ivRvRows" :loading="ivRvLoading"
+      :show-index="ivRvShowIndex" />
   </section>
 </template>
 
 <style scoped>
 .ivRvPanel { padding: 0 22px 12px; }
 .historyChart { height: max(360px, calc(100dvh - 164px)); }
-.ivRvMethod, p { color: #70767d; font-size: 12px; }
+p { color: #70767d; font-size: 12px; }
 .ivRvPeriod .pillLabel { color: #898e97; }
 .periodChoices {
   position: absolute;

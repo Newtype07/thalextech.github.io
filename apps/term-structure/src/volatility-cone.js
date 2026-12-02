@@ -98,8 +98,9 @@ function distribution(points, expectedCount) {
   return { count: clean.length, expectedCount, coverage: expectedCount ? clean.length / expectedCount : 0,
     from: clean.length ? Math.min(...clean.map(p => p.ts)) : null,
     to: clean.length ? Math.max(...clean.map(p => p.ts)) : null,
-    min: quantile(0), p05: quantile(0.05), p25: quantile(0.25), median: quantile(0.5),
-    p75: quantile(0.75), p95: quantile(0.95), max: quantile(1),
+    min: quantile(0), p05: quantile(0.05), p10: quantile(0.1), p25: quantile(0.25), median: quantile(0.5),
+    p75: quantile(0.75), p90: quantile(0.9), p95: quantile(0.95), max: quantile(1),
+    average: clean.length ? clean.reduce((sum, point) => sum + point.iv, 0) / clean.length : null,
     clampedCount: clean.filter(p => p.clamped).length };
 }
 

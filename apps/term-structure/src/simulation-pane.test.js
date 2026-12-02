@@ -760,7 +760,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
           return { ok: true, json: async () => ({
             schema: "thalex-iv-rv", version: 2, tenors: [7, 14, 30],
             rows: Array.from({ length: 24 * 220 }, (_, i) => [day - (24 * 220 - i) * 3600, 100, 102, 98, 101,
-              [7, 14, 30].map(() => [coin === "ETH" ? 0.7 : 0.5])]),
+              [7, 14, 30].map(() => [coin === "ETH" ? 0.7 : i < 24 * 110 ? 0.2 : 0.5])]),
           }) };
         }
         if (url.pathname.endsWith("manifest.json")) return { ok: true, json: async () => ({
@@ -815,6 +815,14 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     assert.equal(button("Volatility cone").getAttribute("aria-selected"), "true");
     assert.equal(root().querySelector("#panel-curve").style.display, "none");
     assert.equal(root().querySelectorAll("#panel-cone svg").length, 2);
+    for (const chart of root().querySelectorAll("#panel-cone svg")) {
+      assert.deepEqual([...chart.querySelectorAll("path[data-percentile]")].map(path => path.dataset.percentile),
+        ["P10", "P25", "P75", "P90"]);
+      assert.deepEqual([...chart.querySelectorAll(".coneEndLabel")].slice(0, 6)
+        .map(label => label.textContent.replace(/ [\d.]+%$/, "")),
+        ["P10", "P25", "P75", "P90", "Median", "Average"]);
+    }
+    assert.match(root().querySelector("#panel-cone svg[aria-label^='Realized volatility']").textContent, /Latest RV 40\.0%/);
     assert.equal(root().querySelector("#panel-cone table"), null);
     assert.match(root().querySelector("#panel-cone .coneObservation[aria-label*='Historical range']").getAttribute("aria-label"), /50.00%/);
     assert.match(root().querySelector("#panel-cone svg[aria-label^='Realized volatility'] .coneObservation").getAttribute("aria-label"), /40.00%/);
@@ -828,7 +836,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     };
     await selectToolbarOption("cone-lookback", "1 month");
     assert.equal(viewControls.querySelector("#cone-lookback .pillValue").textContent, "1 month");
-    assert.match(root().querySelector("#panel-cone").textContent, /hourly historical closes/);
+    assert.equal(root().querySelector("#panel-cone details"), null);
     assert.equal(coneRequests, 1, "lookback changes reuse the full Parquet sample");
     assert.equal(chainRequests, 1, "opening the cone does not refetch market data");
     button("Term structure").click();
@@ -843,7 +851,11 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     assert.equal(chainRequests, 1, "opening IV/RV does not refetch the market");
     const ivRvPanel = root().querySelector("#panel-iv-rv");
     assert.ok(ivRvPanel.querySelector("svg path"), "historical IV/RV lines render");
-    assert.match(ivRvPanel.textContent, /Parkinson RV/);
+    assert.equal(ivRvPanel.querySelector("details"), null);
+    assert.match(ivRvPanel.querySelector(".series-endpoints").textContent, /RV [\d.]+%/);
+    assert.equal(ivRvPanel.querySelector(".vol-ticks"), null);
+    assert.deepEqual([...ivRvPanel.querySelectorAll(".volatility-extrema text")].map(node => node.textContent.split(" ")[0]),
+      ["High", "Low"]);
     assert.equal(toolbar.querySelector('button[aria-label="Save PNG"]').disabled, false);
     assert.equal(toolbar.querySelector('button[aria-label="Copy image to clipboard"]').disabled, false);
     await selectToolbarOption("iv-rv-tenor", "14D");
@@ -853,8 +865,15 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(viewControls.querySelector("#iv-rv-tenor .pillValue").textContent, "14D");
     assert.equal(viewControls.querySelector("#iv-rv-sampling .pillValue").textContent, "4h");
-    assert.match(ivRvPanel.querySelector(".series-endpoints").textContent, /ATM IV.*RV.*Index/);
-    assert.match(ivRvPanel.textContent, /14D subsequent Parkinson RV/);
+    assert.match(ivRvPanel.querySelector(".series-endpoints").textContent, /IV [\d.]+%RV [\d.]+%Index/);
+    const upperSpread = ivRvPanel.querySelector('[data-spread="rv-above"]');
+    const lowerSpread = ivRvPanel.querySelector('[data-spread="iv-above"]');
+    assert.ok(upperSpread.getAttribute("d") && lowerSpread.getAttribute("d"), "paired observations render both spread fills");
+    assert.ok(+upperSpread.getAttribute("fill-opacity") > +lowerSpread.getAttribute("fill-opacity"));
+    const indexStrip = ivRvPanel.querySelector(".index-strip");
+    const volPathYs = path => [...path.getAttribute("d").matchAll(/[ML][\d.]+,([\d.]+)/g)].map(match => Number(match[1]));
+    assert.ok(Math.min(...volPathYs(indexStrip)) > Math.max(...volPathYs(ivRvPanel.querySelector(".volatility-iv"))),
+      "the index is plotted below the volatility curves");
     const openPeriod = async () => {
       viewControls.querySelector(".ivRvPeriod button").click();
       await settle();

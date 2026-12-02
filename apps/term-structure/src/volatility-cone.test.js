@@ -97,12 +97,24 @@ test("cone statistics filter each lookback, keep independent IV/RV counts and do
   assert.equal(p.implied.expectedCount, 31 * 24);
   close(p.implied.median, 0.3);
   close(p.implied.p05, 0.21);
+  close(p.implied.p10, 0.22);
+  close(p.implied.p25, 0.25);
+  close(p.implied.p75, 0.35);
+  close(p.implied.p90, 0.38);
   close(p.implied.p95, 0.39);
   assert.equal(p.realized.min, 0);
   assert.equal(p.impliedRank, 25, "ties receive half weight");
   assert.equal(p.realizedRank, 50);
   assert.equal(cone.currentCurve[0].tenorDays, 30);
   assert.equal(cone.points[0].implied.min, null);
+  assert.equal(cone.points[0].implied.average, null);
+  const skewed = buildVolatilityCone({
+    data: { implied: [row(0, 0.2), row(1, 0.4), row(2, 0.8), row(3, null)] },
+    asOf: ts,
+    lookback: "1m",
+  }).points.find(point => point.tenorDays === 30);
+  close(skewed.implied.median, 0.4);
+  close(skewed.implied.average, 1.4 / 3);
   assert.equal(JSON.stringify(data), original);
   assert.equal(buildVolatilityCone({ data, asOf: ts - DAY }).points.find(p => p.tenorDays === 30).currentRealized, null);
   assert.equal(buildVolatilityCone({ data, asOf: ts, lookback: "1y" }).points.find(p => p.tenorDays === 30).implied.count, 3);

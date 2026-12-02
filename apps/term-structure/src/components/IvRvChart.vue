@@ -13,8 +13,34 @@ const props = defineProps({
 
 const svgRef = ref(null);
 let resizeObserver;
-const colors = { iv: "#f5f5f7", rv: "#a9abb6", index: "#898e97" };
+const colors = { iv: "#f5f5f7", rv: "#999999", index: "#555555" };
 const font = '"Helvetica Neue", Helvetica, -apple-system, sans-serif';
+const percent = d3.format(".1%");
+const compactPrice = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const hasSpread = row => Number.isFinite(row.iv) && Number.isFinite(row.rv);
+const spreads = [
+  { key: "iv-above", label: "IV above RV", edge: Math.min, opacity: 0.11 },
+  { key: "rv-above", label: "RV above IV", edge: Math.max, opacity: 0.26 },
+];
+
+function spreadVertices(rows) {
+  const vertices = [];
+  for (const [index, row] of rows.entries()) {
+    const previous = rows[index - 1];
+    if (previous && hasSpread(previous) && hasSpread(row)) {
+      const before = previous.rv - previous.iv;
+      const after = row.rv - row.iv;
+      if (before * after < 0) {
+        const weight = before / (before - after);
+        const cross = previous.iv + weight * (row.iv - previous.iv);
+        const date = new Date(+previous.date + weight * (row.date - previous.date));
+        vertices.push({ date, iv: cross, rv: cross });
+      }
+    }
+    vertices.push(row);
+  }
+  return vertices;
+}
 
 defineExpose({
   exportPng(options = {}) {
@@ -34,10 +60,11 @@ function render() {
   const host = svgRef.value.parentElement;
   const width = Math.max(280, host?.clientWidth || 1000);
   const height = Math.max(380, host?.clientHeight || 620);
-  const margin = { top: 22, right: width < 500 ? 82 : 100, bottom: 36, left: width < 500 ? 39 : 47 };
+  const margin = { top: 38, right: width < 550 ? 73 : 98, bottom: 36, left: width < 550 ? 39 : 47 };
   const innerWidth = width - margin.left - margin.right;
   const innerHeight = height - margin.top - margin.bottom;
   svg.attr("viewBox", `0 0 ${width} ${height}`);
+  svg.append("rect").attr("width", width).attr("height", height).attr("fill", "#000");
 
   const rows = (props.rows || []).filter((row) => row.date instanceof Date);
   if (!rows.length) {
@@ -48,58 +75,95 @@ function render() {
     return;
   }
 
-  const values = rows.flatMap((row) => [row.iv, row.rv]).filter(Number.isFinite);
-  const extent = d3.extent(values);
-  const pad = Math.max(0.01, (extent[1] - extent[0]) * 0.08);
+  const observations = rows.flatMap(({ date, iv, rv }) =>
+    [iv, rv].filter(Number.isFinite).map(value => ({ date, value })));
+  const low = d3.least(observations, point => point.value);
+  const high = d3.greatest(observations, point => point.value);
+  const pad = Math.max(0.01, ((high?.value ?? 1) - (low?.value ?? 0)) * 0.08);
   const x = d3.scaleUtc().domain(d3.extent(rows, (row) => row.date)).range([0, innerWidth]);
-  const y = d3.scaleLinear().domain([Math.max(0, extent[0] - pad), extent[1] + pad]).nice().range([innerHeight, 0]);
   const indexRows = props.showIndex ? rows.filter((row) => Number.isFinite(row.close)) : [];
+  const volBottom = indexRows.length ? innerHeight * 0.73 : innerHeight;
+  const indexTop = volBottom + 24;
+  const y = d3.scaleLinear()
+    .domain([Math.max(0, (low?.value ?? 0) - pad), (high?.value ?? 1) + pad]).range([volBottom, 0]);
   const indexExtent = d3.extent(indexRows, (row) => row.close);
   const indexPad = indexRows.length ? Math.max(1, (indexExtent[1] - indexExtent[0]) * 0.08) : 0;
   const y2 = indexRows.length
-    ? d3.scaleLinear().domain([indexExtent[0] - indexPad, indexExtent[1] + indexPad]).nice().range([innerHeight, 0])
+    ? d3.scaleLinear().domain([indexExtent[0] - indexPad, indexExtent[1] + indexPad]).range([innerHeight, indexTop])
     : null;
   const chart = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
 
   chart.append("g").attr("class", "date-ticks").attr("transform", `translate(0,${innerHeight})`)
     .call(sparseUtcAxis(d3.axisBottom(x), innerWidth)).call(styleAxis);
-  chart.append("g").attr("class", "vol-ticks")
-    .call(d3.axisLeft(y).ticks(3).tickFormat(d3.format(".0%")).tickSize(0).tickPadding(7))
-    .call(styleAxis);
+
+  const vertices = spreadVertices(rows);
+  const key = svg.append("g").attr("class", "spread-key")
+    .attr("transform", `translate(${width / 2 - 99},18)`);
+  key.selectAll("g").data(spreads).join("g")
+    .attr("transform", (_, index) => `translate(${index * 106},0)`)
+    .call(items => {
+      items.append("rect").attr("width", 12).attr("height", 7).attr("y", -6)
+        .attr("fill", "#fff").attr("fill-opacity", spread => spread.opacity);
+      items.append("text").attr("x", 18).attr("fill", "#898e97").style("font", `11px ${font}`)
+        .text(spread => spread.label);
+    });
+  chart.append("g").attr("class", "volatility-spread").selectAll("path")
+    .data(spreads).join("path").attr("data-spread", spread => spread.key)
+    .attr("fill", "#fff").attr("fill-opacity", spread => spread.opacity)
+    .attr("d", spread => d3.area().defined(hasSpread)
+      .x(row => x(row.date)).y0(row => y(row.iv))
+      .y1(row => y(spread.edge(row.iv, row.rv)))(vertices));
 
   const line = (key) => d3.line().defined((row) => Number.isFinite(row[key]))
-    .x((row) => x(row.date)).y((row) => y(row[key])).curve(d3.curveStepAfter);
-  for (const key of ["iv", "rv"]) {
-    chart.append("path").datum(rows).attr("fill", "none").attr("stroke", colors[key])
-      .attr("stroke-width", key === "iv" ? 1.55 : 1.2)
-      .attr("stroke-dasharray", key === "rv" ? "5 4" : null).attr("d", line(key));
+    .x((row) => x(row.date)).y((row) => y(row[key]));
+  for (const key of ["rv", "iv"]) {
+    chart.append("path").datum(rows).attr("class", `volatility-${key}`).attr("fill", "none").attr("stroke", colors[key])
+      .attr("stroke-width", key === "iv" ? 1.55 : 1.05).attr("d", line(key));
+  }
+  if (low?.value < high?.value) {
+    chart.append("g").attr("class", "volatility-extrema").selectAll("text")
+      .data([{ ...high, label: "High", offset: -9 }, { ...low, label: "Low", offset: 14 }]).join("text")
+      .attr("x", point => x(point.date))
+      .attr("y", point => y(point.value) + point.offset)
+      .attr("text-anchor", point => x(point.date) < 30 ? "start" : x(point.date) > innerWidth - 30 ? "end" : "middle")
+      .attr("fill", "#898e97").style("font", `11px ${font}`)
+      .attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke")
+      .text(point => `${point.label} ${percent(point.value)}`);
   }
   if (y2) {
-    const squareSize = width < 760 ? 2.4 : 3.2;
-    chart.append("g").selectAll("rect").data(indexRows).join("rect")
-      .attr("x", (row) => x(row.date) - squareSize / 2)
-      .attr("y", (row) => y2(row.close) - squareSize / 2)
-      .attr("width", squareSize).attr("height", squareSize)
-      .attr("fill", "none").attr("stroke", "#f2f3f5")
-      .attr("stroke-opacity", 0.55).attr("stroke-width", 0.7);
+    chart.append("path").datum(rows).attr("class", "index-strip")
+      .attr("fill", "none").attr("stroke", colors.index).attr("stroke-width", 1.1)
+      .attr("d", d3.line().defined(row => Number.isFinite(row.close))
+        .x(row => x(row.date)).y(row => y2(row.close)));
+    const first = indexRows[0];
+    chart.append("text").attr("x", -7).attr("y", y2(first.close))
+      .attr("text-anchor", "end").attr("dominant-baseline", "middle")
+      .attr("fill", "#898e97").style("font", `11px ${font}`)
+      .text(compactPrice.format(first.close).toLowerCase());
   }
 
   const endpoints = [
-    { key: "iv", label: "ATM IV", format: d3.format(".1%"), scale: y, row: rows.findLast(row => Number.isFinite(row.iv)) },
-    { key: "rv", label: "RV", format: d3.format(".1%"), scale: y, row: rows.findLast(row => Number.isFinite(row.rv)) },
-    ...(y2 ? [{ key: "index", label: "Index", format: d3.format(",.0f"), scale: y2, row: indexRows.at(-1), field: "close" }] : []),
-  ].filter(({ row }) => row).map(({ field, ...endpoint }) => {
-    const value = endpoint.row[field ?? endpoint.key];
-    return { ...endpoint, text: `${endpoint.label} ${endpoint.format(value)}`, y: endpoint.scale(value) };
+    { key: "iv", label: "IV" },
+    { key: "rv", label: "RV" },
+  ].flatMap(({ key, label }) => {
+    const row = rows.findLast(row => Number.isFinite(row[key]));
+    return row ? [{ key, row, text: `${label} ${percent(row[key])}`, y: y(row[key]) }] : [];
   });
-  const labelYs = priceLabelPositions(endpoints.map(endpoint => endpoint.y), 4, innerHeight - 4, 15);
+  const labelYs = priceLabelPositions(endpoints.map(endpoint => endpoint.y), 4, volBottom - 4, 15);
+  endpoints.forEach((endpoint, i) => { endpoint.labelY = labelYs[i]; });
+  if (y2) {
+    const row = indexRows.at(-1);
+    const price = compactPrice.format(row.close).toLowerCase();
+    endpoints.push({ key: "index", row, text: `Index ${price}`, y: y2(row.close), labelY: y2(row.close) });
+  }
   const endLabels = chart.append("g").attr("class", "series-endpoints").selectAll("g").data(endpoints).join("g");
-  endLabels.append("path")
-    .attr("d", (endpoint, i) => `M${x(endpoint.row.date) + 2},${endpoint.y}L${innerWidth + 5},${labelYs[i]}`)
+  endLabels.filter(endpoint => innerWidth - x(endpoint.row.date) < 24 && Math.abs(endpoint.labelY - endpoint.y) > 2)
+    .append("path")
+    .attr("d", endpoint => `M${x(endpoint.row.date) + 2},${endpoint.y}L${innerWidth + 5},${endpoint.labelY}`)
     .attr("fill", "none").attr("stroke", "#666c73").attr("stroke-width", 0.75);
   endLabels.append("text")
-    .attr("x", innerWidth + 8).attr("y", (_, i) => labelYs[i]).attr("dominant-baseline", "middle")
-    .attr("fill", endpoint => colors[endpoint.key]).style("font", `11px ${font}`)
+    .attr("x", innerWidth + 8).attr("y", endpoint => endpoint.labelY).attr("dominant-baseline", "middle")
+    .attr("fill", endpoint => endpoint.key === "iv" ? colors.iv : "#898e97").style("font", `11px ${font}`)
     .text(endpoint => endpoint.text);
 
   const hover = chart.append("g").style("pointer-events", "none");
@@ -118,8 +182,8 @@ function render() {
           .attr("fill", colors[key]).attr("stroke", "#090a0d");
       }
       if (y2 && Number.isFinite(row.close)) {
-        hover.append("rect").attr("x", xpos - 3).attr("y", y2(row.close) - 3)
-          .attr("width", 6).attr("height", 6).attr("fill", "#f2f3f5").attr("stroke", "#090a0d");
+        hover.append("circle").attr("cx", xpos).attr("cy", y2(row.close)).attr("r", 3)
+          .attr("fill", "#898e97").attr("stroke", "#000");
       }
       const formatSourceDate = (date) => date instanceof Date && Number.isFinite(date.getTime())
         ? d3.utcFormat("%Y-%m-%d %H:%M UTC")(date)
