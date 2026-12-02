@@ -2,10 +2,12 @@ import { exportChartToPng } from "../../../lib/export-png.js";
 
 // Compose the workspace's SVG charts at their native sizes, independently of
 // whether the responsive page currently shows the panes side by side or stacked.
-export function exportStraddlePnlToPng(workspace, filename) {
-  if (!workspace) return;
-  const charts = [...workspace.querySelectorAll("svg")];
-  if (!charts.length) return;
+export function exportStraddlePnlToPng(workspace, options) {
+  const charts = workspace?.querySelectorAll("svg");
+  if (!charts?.length) {
+    options.onError?.(new Error("No chart is available to export."));
+    return;
+  }
   const combined = workspace.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
   let width = 0;
   let height = 0;
@@ -22,5 +24,5 @@ export function exportStraddlePnlToPng(workspace, filename) {
     height = Math.max(height, chartHeight);
   }
   combined.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  exportChartToPng({ element: combined, filename, padding: 24, background: "#0a0b0e" });
+  exportChartToPng({ ...options, element: combined, padding: 24 });
 }

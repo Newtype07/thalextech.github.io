@@ -183,5 +183,5 @@ onUnmounted(() => document.removeEventListener("pointerdown", handleOutsidePoint
 }
 </style>
 
-<style scoped src="../../../../lib/components/toolbar.css"></style>
-<style scoped src="../../../../lib/components/periodSlider.css"></style>
+<style scoped src="./toolbar.css"></style>
+<style scoped src="./periodSlider.css"></style>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchIndexHistoryInChunks } from './indexHistory.js';
+import { fetchIndexHistoryInChunks } from '../../../../lib/indexHistory.js';
 import { fetchIndexHistory } from '../../../../lib/thalex.js';
 
 const interval = 3600;

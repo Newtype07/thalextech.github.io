@@ -12,6 +12,10 @@ import { buildInitiallyHedgedThetaCone, buildThetaCone } from "./theta-cone.js";
 import { getAvailableStraddles } from "./straddle-selection.js";
 import { coneExpiryMarkerLabel, coneMarkerLabel, coneMarkerOffsets } from "./cone-markers.js";
 import StyledSelectMenu from "./components/StyledSelectMenu.vue";
+import HistoryPeriodPicker from "../../../lib/components/HistoryPeriodPicker.vue";
+import CopyChartButton from "../../../lib/components/CopyChartButton.vue";
+import { indexStrokeForDensity } from "../../../lib/components/indexStrokeForDensity.js";
+import { fetchIndexHistoryInChunks } from "../../../lib/indexHistory.js";
 import OptionPnlChart from "./components/OptionPnlChart.vue";
 import PnlAttribution from "./components/PnlAttribution.vue";
 import { buildStraddlePnlHistory } from "./pnl-history.js";
@@ -42,8 +46,8 @@ const MIN_DATA_DATE = new Date("2025-09-30T00:00:00Z");
 const ALL_MATURITIES_VALUE = "all";
 const ALL_MATURITIES_MARK_POINTS = 30;
 const ALL_MATURITIES_MARK_INTERVAL_SECONDS = 60;
-const PUT_BREAK_EVEN_COLOR = "#ef4444";
-const CALL_BREAK_EVEN_COLOR = "#22c55e";
+const PUT_BREAK_EVEN_COLOR = "#ca6660";
+const CALL_BREAK_EVEN_COLOR = "#3aaa7a";
 const BREAK_EVEN_MAX_OPACITY = 0.9;
 const BREAK_EVEN_MIN_OPACITY = 0.3;
 const CONE_MODE_TOOLTIP = "Curves show the prices needed to break even when closing at each date; at expiry they reach strike ± premium. Assumes constant implied volatility, zero rates and no fees, from the latest loaded index close. The cone can be asymmetric when the straddle has directional exposure.";
@@ -70,7 +74,17 @@ const ui = reactive({
 });
 const isConeMode = computed(() => ui.mode === "breakeven" && ui.coneMode);
 const isInitiallyHedgedCone = computed(() => isConeMode.value && ui.hedgeInitialDelta);
-const coneModeTooltip = computed(() => isInitiallyHedgedCone.value ? INITIAL_HEDGE_TOOLTIP : CONE_MODE_TOOLTIP);
+const chartMode = computed(() => isConeMode.value ? "cone" : ui.mode);
+const chartModes = [
+  { value: "breakeven", label: "Break-even" },
+  { value: "cone", label: "Theta cone", tooltip: CONE_MODE_TOOLTIP },
+  { value: "straddle", label: "Straddle P&L" },
+];
+function selectChartMode(mode) {
+  ui.mode = mode === "cone" ? "breakeven" : mode;
+  if (mode !== "straddle") ui.coneMode = mode === "cone";
+  closeSettings();
+}
 const underlying = ref("BTCUSD");
 const allInstruments = ref([]);
 const data = reactive({
@@ -120,7 +134,17 @@ const requestedMaxPoints = computed(() => {
   );
 });
 const manualMaxPointsToFetch = ref(DEFAULT_HISTORY_POINT_LIMIT);
-const maxPointsToFetch = computed(() => coneTimeWindow.value?.pointCount ?? manualMaxPointsToFetch.value);
+const breakEvenManualLookback = ref(null);
+const historyInterval = computed(() => RESOLUTION_CONFIG[ui.resolutionKey].interval_seconds);
+const maxPointsToFetch = computed(() => breakEvenTimeWindow.value?.pointCount ?? manualMaxPointsToFetch.value);
+
+function updatePeriod(pointCount) {
+  if (ui.mode === "breakeven") {
+    breakEvenManualLookback.value = (pointCount - 1) * historyInterval.value;
+  } else {
+    ui.maxPoints = pointCount;
+  }
+}
 
 const chartCircleSize = computed(() => {
   const value = Number(ui.circleSize);
@@ -144,7 +168,7 @@ const handleDocumentPointerDown = (event) => {
   if (!settingsOpen.value) return;
   const target = event?.target;
   if (!(target instanceof Node)) return;
-  if (settingsMenuRef.value?.contains(target)) return;
+  if (settingsMenuRef.value?.contains(target) || settingsButtonRef.value?.contains(target)) return;
   closeSettings();
 };
 
@@ -239,10 +263,10 @@ const optionMaturities = computed(() => {
         .filter((ts) => Number.isFinite(ts) && ts > 0),
     ),
   ).sort((a, b) => a - b);
-  return expirations.map((ts) => ({
-    value: String(ts),
-    label: `${maturityFormatter.format(new Date(ts * 1000))} UTC`,
-  }));
+  return expirations.map(ts => {
+    const date = maturityFormatter.format(new Date(ts * 1000));
+    return { value: String(ts), label: `${date} UTC`, menuLabel: date };
+  });
 });
 
 const isAllMaturities = computed(() => ui.optionMaturity === ALL_MATURITIES_VALUE);
@@ -261,29 +285,31 @@ const breakEvenHorizonTs = computed(() => isAllMaturities.value
 
 
 
-// Keep the all-maturities comparison on the same horizon when the strike changes.
-// The longest available maturity sets the lookahead, including skipped expiries.
-// History occupies twice that duration.
-const coneTimeWindow = computed(() => {
-  if (!isConeMode.value) return null;
-  const interval = RESOLUTION_CONFIG[ui.resolutionKey]?.interval_seconds || 3600;
+// Use the longest listed maturity for the all-maturities horizon so changing
+// strike doesn't change the time scale. Cones retain their exact 2:1 window.
+const breakEvenTimeWindow = computed(() => {
+  if (ui.mode !== "breakeven") return null;
+  const interval = historyInterval.value;
   const rows = data.index[ui.resolutionKey] || [];
   const entryTs = rows.reduce((latest, row) =>
     Number.isFinite(row?.ts) && Number.isFinite(row?.index_price_close)
       ? Math.max(latest, row.ts) : latest, 0) || Math.floor(Date.now() / 1000 / interval) * interval;
   const expiryTs = breakEvenHorizonTs.value;
-  const lookahead = expiryTs - entryTs;
-  if (!Number.isFinite(lookahead) || lookahead <= 0) return null;
+  const timeToExpiry = expiryTs - entryTs;
+  if (!Number.isFinite(timeToExpiry) || timeToExpiry <= 0) return null;
+
+  const targetSpan = isConeMode.value ? 2 * timeToExpiry : breakEvenManualLookback.value ?? 2 * timeToExpiry;
+  const intervals = isConeMode.value ? Math.ceil(targetSpan / interval) : Math.round(targetSpan / interval);
+  const pointCount = Math.min(MAX_HISTORY_POINT_LIMIT, Math.max(2, intervals + 1));
   return {
-    from: entryTs - 2 * lookahead,
+    from: entryTs - (isConeMode.value ? targetSpan : interval * (pointCount - 1)),
     to: expiryTs,
-    pointCount: Math.min(MAX_HISTORY_POINT_LIMIT, Math.ceil(2 * lookahead / interval) + 1),
+    pointCount,
   };
 });
-const coneTimeDomain = computed(() => coneTimeWindow.value
-  ? [new Date(coneTimeWindow.value.from * 1000), new Date(coneTimeWindow.value.to * 1000)]
+const breakEvenTimeDomain = computed(() => breakEvenTimeWindow.value
+  ? [new Date(breakEvenTimeWindow.value.from * 1000), new Date(breakEvenTimeWindow.value.to * 1000)]
   : null);
-
 
 const maturityDropdownOptions = computed(() => {
   const base = optionMaturities.value;
@@ -342,20 +368,16 @@ const underlyingLabel = computed(
     UNDERLYING_OPTIONS.find((option) => option.value === underlying.value)
       ?.label || underlying.value,
 );
-const breakEvenTitle = computed(
-  () => `${underlyingLabel.value} Straddle ${isConeMode.value
-    ? isInitiallyHedgedCone.value ? "Initially Hedged Theta Cone" : "Unhedged Theta Cone"
-    : "Break-Evens"}`,
-);
-const breakEvenSubtitle = computed(() => {
-  if (isAllMaturities.value) {
-    const count = allMaturityStraddles.value.length;
-    return `Strike: ${formatChartPrice(selectedStrike.value)} · ${count} of ${optionMaturities.value.length} maturities`;
-  }
-  const expiryTs = selectedMaturityTs.value;
-  const strike = selectedStrike.value;
-  if (!Number.isFinite(expiryTs) || !Number.isFinite(strike)) return "";
-  return `Expiry: ${maturityFormatter.format(new Date(expiryTs * 1000))} UTC Strike: ${strikeFormatter.format(strike)}`;
+const breakEvenSubtitle = computed(() => isAllMaturities.value
+  ? `${allMaturityStraddles.value.length} of ${optionMaturities.value.length} maturities at this strike`
+  : "");
+const chartExportTitle = computed(() => {
+  const expiry = isAllMaturities.value ? "All maturities"
+    : maturityFormatter.format(new Date(selectedMaturityTs.value * 1000));
+  const strike = strikeFormatter.format(selectedStrike.value);
+  const view = isInitiallyHedgedCone.value ? "Hedged theta cone"
+    : chartModes.find(mode => mode.value === chartMode.value).label;
+  return `${underlyingLabel.value} · ${expiry} · ${strike} · ${view}`;
 });
 
 const allMaturityBreakEvenLevels = computed(() => {
@@ -443,7 +465,7 @@ const breakEvenActualData = computed(() =>
     .filter((row) => Number.isFinite(row?.ts) && Number.isFinite(row?.index_price_close))
     .sort((a, b) => a.ts - b.ts)
     .slice(-maxPointsToFetch.value)
-    .filter(row => !coneTimeWindow.value || row.ts >= coneTimeWindow.value.from)
+    .filter(row => !breakEvenTimeWindow.value || row.ts >= breakEvenTimeWindow.value.from)
     .map((row) => ({
       date: new Date(row.ts * 1000),
       value: row.index_price_close,
@@ -629,6 +651,12 @@ const straddlePnlHistory = computed(() => {
   });
 });
 
+const fetchChartIndexHistory = (params, requestId) =>
+  ui.mode === "breakeven"
+    ? fetchIndexHistoryInChunks(params, page =>
+      requestId === loadRequestId ? fetchIndexHistory(page) : [])
+    : fetchIndexHistory(params);
+
 async function loadAllMaturities() {
   const requestId = ++loadRequestId;
   ui.loading = true;
@@ -643,7 +671,7 @@ async function loadAllMaturities() {
 
   try {
     const [history, recentIndex] = await Promise.all([
-      fetchIndexHistory({ index_name: underlying.value, resolution, from, to, count: maxPointsToFetch.value }),
+      fetchChartIndexHistory({ index_name: underlying.value, resolution, from, to, count: maxPointsToFetch.value }, requestId),
       fetchIndexHistory({ index_name: underlying.value, ...snapshotRange }),
     ]);
     if (requestId !== loadRequestId) return;
@@ -718,13 +746,13 @@ async function load({ callInstrument, putInstrument }) {
 
     const indexPromise = prefetchedIndex
       ? Promise.resolve(prefetchedIndex)
-      : fetchIndexHistory({
+      : fetchChartIndexHistory({
           index_name: indexName,
           resolution,
           from,
           to,
           count: maxPointsToFetch.value,
-        });
+        }, requestId);
 
     const [mainIndex, callMark, putMark] = await Promise.all([
       indexPromise,
@@ -777,25 +805,28 @@ function handleSelectBreakEven(id) {
   ui.optionStrike = String(straddle.strike);
 }
 
-function handleSavePng() {
+function renderChartPng(callbacks = {}) {
   const base = isAllMaturities.value
     ? `straddle-${selectedStrike.value}-all-maturities`
     : optionInstrumentName.value || "straddle";
   const filenameBase = ui.resolutionKey ? `${base}-${ui.resolutionKey}` : base;
-  if (ui.mode === "straddle") {
-    if (pnlRange.value) {
-      exportStraddlePnlToPng(straddleWorkspaceRef.value, `${filenameBase}.png`);
-      return;
-    }
-    if (!chartRef.value) return;
-    chartRef.value.exportPng({ filename: `${filenameBase}.png` });
+  const options = { ...callbacks, filename: `${filenameBase}.png` };
+  if (ui.mode !== "straddle") options.title = chartExportTitle.value;
+  if (ui.mode === "straddle" && pnlRange.value) {
+    exportStraddlePnlToPng(straddleWorkspaceRef.value, options);
     return;
   }
 
-  if (!breakEvenChartRef.value) return;
-  breakEvenChartRef.value.exportPng({
-    filename: `${filenameBase}-${isInitiallyHedgedCone.value ? "theta-cone-initial-hedge" : isConeMode.value ? "theta-cone" : "break-even"}.png`,
-  });
+  const chart = ui.mode === "straddle" ? chartRef.value : breakEvenChartRef.value;
+  if (!chart) {
+    callbacks.onError?.(new Error("No chart is available to export."));
+    return;
+  }
+  if (ui.mode !== "straddle") {
+    const suffix = isInitiallyHedgedCone.value ? "theta-cone-initial-hedge" : isConeMode.value ? "theta-cone" : "break-even";
+    options.filename = `${filenameBase}-${suffix}.png`;
+  }
+  chart.exportPng(options);
 }
 
 const rebuildOptionInstruments = () => {
@@ -834,20 +865,21 @@ const switchUnderlying = async (next) => {
   try {
     rebuildOptionInstruments();
     const { resolution, from, to } = getTimestampRange();
+    const pointCount = maxPointsToFetch.value;
     const [prefetchedIndex, spot] = await Promise.all([
       fetchIndexHistory({
         index_name: next,
         resolution,
         from,
         to,
-        count: maxPointsToFetch.value,
+        count: pointCount,
       }),
       fetchLatestIndexPrice(next).catch(() => null),
     ]);
     data.index[ui.resolutionKey] = prefetchedIndex || [];
     prefetchedIndexForInitialLoad = {
       resolutionKey: ui.resolutionKey,
-      maxPoints: maxPointsToFetch.value,
+      maxPoints: pointCount,
       rows: prefetchedIndex || [],
     };
 
@@ -891,6 +923,7 @@ onMounted(async () => {
   ui.loading = true;
   try {
     const { resolution, from, to } = getTimestampRange();
+    const pointCount = maxPointsToFetch.value;
     const [fetchedInstruments, prefetchedIndex, spot] = await Promise.all([
       fetchInstruments(),
       fetchIndexHistory({
@@ -898,7 +931,7 @@ onMounted(async () => {
         resolution,
         from,
         to,
-        count: maxPointsToFetch.value,
+        count: pointCount,
       }),
       fetchLatestIndexPrice(underlying.value).catch(() => null),
     ]);
@@ -926,7 +959,7 @@ onMounted(async () => {
     data.index[ui.resolutionKey] = prefetchedIndex || [];
     prefetchedIndexForInitialLoad = {
       resolutionKey: ui.resolutionKey,
-      maxPoints: maxPointsToFetch.value,
+      maxPoints: pointCount,
       rows: prefetchedIndex || [],
     };
 
@@ -1001,6 +1034,7 @@ watch(
 
 watch(
   () => [
+    ui.mode,
     ui.resolutionKey,
     ui.optionMaturity,
     ui.optionStrike,
@@ -1054,171 +1088,121 @@ watch(
 
 <template>
   <main class="app">
-    <header class="topBar">
-      <div class="wordmark">Straddle</div>
-      <div class="divider"></div>
-      <div class="controls">
-        <div class="underlyingToggle" role="group" aria-label="Underlying">
+    <header class="topBar" @keydown.esc="closeSettings">
+      <div class="toolbar" role="group" aria-label="Chart controls">
+        <div class="toolbarGroup" role="group" aria-label="Underlying">
           <button
             v-for="opt in UNDERLYING_OPTIONS"
             :key="opt.value"
             type="button"
-            class="underlyingButton"
-            :class="{ underlyingButtonActive: underlying === opt.value }"
+            class="segment"
+            :aria-pressed="underlying === opt.value"
             :disabled="ui.loading && underlying !== opt.value"
             @click="switchUnderlying(opt.value)"
-          >
-            {{ opt.label }}
-          </button>
-        </div>
-        <div class="field">
-          <label for="option-maturity">Maturity</label>
-          <StyledSelectMenu
-            id="option-maturity"
-            v-model="ui.optionMaturity"
-            label="Maturity"
-            :options="maturityDropdownOptions"
-          />
+          >{{ opt.label }}</button>
         </div>
 
-        <div class="field">
-          <label for="option-strike">Strike</label>
-          <StyledSelectMenu
-            id="option-strike"
-            v-model="ui.optionStrike"
-            label="Strike"
-            :options="optionStrikes"
-          />
-        </div>
+        <StyledSelectMenu
+          id="option-maturity"
+          v-model="ui.optionMaturity"
+          toolbar
+          label="Maturity"
+          :columns="3"
+          :options="maturityDropdownOptions"
+        />
+        <StyledSelectMenu
+          id="option-strike"
+          v-model="ui.optionStrike"
+          toolbar
+          label="Strike"
+          :columns="3"
+          :options="optionStrikes"
+        />
+        <StyledSelectMenu
+          id="resolution"
+          v-model="ui.resolutionKey"
+          toolbar
+          label="Resolution"
+          :options="Object.entries(RESOLUTION_CONFIG).map(([value, config]) => ({ value, label: config.label }))"
+        />
 
-        <div class="field">
-          <label for="resolution">Resolution</label>
-          <StyledSelectMenu
-            id="resolution"
-            v-model="ui.resolutionKey"
-            label="Resolution"
-            :options="Object.entries(RESOLUTION_CONFIG).map(([value, config]) => ({ value, label: config.label }))"
-          />
-        </div>
-
-        <div class="modeToggle" role="group" aria-label="Chart mode">
+        <div class="toolbarGroup" role="group" aria-label="Chart mode">
           <button
+            v-for="{ value, label, tooltip } in chartModes"
+            :key="value"
             type="button"
-            class="modeToggleButton"
-            :class="{ active: ui.mode === 'breakeven' }"
-            @click="ui.mode = 'breakeven'"
-          >
-            Break-even
-          </button>
-          <button
-            type="button"
-            class="modeToggleButton"
-            :class="{ active: ui.mode === 'straddle' }"
-            @click="ui.mode = 'straddle'"
-          >
-            Straddle P&amp;L
-          </button>
+            class="segment"
+            :aria-pressed="chartMode === value"
+            :title="tooltip"
+            @click="selectChartMode(value)"
+          >{{ label }}</button>
         </div>
 
-        <button
-          class="saveButton"
-          type="button"
-          @click="handleSavePng"
-          :disabled="ui.loading || !canSavePng"
-        >
-          Save PNG
-        </button>
+        <div class="toolbarActions">
+          <HistoryPeriodPicker
+            v-if="!isConeMode"
+            :model-value="ui.mode === 'breakeven' ? maxPointsToFetch : requestedMaxPoints"
+            :automatic="ui.mode === 'breakeven' ? breakEvenManualLookback === null : null"
+            :min-points="ui.mode === 'breakeven' ? 2 : MIN_HISTORY_POINT_LIMIT"
+            :max-points="MAX_HISTORY_POINT_LIMIT"
+            :interval-seconds="historyInterval"
+            :end-ts="getTimestampRange().to"
+            @update:model-value="updatePeriod"
+            @use-auto="breakEvenManualLookback = null"
+          />
+          <button
+            v-if="isConeMode || ui.mode === 'straddle'"
+            ref="settingsButtonRef"
+            class="segment"
+            type="button"
+            :aria-expanded="settingsOpen"
+            :aria-controls="settingsOpen ? 'straddle-chart-settings' : undefined"
+            @click="toggleSettings"
+          >Settings</button>
+          <button
+            class="segment iconButton"
+            type="button"
+            aria-label="Download PNG"
+            title="Download PNG"
+            :disabled="ui.loading || !canSavePng"
+            @click="renderChartPng()"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12M8 11l4 4 4-4M5 20h14" />
+            </svg>
+          </button>
+          <CopyChartButton class="segment iconButton" :disabled="ui.loading || !canSavePng" :render-png="renderChartPng" />
+        </div>
       </div>
+
+      <div v-if="settingsOpen" id="straddle-chart-settings" ref="settingsMenuRef" class="toolbarChoices settingsDropdown" role="region" aria-label="Chart settings">
+        <template v-if="isConeMode">
+          <label class="settingsRow" title="Measure each break-even move from today’s spot. In all maturities, markers follow the longest displayed cone.">
+            <span>Day markers from spot</span>
+            <input v-model="ui.showDayMarkers" type="checkbox" role="switch" />
+          </label>
+          <label class="settingsRow" :title="INITIAL_HEDGE_TOOLTIP">
+            <span>Hedge initial delta</span>
+            <input v-model="ui.hedgeInitialDelta" type="checkbox" role="switch" :aria-description="INITIAL_HEDGE_TOOLTIP" />
+          </label>
+        </template>
+        <template v-else-if="ui.mode === 'straddle'">
+          <label class="settingsRow" for="straddle-circle-size">Circle size <span>{{ chartCircleSize.toFixed(1) }}</span></label>
+          <input
+            id="straddle-circle-size"
+            v-model.number="ui.circleSize"
+            type="range"
+            :min="MIN_CIRCLE_SIZE"
+            :max="MAX_CIRCLE_SIZE"
+            step="0.5"
+          />
+        </template>
+      </div>
+      <div v-if="ui.error" class="error">{{ ui.error }}</div>
     </header>
 
-    <div v-if="ui.error" class="error">{{ ui.error }}</div>
-
     <div class="chartPanel">
-      <div class="settingsWrap settingsWrap--chart" ref="settingsMenuRef">
-        <button
-          ref="settingsButtonRef"
-          class="settingsButton settingsButton--icon"
-          type="button"
-          title="Chart settings"
-          aria-label="Chart settings"
-          aria-haspopup="true"
-          :aria-expanded="settingsOpen ? 'true' : 'false'"
-          @click="toggleSettings"
-        ></button>
-        <div v-if="settingsOpen" class="settingsDropdown">
-          <div class="settingsTitle">Chart settings</div>
-          <div class="settingsHint">
-            Historical data points: {{ (isConeMode ? maxPointsToFetch : requestedMaxPoints).toLocaleString() }}
-          </div>
-          <div v-if="isConeMode" class="settingsHint">
-            Auto-sized: ⅔ lookback · ⅓ lookahead.
-          </div>
-          <input
-            v-else
-            v-model.number="ui.maxPoints"
-            class="settingsSlider"
-            type="range"
-            aria-label="Historical data points"
-            :min="MIN_HISTORY_POINT_LIMIT"
-            :max="MAX_HISTORY_POINT_LIMIT"
-            step="10"
-          />
-          <div v-if="!isConeMode" class="settingsRange">
-            <span>{{ MIN_HISTORY_POINT_LIMIT }}</span>
-            <span>{{ MAX_HISTORY_POINT_LIMIT }}</span>
-          </div>
-          <label v-if="ui.mode === 'breakeven'" class="settingsConeToggle" :title="coneModeTooltip">
-            <span>Theta cone</span>
-            <input v-model="ui.coneMode" type="checkbox" role="switch" aria-describedby="cone-setting-hint" :title="coneModeTooltip" :aria-description="coneModeTooltip" />
-          </label>
-          <div v-if="ui.mode === 'breakeven'" id="cone-setting-hint" class="settingsHint">
-            Break-evens by holding period, including time decay.
-          </div>
-          <template v-if="isConeMode">
-            <label class="settingsConeToggle" title="Measure each break-even move from today’s spot. In all maturities, markers follow the longest displayed cone.">
-              <span>Day markers from spot</span>
-              <input v-model="ui.showDayMarkers" type="checkbox" role="switch" aria-describedby="day-markers-hint" />
-            </label>
-            <div id="day-markers-hint" class="settingsHint">
-              Total move from current spot at each holding period.
-              <span v-if="isAllMaturities">Markers follow the longest displayed expiry.</span>
-            </div>
-            <label class="settingsConeToggle" :title="INITIAL_HEDGE_TOOLTIP">
-              <span>Hedge initial delta</span>
-              <input
-                v-model="ui.hedgeInitialDelta"
-                type="checkbox"
-                role="switch"
-                aria-describedby="initial-hedge-hint"
-                :title="INITIAL_HEDGE_TOOLTIP"
-                :aria-description="INITIAL_HEDGE_TOOLTIP"
-              />
-            </label>
-            <div id="initial-hedge-hint" class="settingsHint">
-              Fixed hedge at entry; no rebalancing.
-            </div>
-          </template>
-          <template v-if="ui.mode === 'straddle'">
-            <div class="settingsHint settingsHint--secondary">
-              Circle size: {{ chartCircleSize.toFixed(1) }}
-            </div>
-            <input
-              v-model.number="ui.circleSize"
-              class="settingsSlider"
-              type="range"
-              aria-label="Chart circle size"
-              :min="MIN_CIRCLE_SIZE"
-              :max="MAX_CIRCLE_SIZE"
-              step="0.5"
-            />
-            <div class="settingsRange">
-              <span>{{ MIN_CIRCLE_SIZE }}</span>
-              <span>{{ MAX_CIRCLE_SIZE }}</span>
-            </div>
-          </template>
-        </div>
-      </div>
-
       <p v-if="isConeMode && !ui.loading && coneUnavailableCount" class="coneNote" role="status">
         {{ coneUnavailableCount }} cone(s) unavailable: missing prices, expired maturity,
         or premium outside the model’s supported range.
@@ -1232,7 +1216,6 @@ watch(
         <OptionPnlChart
           ref="chartRef"
           :data="mainSeries"
-          :option-instrument-name="optionInstrumentName"
           @select-range="pnlRange = $event"
           :compact="Boolean(pnlRange)"
           :circle-size="chartCircleSize"
@@ -1248,6 +1231,13 @@ watch(
       <StraddleBreakEvenChart
         v-else
         ref="breakEvenChartRef"
+        fit-container
+        minimal-axes
+        title=""
+        background-color="#000"
+        :index-stroke-width="indexStrokeForDensity"
+        :break-even-stroke-width="1"
+        :price-labels-on-right="!isAllMaturities && !isConeMode"
         :actual-data="breakEvenActualData"
         :projected-data="breakEvenProjectedData"
         :break-even-low="isAllMaturities || isConeMode ? null : breakEvenMetrics?.breakEvenLow"
@@ -1256,10 +1246,9 @@ watch(
         :range-bands="thetaCones"
         :range-measurements="coneDayMarkers"
         :price-formatter="formatChartPrice"
-        :time-domain="coneTimeDomain"
+        :time-domain="breakEvenTimeDomain"
         :current-index="breakEvenCurrentIndex"
         :expiry-ts="isAllMaturities ? null : selectedMaturityTs"
-        :title="breakEvenTitle"
         :subtitle="breakEvenSubtitle"
         :loading="ui.loading"
         @select-break-even="handleSelectBreakEven"
@@ -1269,409 +1258,82 @@ watch(
 </template>
 
 <style scoped>
+.app {
+  max-width: none;
+  min-height: 100dvh;
+  padding: 0;
+  font-family: "Helvetica Neue", Helvetica, sans-serif;
+}
+
+.chartPanel { position: relative; }
+
 .straddleWorkspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  align-items: stretch;
+  align-items: start;
 }
 
-.straddleWorkspace--selected {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-
-.pnlPane {
-  min-width: 0;
-  border-left: 1px solid #23232a;
-  background: #0a0b0e;
-}
-
-.straddleWorkspace :deep(.chartWrap) {
-  border-radius: 0;
-}
+.straddleWorkspace--selected { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pnlPane { min-width: 0; }
 
 @media (max-width: 900px) {
-  .straddleWorkspace--selected {
-    grid-template-columns: minmax(0, 1fr);
+  .straddleWorkspace--selected { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (min-width: 960px) {
+  .app {
+    height: 100dvh;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
 
-  .pnlPane {
-    border-left: 0;
-    border-top: 1px solid #23232a;
+  .topBar { flex-shrink: 0; }
+  .chartPanel {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
   }
-}
 
-.settingsConeToggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 16px;
-  margin-bottom: 6px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.settingsConeToggle input {
-  accent-color: #7dd3fc;
-  cursor: pointer;
-}
-
-.coneNote {
-  margin: 0;
-  padding: 12px 52px 0 16px;
-  color: #fbbf24;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-:global(:root) {
-  --color-bg: #0a0b0e;
-  --color-surface: #131316;
-  --color-text: #e8eaed;
-  --color-text-muted: #70767d;
-  --color-accent: #7dd3fc;
-  --color-border-subtle: rgba(255, 255, 255, 0.06);
-  --color-border: rgba(255, 255, 255, 0.09);
-  --color-border-strong: rgba(255, 255, 255, 0.2);
-}
-
-:global(body) {
-  min-width: 320px;
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: "Helvetica Neue", Helvetica, -apple-system, sans-serif;
-  color-scheme: dark;
-}
-
-.app {
-  width: 100%;
-  max-width: none;
-  min-height: 100vh;
-  margin: 0;
-  padding: 0;
-  background: var(--color-bg);
-}
-
-.topBar {
-  display: flex;
-  align-items: center;
-  min-height: 58px;
-  padding: 9px 28px;
-  border-bottom: 1px solid var(--color-border-subtle);
-  gap: 20px;
-}
-
-.wordmark {
-  flex: none;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text);
-}
-
-.divider {
-  flex: none;
-  width: 1px;
-  height: 20px;
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin: 0;
-}
-
-.field,
-.underlyingToggle,
-.modeToggle {
-  height: 36px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: transparent;
-}
-
-.field:hover,
-.underlyingToggle:hover,
-.modeToggle:hover {
-  border-color: var(--color-border-strong);
-}
-
-.field {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 12px;
-}
-
-.field label {
-  color: var(--color-text-muted);
-  font-size: 12px;
-}
-
-.chartPanel {
-  position: relative;
-  min-height: 620px;
-  margin: 10px 36px 16px 28px;
-  border: 0;
-  border-radius: 0;
-  background: var(--color-bg);
-  overflow: hidden;
-}
-
-.settingsWrap {
-  position: relative;
-}
-
-.settingsWrap--chart {
-  position: absolute;
-  top: 12px;
-  right: 14px;
-  z-index: 24;
-}
-
-.settingsButton {
-  border: none;
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-  box-shadow: none;
-}
-
-.settingsButton:hover {
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--color-accent);
-}
-
-.settingsButton:focus-visible {
-  outline: 1px solid rgba(255, 255, 255, 0.7);
-  outline-offset: 2px;
-}
-
-.settingsButton--icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 14px;
-  line-height: 1;
-}
-
-.settingsButton--icon::before {
-  content: "";
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #e8ebf2;
+  .straddleWorkspace {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
 }
 
 .settingsDropdown {
   position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: min(240px, calc(100vw - 40px));
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  background: var(--color-bg);
-  border-radius: 8px;
-  padding: 10px 12px 12px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
-  z-index: 20;
+  top: 67px;
+  right: 16px;
+  width: min(280px, calc(100% - 32px));
+  padding: 18px 22px;
   color: #a9abb6;
-  font-size: 10px;
-  font-weight: 600;
-  font-family:
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    Segoe UI,
-    Roboto,
-    Helvetica,
-    Arial,
-    sans-serif;
+  font-size: 13px;
 }
 
-.settingsTitle {
-  font-size: 10px;
-  color: #a9abb6;
-  font-weight: 700;
-  margin-bottom: 10px;
-}
-
-.settingsHint {
-  color: #a9abb6;
-  font-size: 10px;
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-
-.settingsHint--secondary {
-  margin-top: 10px;
-}
-
-.settingsSlider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 14px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.settingsSlider:focus {
-  outline: none;
-}
-
-.settingsSlider::-webkit-slider-runnable-track {
-  height: 2px;
-  background: rgba(245, 245, 245, 0.45);
-  border-radius: 999px;
-}
-
-.settingsSlider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 8px;
-  height: 8px;
-  margin-top: -3px;
-  border-radius: 50%;
-  border: none;
-  background: #f5f5f7;
-}
-
-.settingsSlider::-moz-range-track {
-  height: 2px;
-  background: rgba(245, 245, 245, 0.45);
-  border-radius: 999px;
-}
-
-.settingsSlider::-moz-range-thumb {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: none;
-  background: #f5f5f7;
-}
-
-.settingsRange {
-  margin-top: 4px;
+.settingsRow {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 12px;
+}
+
+.settingsRow + .settingsRow { margin-top: 12px; }
+.settingsDropdown input { accent-color: #b6bac2; }
+.settingsDropdown input[type="range"] { width: 100%; margin-top: 10px; }
+
+.coneNote, .error {
+  margin: 0;
+  padding: 8px 34px;
   color: #a9abb6;
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.underlyingToggle {
-  display: inline-flex;
-  overflow: hidden;
-}
-
-.underlyingButton {
-  border: 0;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 12px;
-  padding: 0 13px;
-  cursor: pointer;
-  height: 100%;
-}
-
-.underlyingButton + .underlyingButton {
-  border-left: 1px solid var(--color-border);
-}
-
-.underlyingButton:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
-.underlyingButtonActive {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--color-text);
-  font-weight: 500;
-}
-
-.modeToggle {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-}
-
-.modeToggleButton {
-  height: 30px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.modeToggleButton + .modeToggleButton {
-  border-left: 0;
-}
-
-.modeToggleButton.active {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--color-text);
-}
-
-.saveButton {
-  height: 30px;
-  padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.saveButton:hover:not(:disabled) {
-  border-color: rgba(125, 211, 252, 0.3);
-  color: var(--color-accent);
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.saveButton:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.error {
-  margin: 10px 28px 0;
-  color: #f87171;
   font-size: 12px;
 }
 
-@media (max-width: 1080px) {
-  .topBar {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-
-  .controls {
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-  }
-}
-
-@media (max-width: 640px) {
-  .topBar {
-    padding: 12px 16px;
-    gap: 12px;
-  }
-
-  .chartPanel {
-    margin: 8px;
-    min-height: 0;
-  }
-}
+.error { color: #f87171; }
 </style>
+
+<style scoped src="../../../lib/components/chartToolbar.css"></style>
+<style scoped src="../../../lib/components/toolbar.css"></style>

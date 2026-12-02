@@ -6,6 +6,7 @@ import { priceLabelPositions } from "../../../../lib/price-label-positions.js";
 import { calcConditionalWinningPrice, calcConditionalSpreadWinningPrice, calcOptionNd2 } from "../lib/breakEvenSnapshot.js";
 import IndexBreakEvenChart from "../../../../lib/components/IndexBreakEvenChart.vue";
 import StyledSelectMenu from "../../../../lib/components/StyledSelectMenu.vue";
+import { indexStrokeForDensity } from "../../../../lib/components/indexStrokeForDensity.js";
 import { sparseUtcAxis } from "../../../../lib/components/sparseUtcAxis.js";
 
 import { buildTrackProbabilityHistory } from "../lib/trackSelection.js";
@@ -55,10 +56,6 @@ const putProbabilityColor = probabilityColorScale([
 const callProbabilityColor = probabilityColorScale([
   "#2d8c64", "#2e9568", "#2f9b6c", "#36a672", "#3caf79", "#49bb82", "#6ac594",
 ]);
-const indexStrokeForDensity = (pointCount, plotWidth) => {
-  const pixelsPerStep = plotWidth / Math.max(1, pointCount - 1);
-  return Math.min(1.7, 0.8 + 0.6 * pixelsPerStep);
-};
 const priceLabelColor = "#e3e4e7";
 
 const winColor = (optionType, probability) => {

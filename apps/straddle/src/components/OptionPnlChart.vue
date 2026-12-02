@@ -2,10 +2,11 @@
 import * as d3 from "d3";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
+import { PNL_AXIS_FONT_SIZE, PNL_LABEL_FONT_SIZE, PNL_PLOT_TOP, PNL_PLOT_BOTTOM_INSET, pnlChartHeight } from "../pnl-chart-layout.js";
+import { sparseUtcAxis } from "../../../../lib/components/sparseUtcAxis.js";
 
 const props = defineProps({
   data: { type: Array, default: () => [] },
-  optionInstrumentName: { type: String, default: "" },
   circleSize: { type: Number, default: 4 },
   compact: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
@@ -14,41 +15,38 @@ const props = defineProps({
 const emit = defineEmits(["select-range"]);
 const svgRef = ref(null);
 const tooltipRef = ref(null);
+let resizeObserver;
+let observedWidth;
+let observedHeight;
 const gradientId = `iv-gradient-${Math.random().toString(16).slice(2)}`;
 const SVG_FONT_FAMILY =
   '"Helvetica Neue", Helvetica, -apple-system, sans-serif';
 
 const layout = {
   mainWidth: 1316,
-  height: 620,
-  margin: { top: 86, right: 38, bottom: 54, left: 74 },
+  margin: { top: 80, right: 104, bottom: PNL_PLOT_BOTTOM_INSET, left: 34 },
 };
-const MAIN_TOP_INSET = 28;
-const LEGEND_TOP_OFFSET = 14;
+const MAIN_TOP_INSET = PNL_PLOT_TOP - layout.margin.top;
+const LEGEND_TOP = 22;
 
 const TEXT_STYLES = {
-  axisText: { fill: "#70767d", size: "10px" },
-  axisLabel: { fill: "#70767d", size: "11px", weight: 400 },
-  mainTitle: { fill: "#e8eaed", size: "16px", weight: 600 },
-  mainSubtitle: { fill: "#70767d", size: "11px" },
-  legendTitle: { fill: "#70767d", size: "11px" },
-  legendLabel: { fill: "#70767d", size: "10px" },
+  axisText: { fill: "#70767d", size: `${PNL_AXIS_FONT_SIZE}px` },
+  spotLabel: { fill: "#e3e4e7", size: `${PNL_LABEL_FONT_SIZE}px` },
+  legendTitle: { fill: "#70767d", size: `${PNL_AXIS_FONT_SIZE}px` },
+  legendLabel: { fill: "#70767d", size: `${PNL_AXIS_FONT_SIZE}px` },
   noData: { fill: "#70767d", size: "12px" },
 };
 
 const chartState = {
   gradient: null,
   background: null,
-  mainTitleText: null,
-  mainSubtitleText: null,
   mainGroup: null,
   xAxisGroup: null,
-  yAxisGroup: null,
+  spotLabel: null,
+  priceExtremes: null,
   pointsGroup: null,
   selectionLine: null,
   selectionLabel: null,
-  mainXAxisLabel: null,
-  mainYAxisLabel: null,
   legendGroup: null,
   legendTitle: null,
   legendRect: null,
@@ -213,19 +211,6 @@ const handleChartClick = (event) => {
     hideTooltip();
   }
 };
-
-const mainTitle = computed(() =>
-  props.optionInstrumentName ? props.optionInstrumentName : "Options",
-);
-
-const subtitle = computed(() => {
-  const fmt = d3.utcFormat("%d %b %y %H:%M");
-  const data = props.data;
-  if (!data.length) return "";
-  const start = data[0].date;
-  const end = data[data.length - 1].date;
-  return `${fmt(start)} - ${fmt(end)}`;
-});
 
 const applyTextStyle = (node, styleKey) => {
   const style = TEXT_STYLES[styleKey];
@@ -476,9 +461,6 @@ const ensureChartElements = () => {
     return node;
   };
 
-  const appendAxisLabel = (parent, text) =>
-    appendText(parent, "axisLabel", { anchor: "middle", text });
-
   if (!chartState.gradient) {
     const defs = svg.append("defs");
     chartState.gradient = defs
@@ -491,19 +473,7 @@ const ensureChartElements = () => {
   }
 
   if (!chartState.background) {
-    chartState.background = svg.append("rect").attr("fill", "#0a0b0e");
-  }
-
-  if (!chartState.mainTitleText) {
-    chartState.mainTitleText = appendText(svg, "mainTitle", {
-      anchor: "middle",
-    });
-  }
-
-  if (!chartState.mainSubtitleText) {
-    chartState.mainSubtitleText = appendText(svg, "mainSubtitle", {
-      anchor: "middle",
-    });
+    chartState.background = svg.append("rect").attr("fill", "#000");
   }
 
   if (!chartState.legendGroup) {
@@ -511,9 +481,7 @@ const ensureChartElements = () => {
     chartState.legendTitle = appendText(chartState.legendGroup, "legendTitle", {
       text: "Implied volatility",
     });
-    chartState.legendRect = chartState.legendGroup
-      .append("rect")
-      .attr("stroke", "#2e3040");
+    chartState.legendRect = chartState.legendGroup.append("rect");
     chartState.legendMinText = appendText(
       chartState.legendGroup,
       "legendLabel",
@@ -533,7 +501,6 @@ const ensureChartElements = () => {
   if (!chartState.mainGroup) {
     chartState.mainGroup = svg.append("g");
     chartState.xAxisGroup = chartState.mainGroup.append("g");
-    chartState.yAxisGroup = chartState.mainGroup.append("g");
     chartState.selectionLine = chartState.mainGroup
       .append("line")
       .attr("stroke", "#fff")
@@ -548,24 +515,20 @@ const ensureChartElements = () => {
       .attr("text-anchor", "middle")
       .attr("fill", "#e8e8ea")
       .style("font-family", SVG_FONT_FAMILY)
-      .style("font-size", "11px")
-      .style("font-weight", 600)
+      .style("font-size", `${PNL_AXIS_FONT_SIZE}px`)
       .attr("paint-order", "stroke")
       .attr("stroke", "#000")
       .attr("stroke-width", 3)
       .attr("display", "none")
       .attr("pointer-events", "none");
     chartState.pointsGroup = chartState.mainGroup.append("g");
-    chartState.mainXAxisLabel = appendAxisLabel(
-      chartState.mainGroup,
-      "Date (UTC)",
-    );
-    chartState.mainYAxisLabel = appendAxisLabel(
-      chartState.mainGroup,
-      "Index Price (Close)",
-    );
+    chartState.spotLabel = appendText(chartState.mainGroup, "spotLabel")
+      .attr("dominant-baseline", "middle")
+      .attr("pointer-events", "none");
+    chartState.priceExtremes = chartState.mainGroup.append("g")
+      .attr("class", "price-extremes")
+      .attr("pointer-events", "none");
   }
-
 
   return svg;
 };
@@ -574,12 +537,18 @@ function exportPng({
   filename = "option-chart.png",
   scale = 4,
   padding = 24,
+  title,
+  onBlob,
+  onError,
 } = {}) {
   exportChartToPng({
     element: svgRef.value,
     filename,
     scale,
     padding,
+    title,
+    onBlob,
+    onError,
   });
 }
 
@@ -593,13 +562,16 @@ function render() {
   const svg = ensureChartElements();
   if (!svg) return;
 
-  const { height, margin } = layout;
   syncSelectionWithData(data);
   emit("select-range", selectedDatums.length === 2 ? { ...selectedRange } : null);
   if (hoveredDatum && !data.includes(hoveredDatum)) hoveredDatum = null;
-  const mainWidth = props.compact ? 640 : layout.mainWidth;
-  const width = mainWidth;
-  const innerWidth = mainWidth - margin.left - margin.right;
+  const bounds = svgEl.parentElement.getBoundingClientRect();
+  const width = bounds.width || (props.compact ? 640 : layout.mainWidth);
+  const availableHeight = window.matchMedia("(min-width: 960px)").matches ? bounds.height : 0;
+  const narrow = width < 560;
+  const margin = narrow ? { ...layout.margin, left: 18, right: 88 } : layout.margin;
+  const height = pnlChartHeight(width, availableHeight);
+  const innerWidth = Math.max(1, width - margin.left - margin.right);
   const innerHeight = height - margin.top - margin.bottom;
 
   svg.attr("viewBox", `0 0 ${width} ${height}`).attr("role", "img");
@@ -608,15 +580,6 @@ function render() {
     .attr("y", 0)
     .attr("width", width)
     .attr("height", height);
-
-  chartState.mainTitleText
-    .attr("x", mainWidth / 2)
-    .attr("y", 30)
-    .text(mainTitle.value);
-  chartState.mainSubtitleText
-    .attr("x", mainWidth / 2)
-    .attr("y", 54)
-    .text(subtitle.value);
 
   if (!data.length) {
     chartState.noDataText
@@ -629,6 +592,8 @@ function render() {
       .data([])
       .join("circle");
     chartState.legendGroup.attr("display", "none");
+    chartState.spotLabel.text("");
+    chartState.priceExtremes.selectAll("text").remove();
     chartState.legendVisible = false;
     hideTooltip();
     return;
@@ -643,25 +608,23 @@ function render() {
     `translate(${margin.left},${margin.top})`,
   );
 
-  const validDates = [];
-  const validIndex = [];
-  const ivValues = [];
-  for (const d of data) {
-    if (d.date instanceof Date) validDates.push(d.date);
-    if (Number.isFinite(d.index_price_close))
-      validIndex.push(d.index_price_close);
-    if (Number.isFinite(d.iv_close)) ivValues.push(d.iv_close);
-  }
-  const xDomain = d3.extent(validDates);
-  const yDomain = d3.extent(validIndex);
+  const pricePoints = data.filter(point =>
+    point.date instanceof Date && Number.isFinite(point.index_price_close));
+  const ivValues = data.map(point => point.iv_close).filter(Number.isFinite);
+  const price = point => point.index_price_close;
+  const high = d3.greatest(pricePoints, price);
+  const low = d3.least(pricePoints, price);
+  const xDomain = d3.extent(pricePoints, point => point.date);
+  const yDomain = [low?.index_price_close, high?.index_price_close];
   const [extentMin, extentMax] = d3.extent(ivValues);
 
   const x = d3.scaleUtc().domain(xDomain).range([0, innerWidth]);
+  const labelOffset = getPointRadius() + 10;
   const y = d3
     .scaleLinear()
     .domain(yDomain)
     .nice()
-    .range([innerHeight, MAIN_TOP_INSET]);
+    .range([innerHeight - labelOffset, MAIN_TOP_INSET + labelOffset]);
   chartState.currentXScale = x;
   chartState.currentYScale = y;
   const hasValidExtent =
@@ -686,36 +649,30 @@ function render() {
   const formatVolPct = (value) =>
     Number.isFinite(value) ? formatVol(value) : "n/a";
 
-  const axisTitlePadding = 10;
-
-  const mainTickCount = props.compact ? 5 : 10;
-  const xAxis = d3
-    .axisBottom(x)
-    .ticks(mainTickCount)
-    .tickSize(0)
-    .tickPadding(10);
-  const yAxis = d3
-    .axisLeft(y)
-    .ticks(6)
-    .tickSize(0)
-    .tickPadding(10)
-    .tickFormat(formatIndexAxis);
-
-  const xAxisSelection = chartState.xAxisGroup
+  chartState.xAxisGroup
     .attr("transform", `translate(0,${innerHeight})`)
-    .call(xAxis);
-  const yAxisSelection = chartState.yAxisGroup.call(
-    yAxis,
-  );
-  xAxisSelection.call(axisStyle);
-  yAxisSelection.call(axisStyle);
-  chartState.mainXAxisLabel
-    .attr("x", innerWidth / 2)
-    .attr("y", innerHeight + 42 + axisTitlePadding);
-  chartState.mainYAxisLabel
-    .attr("transform", "rotate(-90)")
-    .attr("x", -innerHeight / 2)
-    .attr("y", -52 - axisTitlePadding);
+    .call(sparseUtcAxis(d3.axisBottom(x), innerWidth))
+    .call(axisStyle);
+
+  const latest = pricePoints.at(-1);
+  chartState.spotLabel
+    .attr("x", innerWidth + 10)
+    .attr("y", latest ? y(latest.index_price_close) : null)
+    .text(latest ? `Spot ${formatIndexAxis(latest.index_price_close)}` : "");
+
+  const extrema = !high ? [] : price(high) === price(low)
+    ? [{ label: "High/Low", point: high, direction: -1 }]
+    : [{ label: "High", point: high, direction: -1 }, { label: "Low", point: low, direction: 1 }];
+  const pointX = ({ point }) => x(point.date);
+  chartState.priceExtremes.selectAll("text")
+    .data(extrema, datum => datum.label)
+    .join("text")
+    .call(node => applyTextStyle(node, "spotLabel"))
+    .attr("x", pointX)
+    .attr("y", ({ point, direction }) => y(price(point)) + direction * labelOffset)
+    .attr("text-anchor", datum => pointX(datum) < 70 ? "start" : pointX(datum) > innerWidth - 70 ? "end" : "middle")
+    .attr("dominant-baseline", "middle")
+    .text(({ label, point }) => `${label} ${formatIndexAxis(price(point))}`);
 
   updateSelectionLine();
 
@@ -868,10 +825,10 @@ function render() {
     .attr("offset", (d) => d.offset)
     .attr("stop-color", (d) => colorForVol(d.value));
 
-  const legendWidth = 220;
-  const legendHeight = 10;
-  const legendX = mainWidth - margin.right - legendWidth;
-  const legendY = margin.top - LEGEND_TOP_OFFSET;
+  const legendWidth = narrow ? 102 : 144;
+  const legendHeight = 4;
+  const legendX = width - margin.left - legendWidth;
+  const legendY = LEGEND_TOP;
   chartState.legendGroup.attr(
     "transform",
     `translate(${legendX},${legendY})`,
@@ -901,7 +858,6 @@ function render() {
 watch(
   () => [
     props.data,
-    props.optionInstrumentName,
     props.circleSize,
     props.compact,
   ],
@@ -909,8 +865,19 @@ watch(
   { deep: false },
 );
 
-onMounted(() => render());
+onMounted(() => {
+  render();
+  resizeObserver = new ResizeObserver(([entry]) => {
+    const { width, height } = entry.contentRect;
+    if (width === observedWidth && height === observedHeight) return;
+    observedWidth = width;
+    observedHeight = height;
+    render();
+  });
+  resizeObserver.observe(svgRef.value.parentElement);
+});
 onUnmounted(() => {
+  resizeObserver?.disconnect();
   clearTooltipFadeTimer();
 });
 </script>
@@ -922,7 +889,7 @@ onUnmounted(() => {
     @pointermove="handlePointerMove"
     @pointerleave="handlePointerLeave"
   >
-    <svg ref="svgRef" />
+    <svg ref="svgRef" aria-label="Straddle implied volatility by date and index price" />
     <div ref="tooltipRef" class="tooltip" />
     <div v-if="loading" class="overlay">Loading...</div>
   </div>
@@ -933,7 +900,7 @@ onUnmounted(() => {
   position: relative;
   border-radius: 7px;
   overflow: hidden;
-  background: #0a0b0e;
+  background: #000;
 }
 
 svg {
@@ -942,6 +909,10 @@ svg {
   height: auto;
   position: relative;
   z-index: 1;
+}
+
+@media (min-width: 960px) {
+  .chartWrap, svg { height: 100%; }
 }
 
 .tooltip {

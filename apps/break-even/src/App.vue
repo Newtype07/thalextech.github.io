@@ -9,7 +9,7 @@ import {
   watch,
 } from "vue";
 import BreakEvenChart from "./components/BreakEvenChart.vue";
-import HistoryPeriodPicker from "./components/HistoryPeriodPicker.vue";
+import HistoryPeriodPicker from "../../../lib/components/HistoryPeriodPicker.vue";
 import CopyChartButton from "../../../lib/components/CopyChartButton.vue";
 import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
 import {
@@ -20,7 +20,7 @@ import {
 } from "../../../lib/thalex.js";
 
 import { createHistoryRequester } from "./lib/historyRequests.js";
-import { fetchIndexHistoryInChunks } from "./lib/indexHistory.js";
+import { fetchIndexHistoryInChunks } from "../../../lib/indexHistory.js";
 import { aggregateIndexRows, indexSamplingForPeriod } from "./lib/indexSampling.js";
 import { findSameStrikeInstrument } from "./lib/trackSelection.js";
 import { findForwardProxy, buildParityForwardHistory } from "./lib/forwardParity.js";
@@ -1026,68 +1026,7 @@ watch(
   font-family: "Helvetica Neue", Helvetica, sans-serif;
 }
 
-.topBar {
-  position: relative;
-  z-index: 30;
-}
-
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 22px;
-  height: 64px;
-  padding: 0 34px;
-  font-size: 14px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  scrollbar-color: #3a3b40 transparent;
-}
-
-.toolbar > * { flex: none; }
-.toolbar > :empty { display: none; }
-
-.toolbarGroup, .toolbarActions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.toolbarActions {
-  margin-inline-start: auto;
-  gap: 14px;
-}
-
-.segment {
-  height: 34px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #70767d;
-  font: inherit;
-  font-size: 14px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 120ms, color 120ms;
-}
-
-.segment[aria-pressed="true"], .segment[aria-expanded="true"] { color: #f0f1f3; }
-.segment:hover:not(:disabled), .segment:focus-visible { background: #ffffff08; color: #f0f1f3; }
-.segment:focus-visible { outline: 1px solid #898e97; outline-offset: 3px; }
-.segment:disabled { opacity: 0.35; cursor: default; }
-.iconButton { position: relative; display: grid; place-items: center; width: 30px; padding: 0; }
-.iconButton svg { width: 18px; height: 18px; }
-
 .chartWrap { position: relative; }
-
-@media (prefers-reduced-motion: reduce) {
-  .segment { transition: none; }
-}
-
-@media (max-width: 1280px) {
-  .toolbar { padding-inline: 22px; gap: 14px; font-size: 12px; }
-  .segment { font-size: 13px; padding-inline: 7px; }
-}
 
 @media (min-width: 960px) {
   .app {
@@ -1110,3 +1049,5 @@ watch(
 </style>
 
 <style scoped src="../../../lib/components/toolbar.css"></style>
+
+<style scoped src="../../../lib/components/chartToolbar.css"></style>

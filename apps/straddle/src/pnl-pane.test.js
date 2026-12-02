@@ -32,7 +32,7 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
   const appDirectory = fileURLToPath(new URL("../", import.meta.url));
   const temporary = await mkdtemp(resolve(appDirectory, ".component-test-"));
   const window = new Window({ url: "http://localhost/" });
-  const globals = ["window", "document", "Node", "Element", "HTMLElement", "SVGElement", "XMLSerializer", "Image"];
+  const globals = ["window", "document", "Node", "Element", "HTMLElement", "SVGElement", "XMLSerializer", "Image", "ResizeObserver"];
   const originals = new Map(globals.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   for (const key of globals) Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? window : window[key] });
   let app;
@@ -87,13 +87,13 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       assert.deepEqual(errors, [], "no component runtime errors");
     };
     await settle();
-    assert.equal(window.document.querySelector("#option-strike").textContent.trim(), "81,000",
+    assert.equal(window.document.querySelector("#option-strike .pillValue").textContent.trim(), "81,000",
       "the default is the complete pair nearest the recent spot");
     const button = [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Straddle P&L");
     assert.ok(button);
     button.click();
     await settle();
-    const savePng = [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Save PNG");
+    const savePng = window.document.querySelector('button[aria-label="Download PNG"]');
     const exportSvg = async () => {
       const count = exportBlobs.length;
       savePng.click();
@@ -101,7 +101,7 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       assert.equal(exportBlobs.length, count + 1, "Save PNG exports one image");
       return new window.DOMParser().parseFromString(await exportBlobs.at(-1).text(), "image/svg+xml").documentElement;
     };
-    assert.equal((await exportSvg()).getAttribute("viewBox"), "0 0 1316 620", "without a selection, export retains the full-width bubble chart");
+    assert.equal((await exportSvg()).getAttribute("viewBox"), "0 0 1316 620", "the full-width scatter exports without an instrument title");
     const points = [...window.document.querySelectorAll("circle.main-point")];
     assert.equal(points.length, history.observations.length);
     assert.equal(window.document.querySelector(".pnlPane"), null);
@@ -133,13 +133,13 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.match(legend.find(node => node.getAttribute("aria-label") === "Delta").querySelector("title").textContent, /stays fixed/);
     const components = legend.map(node => Number(node.querySelector(".composition-value").textContent.replaceAll("−", "-").replaceAll(/[$,]/g, "")));
     assert.ok(Math.abs(components[0] - components.slice(1).reduce((sum, value) => sum + value, 0)) < 0.03, "the numeric composition sums to total P&L");
-    const leftTitle = [...window.document.querySelectorAll(".chartWrap svg text")].find(node => node.textContent.includes("STRADDLE"));
-    const rightTitle = pane.querySelector("#attribution-title");
-    assert.equal(pane.querySelector("svg").getAttribute("font-family"), leftTitle.style.fontFamily, "chart titles use the same font family");
-    assert.equal(Number(rightTitle.getAttribute("font-size")), parseFloat(leftTitle.style.fontSize), "chart titles use the same font size");
-    assert.equal(rightTitle.getAttribute("y"), leftTitle.getAttribute("y"), "title baselines align");
-    const leftSubtitle = leftTitle.nextElementSibling;
-    assert.equal(pane.querySelector(".range").getAttribute("y"), leftSubtitle.getAttribute("y"), "subtitle baselines align");
+    const scatter = window.document.querySelector(".chartWrap svg");
+    const spotLabel = [...scatter.querySelectorAll("text")].find(node => node.textContent.startsWith("Spot "));
+    const pnlHeadline = pane.querySelector("#attribution-title");
+    assert.equal(pane.querySelector("svg").getAttribute("font-family"), spotLabel.style.fontFamily);
+    assert.equal(Number(pnlHeadline.getAttribute("font-size")), parseFloat(spotLabel.style.fontSize), "primary data labels match across panes");
+    assert.equal(pane.querySelector(".range").tagName.toLowerCase(), "desc", "selected period is available to screen readers without a visible caption");
+    assert.doesNotMatch(scatter.textContent, /STRADDLE/, "the scatter title is omitted");
     assert.equal(pane.querySelectorAll("path.pnl-line").length, 5);
     assert.ok(pane.querySelector(".total-area"), "total P&L has a gradient fill");
     legend[0].dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
@@ -183,7 +183,7 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.equal(globalThis.fetch.mock.callCount(), requestsBeforeToggle, "side changes use the loaded history");
 
     const exported = await exportSvg();
-    assert.equal(exported.getAttribute("viewBox"), "0 0 1280 620", "the selected workspace exports both half-width panes");
+    assert.equal(exported.getAttribute("viewBox"), "0 0 1280 620", "the selected workspace exports both panes without an instrument title");
     assert.equal(exported.getAttribute("width"), "1280");
     assert.equal(exported.getAttribute("height"), "620");
     const exportedCharts = [...exported.querySelectorAll("svg")];
@@ -191,7 +191,8 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.deepEqual(exportedCharts.map(chart => chart.getAttribute("x")), ["0", "640"], "the panes are placed side by side");
     assert.deepEqual(exportedCharts.map(chart => chart.getAttribute("width")), ["640", "640"]);
     assert.equal(exportedCharts[0].querySelectorAll("circle.main-point").length, points.length);
-    assert.equal(exportedCharts[0].innerHTML, window.document.querySelector(".chartWrap svg").innerHTML, "bubble colors and the selected-range connector are preserved");
+    assert.equal(exportedCharts[0].innerHTML, scatter.innerHTML, "bubble colors and the selected-range connector are preserved");
+    assert.doesNotMatch(exported.textContent, /BTC ·/);
     const expectedPnl = svg.cloneNode(true);
     expectedPnl.querySelector(".position-toggle").remove();
     assert.equal(exportedCharts[1].innerHTML, expectedPnl.innerHTML, "P&L, gradients and visible lines are preserved without the position control");
