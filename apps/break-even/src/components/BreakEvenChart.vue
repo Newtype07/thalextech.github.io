@@ -58,7 +58,7 @@ const callProbabilityColor = probabilityColorScale([
 ]);
 const priceLabelColor = "#e3e4e7";
 
-const winColor = (optionType, probability) => {
+const levelColor = (optionType, probability) => {
   if (!Number.isFinite(probability)) return "#a0a2a8";
   return (optionType === "put" ? putProbabilityColor : callProbabilityColor)(probability);
 };
@@ -67,26 +67,23 @@ const timeToExpiry = computed(() => {
   return Number.isFinite(props.expiryTs) && Number.isFinite(valuationTs)
     ? props.expiryTs - valuationTs : null;
 });
-const getWinProbability = track => {
+const getExpiryProbability = (track, threshold) => {
   if (!track) return null;
   return calcOptionNd2({
     optionType: track.optionType,
     spot: props.forwardSnapshot?.value ?? null,
-    strike: track.currentBreakEven,
+    strike: threshold,
     iv: track.referenceIv,
     tauSeconds: timeToExpiry.value,
   });
 };
 const selectedWinProbability = computed(() => {
   const track = selectedTrack.value;
-  if (!track) return null;
-  return calcOptionNd2({
-    optionType: track.optionType,
-    spot: props.forwardSnapshot?.value ?? null,
-    strike: effectiveBreakEven.value ?? track.currentBreakEven,
-    iv: track.referenceIv,
-    tauSeconds: timeToExpiry.value,
-  });
+  return getExpiryProbability(track, effectiveBreakEven.value);
+});
+const selectedItmProbability = computed(() => {
+  const track = selectedTrack.value;
+  return getExpiryProbability(track, track?.strike);
 });
 const getBreakEvenTooltip = track => {
   if (!track) return "";
@@ -102,6 +99,8 @@ const getWinProbabilityTooltip = track => {
     : "Forward unavailable: matching call and put marks are required at the first strike above spot.";
   return `P(win) — model probability of finishing ${isPut ? "below" : "above"} BE at expiry. Lognormal, zero rates, option IV held constant. ${input}`;
 };
+const getItmProbabilityTooltip = (track, isSpread = false) =>
+  `P(ITM) — model probability of finishing ${track.optionType === "put" ? "below" : "above"} the ${isSpread ? "long strike" : "strike"} at expiry. Lognormal, zero rates, option IV held constant.`;
 const selectedBreakEvenTooltip = computed(() => getBreakEvenTooltipForSelection(selectedTrack.value));
 const selectedWinProbabilityTooltip = computed(() => getWinProbabilityTooltip(selectedTrack.value));
 const shortLegCandidates = computed(() => {
@@ -185,9 +184,9 @@ const selectedWinningPriceLevels = computed(() => {
       id: "average-winning-price",
       value,
       label: `AWP = ${formatPrice(value)}`,
-      color: winColor(track.optionType, selectedWinProbability.value),
+      color: levelColor(track.optionType, selectedItmProbability.value),
       labelColor: priceLabelColor,
-      tooltip: getWinningPriceTooltip(track),
+      tooltip: `${getWinningPriceTooltip(track)}\n\n${getItmProbabilityTooltip(track, Boolean(spreadMetrics.value))}`,
     });
   }
   const spread = spreadMetrics.value;
@@ -204,10 +203,10 @@ const selectedWinningPriceLevels = computed(() => {
   return levels;
 });
 const overviewLevels = computed(() => props.tracks.map(track => {
-  const probability = getWinProbability(track);
-  const probabilityText = Number.isFinite(probability) ? formatProb(probability) : "n/a";
-  const color = winColor(track.optionType, probability);
   const showAwp = props.overviewMetric === "awp";
+  const probability = getExpiryProbability(track, showAwp ? track.strike : track.currentBreakEven);
+  const probabilityText = Number.isFinite(probability) ? formatProb(probability) : "n/a";
+  const color = levelColor(track.optionType, probability);
   const value = showAwp ? getWinningPrice(track) : track.currentBreakEven;
   const priceText = `${track.optionType === "put" ? "P" : "C"} ${formatPrice(track.strike)} · ${formatPrice(value)}`;
   return {
@@ -220,7 +219,7 @@ const overviewLevels = computed(() => props.tracks.map(track => {
       { text: " · ", color: "#8c9099" },
       { text: probabilityText, color },
     ],
-    tooltip: `${showAwp ? "AWP" : "BE"} ${formatPrice(value)} · P(win) ${probabilityText}\n\n${showAwp ? getWinningPriceTooltip(track) : getBreakEvenTooltip(track)}\n\n${getWinProbabilityTooltip(track)}`,
+    tooltip: `${showAwp ? "AWP" : "BE"} ${formatPrice(value)} · ${showAwp ? "P(ITM)" : "P(win)"} ${probabilityText}\n\n${showAwp ? getWinningPriceTooltip(track) : getBreakEvenTooltip(track)}\n\n${showAwp ? getItmProbabilityTooltip(track) : getWinProbabilityTooltip(track)}`,
     color,
     opacity: 1,
   };
@@ -228,21 +227,15 @@ const overviewLevels = computed(() => props.tracks.map(track => {
 const selectedSubtitle = computed(() => {
   const track = selectedTrack.value;
   if (!track) return "";
-  const probabilityAboveStrike = calcOptionNd2({
-    optionType: "call",
-    spot: props.forwardSnapshot?.value ?? null,
-    strike: track.strike,
-    iv: track.referenceIv,
-    tauSeconds: timeToExpiry.value,
-  });
-  const probability = Number.isFinite(probabilityAboveStrike) ? formatProb(probabilityAboveStrike) : "n/a";
+  const probability = Number.isFinite(selectedItmProbability.value) ? formatProb(selectedItmProbability.value) : "n/a";
   const winProbability = Number.isFinite(selectedWinProbability.value) ? formatProb(selectedWinProbability.value) : "n/a";
   const label = `${track.optionType === "put" ? "Put" : "Call"} ${formatPrice(track.strike)}`;
-  return `${label} · P(win) ${winProbability} · N(d2) ${probability}`;
+  return `${label} · P(win) ${winProbability} · P(ITM) ${probability}`;
 });
-const selectedSubtitleTooltip = computed(() => `${selectedWinProbabilityTooltip.value}\n` +
-  `N(d2) — model probability of finishing above the strike. Same model, strike threshold instead of BE.`,
-);
+const selectedSubtitleTooltip = computed(() => {
+  const track = selectedTrack.value;
+  return track ? `${selectedWinProbabilityTooltip.value}\n${getItmProbabilityTooltip(track, Boolean(spreadMetrics.value))}` : "";
+});
 
 const axisStyle = (axisG) => {
   axisG.selectAll("line").remove();
@@ -498,7 +491,7 @@ onUnmounted(() => resizeObserver?.disconnect());
       :break-even-high-label="spreadMetrics ? 'Spread BE' : 'BE'"
       :break-even-low-tooltip="selectedBreakEvenTooltip"
       :break-even-high-tooltip="selectedBreakEvenTooltip"
-      :break-even-stroke-color="winColor(selectedTrack.optionType, selectedWinProbability)"
+      :break-even-stroke-color="levelColor(selectedTrack.optionType, selectedWinProbability)"
       :break-even-label-color="priceLabelColor"
       :reference-levels="selectedWinningPriceLevels"
       price-labels-on-right
