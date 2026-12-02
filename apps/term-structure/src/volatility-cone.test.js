@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { coneWindow, CONE_TENORS, constantTenorIv, impliedConeHistory, realizedConeHistory, buildVolatilityCone, dailyConeHistory } from "./volatility-cone.js";
+import { coneWindow, CONE_TENORS, CONE_FAN_BANDS, constantTenorIv, impliedConeHistory, realizedConeHistory, buildVolatilityCone } from "./volatility-cone.js";
 import { hourlyVariance } from "./realized-volatility.js";
 import { buildHistoricalSeries } from "./volatility.js";
 import { loadVolatilityConeData } from "./volatility-cone-data.js";
@@ -9,21 +9,6 @@ const DAY = 86400, HOUR = 3600;
 const ts = Date.UTC(2026, 10, 8) / 1000;
 const bar = t => ({ ts: t, open: 100, high: 102, low: 98, close: 101 });
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10, `${actual} ≈ ${expected}`);
-
-test("ghost curves use each UTC close in the lookback and preserve missing tenors", () => {
-  const end = ts + 4 * HOUR;
-  const implied = Array.from({ length: 365 }, (_, i) => ({ ts: ts - i * DAY, tenorDays: 7, iv: 0.5 }));
-  implied.push({ ts, tenorDays: 30, iv: 0.4 }, { ts: ts + HOUR, tenorDays: 14, iv: 0.45 });
-  const getHistory = lookback => dailyConeHistory({ data: { implied }, asOf: end, lookback, tenors: [7, 14, 30] });
-  const year = getHistory("1y");
-  assert.equal(year.implied.length, 365);
-  assert.equal(year.implied[0].ts, ts - 364 * DAY);
-  assert.deepEqual(year.implied.at(-1), {
-    ts, recency: 1, points: [{ tenor: 7, iv: 0.5 }, { tenor: 14, iv: undefined }, { tenor: 30, iv: 0.4 }],
-  });
-  assert.deepEqual(year.realized, []);
-  assert.equal(getHistory("1m").implied.length, 31);
-});
 
 test("cone lookbacks use calendar months, hourly below 180 days and daily otherwise", () => {
   const end = Date.UTC(2026, 2, 31, 17) / 1000;
@@ -111,12 +96,12 @@ test("cone statistics filter each lookback, keep independent IV/RV counts and do
   assert.equal(p.implied.count, 2);
   assert.equal(p.implied.expectedCount, 31 * 24);
   close(p.implied.median, 0.3);
-  close(p.implied.p05, 0.21);
-  close(p.implied.p10, 0.22);
-  close(p.implied.p25, 0.25);
-  close(p.implied.p75, 0.35);
-  close(p.implied.p90, 0.38);
-  close(p.implied.p95, 0.39);
+  for (const { low, high, lower, upper } of CONE_FAN_BANDS) {
+    close(p.implied[lower], 0.2 + 0.2 * low / 100);
+    close(p.implied[upper], 0.2 + 0.2 * high / 100);
+    close(p.realized[lower], 0.6 * low / 100);
+    close(p.realized[upper], 0.6 * high / 100);
+  }
   assert.equal(p.realized.min, 0);
   assert.equal(p.impliedRank, 25, "ties receive half weight");
   assert.equal(p.realizedRank, 50);

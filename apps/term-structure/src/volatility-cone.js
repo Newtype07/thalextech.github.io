@@ -2,6 +2,10 @@ import { hourlyVariance, RV_MIN_COVERAGE } from "./realized-volatility.js";
 
 const HOUR = 3600, DAY = 86400;
 export const CONE_TENORS = [1, 2, 3, 7, 14, 30, 60, 90, 180, 365];
+export const CONE_FAN_BANDS = Array.from({ length: 9 }, (_, i) => {
+  const low = 5 * (i + 1), high = 100 - low;
+  return { low, high, lower: `p${String(low).padStart(2, "0")}`, upper: `p${high}` };
+});
 export const CONE_LOOKBACKS = [
   { value: "1y", label: "1 year", months: 12 },
   { value: "6m", label: "6 months", months: 6 },
@@ -11,11 +15,11 @@ export const CONE_LOOKBACKS = [
 
 // Calendar-month lookbacks: hourly below 180 days, otherwise 00:00 UTC daily closes. A missing close
 // stays missing; neither the schedule nor its end moves to fit the source data.
-export function coneWindow(asOf, lookback = "1y", { daily = false } = {}) {
+export function coneWindow(asOf, lookback = "1y") {
   const spec = CONE_LOOKBACKS.find(item => item.value === lookback);
   if (!spec) throw new Error(`Unknown cone lookback: ${lookback}`);
   if (!Number.isFinite(asOf)) return { from: null, to: null, timestamps: [] };
-  const stepSeconds = daily || spec.months >= 6 ? DAY : HOUR;
+  const stepSeconds = spec.months >= 6 ? DAY : HOUR;
   const to = Math.floor(asOf / stepSeconds) * stepSeconds;
   const date = new Date(to * 1000), day = date.getUTCDate();
   date.setUTCDate(1);
@@ -25,26 +29,6 @@ export function coneWindow(asOf, lookback = "1y", { daily = false } = {}) {
   const from = date.getTime() / 1000;
   const timestamps = Array.from({ length: Math.round((to - from) / stepSeconds) }, (_, i) => from + (i + 1) * stepSeconds);
   return { from, to, timestamps, stepSeconds };
-}
-
-export function dailyConeHistory({ data, asOf, lookback, tenors }) {
-  const { from, to, timestamps } = coneWindow(asOf, lookback, { daily: true });
-  const schedule = new Set(timestamps);
-  const visibleTenors = new Set(tenors);
-  const snapshots = rows => {
-    const byClose = new Map();
-    for (const { ts, tenorDays, iv } of rows) {
-      if (!schedule.has(ts) || !visibleTenors.has(tenorDays) || !Number.isFinite(iv)) continue;
-      if (!byClose.has(ts)) byClose.set(ts, new Map());
-      byClose.get(ts).set(tenorDays, iv);
-    }
-    return timestamps.filter(ts => byClose.has(ts)).map(ts => ({
-      ts,
-      recency: (ts - from) / (to - from),
-      points: tenors.map(tenor => ({ tenor, iv: byClose.get(ts).get(tenor) })),
-    }));
-  };
-  return { implied: snapshots(data?.implied ?? []), realized: snapshots(data?.realized ?? []) };
 }
 
 // Match maturities by interpolating total variance at one observation time.
@@ -115,11 +99,13 @@ function distribution(points, expectedCount) {
     const i = (clean.length - 1) * p, low = Math.floor(i), weight = i - low;
     return clean[low].iv * (1 - weight) + clean[Math.ceil(i)].iv * weight;
   };
+  const fanQuantiles = Object.fromEntries(CONE_FAN_BANDS.flatMap(({ low, high, lower, upper }) => [
+    [lower, quantile(low / 100)], [upper, quantile(high / 100)],
+  ]));
   return { count: clean.length, expectedCount, coverage: expectedCount ? clean.length / expectedCount : 0,
     from: clean.length ? Math.min(...clean.map(p => p.ts)) : null,
     to: clean.length ? Math.max(...clean.map(p => p.ts)) : null,
-    min: quantile(0), p05: quantile(0.05), p10: quantile(0.1), p25: quantile(0.25), median: quantile(0.5),
-    p75: quantile(0.75), p90: quantile(0.9), p95: quantile(0.95), max: quantile(1),
+    min: quantile(0), ...fanQuantiles, median: quantile(0.5), max: quantile(1),
     average: clean.length ? clean.reduce((sum, point) => sum + point.iv, 0) / clean.length : null,
     clampedCount: clean.filter(p => p.clamped).length };
 }

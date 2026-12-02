@@ -1262,7 +1262,20 @@ const buildPathMetricsByCycle = ({
     }
     const holdingYears = (plan.exitTime.getTime() - plan.entryTime.getTime()) /
       (365 * 86_400_000);
+    const daySeconds = 86400;
+    let trailingVariance = 0;
+    for (let day = 0; day < 7; day++) {
+      const end = plan.entryTs - day * daySeconds;
+      const previous = indexMap.get(end - daySeconds)?.indexPrice;
+      const current = indexMap.get(end)?.indexPrice;
+      if (!(previous > 0 && current > 0)) {
+        trailingVariance = NaN;
+        break;
+      }
+      trailingVariance += Math.log(current / previous) ** 2;
+    }
     realizedMetricsByCycle.set(plan.cycle, {
+      trailingSevenDayRealizedVol: Math.sqrt(trailingVariance * 365 / 7),
       sampledRealizedVariance,
       sampledRealizedVol:
         sampledReturnCount > 0 && holdingYears > 0

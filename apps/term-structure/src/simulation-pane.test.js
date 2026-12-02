@@ -784,7 +784,8 @@ test("shared performance UI reuses paths, inspects and exports; the released app
             methodology: { iv: "atm-spot-close-total-variance", rv: "garman-klass-hourly", daysPerYear: 365.25, minHourlyCoverage: 0.99 },
             implied: [
               { ts: day, tenorDays: 1, iv: 2 }, ...implied,
-              { ts: day, tenorDays: 60, iv: 0.53 }, { ts: day, tenorDays: 180, iv: 0.56 },
+              { ts: day, tenorDays: 60, iv: 0.53 }, { ts: day - 86400, tenorDays: 60, iv: 0.48 },
+              { ts: day, tenorDays: 180, iv: 0.56 },
             ],
             realized: [rv, longRv], latestRealized: [rv, longRv],
           }) };
@@ -846,17 +847,20 @@ test("shared performance UI reuses paths, inspects and exports; the released app
       const volTicks = ticks.filter(tick => tick.endsWith("%"));
       assert.ok(volTicks.length > 0 && volTicks.every(tick => parseFloat(tick) < 100),
         "historical extremes do not stretch the shared volatility scale");
-      assert.equal(chart.querySelector("path[data-percentile-band]"), null);
+      const bands = [...chart.querySelectorAll("[data-percentile-band]")];
+      assert.deepEqual(bands.map(path => path.dataset.percentileBand), [
+        "P5–P95", "P10–P90", "P15–P85", "P20–P80", "P25–P75", "P30–P70", "P35–P65", "P40–P60", "P45–P55",
+      ]);
+      assert.ok(chart.querySelector(".coneMedian").getAttribute("d"));
       assert.equal(chart.querySelector(".coneReadoutTenor, .coneEndLabel"), null);
       return chart;
     };
     assert.equal(coneIvTab.getAttribute("aria-selected"), "true");
     const ivChart = coneChart();
-    const ghosts = [...ivChart.querySelectorAll("[data-snapshot-close]")];
-    assert.deepEqual(ghosts.map(path => Number(path.dataset.snapshotClose)),
-      Array.from({ length: 24 }, (_, i) => day - (23 - i) * 86400));
-    assert.ok(Number(ghosts[0].getAttribute("stroke-opacity")) < Number(ghosts.at(-1).getAttribute("stroke-opacity")));
-    assert.match(ghosts.at(-1).getAttribute("d"), /^M[^M]+L[^M]+M/, "the daily curve breaks at a missing tenor");
+    const outerBand = ivChart.querySelector('[data-percentile-band="P5–P95"]');
+    const innerBand = ivChart.querySelector('[data-percentile-band="P45–P55"]');
+    assert.notEqual(outerBand.getAttribute("d"), innerBand.getAttribute("d"));
+    assert.match(outerBand.getAttribute("d"), /^M[^M]+ZM/, "the fan breaks at a missing tenor");
     assert.match(ivChart.querySelector(".coneObservation").getAttribute("aria-label"),
       /Historical range 50\.00% to 600\.00%\. P5–P95 50\.00% to 50\.00%/);
     assert.equal(ivChart.querySelector(".coneRangeTicks"), null);
@@ -868,7 +872,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     const coneSvg = await blobs.at(-1).text();
     assert.match(coneSvg, /BTC · IV volatility cone · 1 year/);
     assert.match(coneSvg, /Implied volatility/);
-    assert.match(coneSvg, /data-snapshot-close=/);
+    assert.match(coneSvg, /data-percentile-band="P5–P95"/);
     assert.match(coneSvg, /class="tick"[^>]*>\d+%/);
     assert.doesNotMatch(coneSvg, /Realized volatility|coneHitArea/);
     assert.equal(root().querySelector("#panel-cone table"), null);
@@ -876,9 +880,9 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(coneRvTab.getAttribute("aria-selected"), "true");
     const rvChart = coneChart();
-    assert.equal(rvChart.querySelectorAll("[data-snapshot-close]").length, 1);
     assert.deepEqual([...rvChart.querySelectorAll(".tick")].map(tick => tick.textContent).filter(tick => tick.endsWith("%")), ivVolTicks);
     assert.match(rvChart.textContent, /365D/);
+    assert.deepEqual([...rvChart.querySelectorAll(".coneValue")].map(label => label.textContent), ["40.0%", "61.0%"]);
     assert.match(rvChart.querySelector(".coneObservation").getAttribute("aria-label"), /Latest 40\.00%/);
     assert.ok(rvChart.querySelector('.coneObservation[aria-label^="365D · Latest 61.00%"]'),
       "the longer RV observation is still plotted");
@@ -886,6 +890,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     const rvSvg = await blobs.at(-1).text();
     assert.match(rvSvg, /BTC · RV volatility cone · 1 year/);
     assert.match(rvSvg, /Realized volatility/);
+    assert.match(rvSvg, /class="coneValue"[^>]*>61\.0%/);
     assert.doesNotMatch(rvSvg, /Implied volatility/);
     assert.equal(coneRequests, 1, "switching cone tabs reuses the loaded sample");
     const selectToolbarOption = async (id, value) => {

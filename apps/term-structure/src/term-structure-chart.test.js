@@ -42,7 +42,6 @@ test("sparse history renders selected stages, separates labels and preserves mis
     ]).flat();
     const state = reactive({
       current: [], expiries, history, chartStyle: "lines", view: "iv", asset: "BTC",
-      historyWindow: { from: end - 28 * 86400, end },
       sliceLabel: "ATM", snapshotResolution: "monthly",
       snapshots: buildTermSnapshots(history, expiries, end, "monthly"),
     });
@@ -60,10 +59,14 @@ test("sparse history renders selected stages, separates labels and preserves mis
     assert.deepEqual(labels().map(label => label.firstChild.textContent).sort(), ["1d ago", "1w ago", "2w ago", "4w ago", "today"]);
     const ys = labels().map(label => Number(label.getAttribute("y"))).sort((a, b) => a - b);
     const axisLabel = root.querySelector(".expiry-ticks text");
+    const expiryAxisY = Number(root.querySelector(".expiry-ticks").getAttribute("transform").match(/,(\d+)\)/)[1]);
+    const clearsExpiryAxis = dot => Number(dot.getAttribute("cy")) + Number(dot.getAttribute("r")) <= expiryAxisY - 40;
+    assert.ok([...root.querySelectorAll(".snapshot-curve circle")].every(clearsExpiryAxis),
+      "snapshot points clear the expiry axis");
     assert.ok(labels().every(label => Number(label.getAttribute("font-size")) < Number(axisLabel.getAttribute("font-size"))),
       "lookback labels are smaller than axis labels");
     assert.ok(ys.every((y, index) => !index || y - ys[index - 1] >= 28), "measured text bounds retain six pixels of clearance");
-    assert.ok(ys[0] - 11 >= 48 && ys.at(-1) + 11 <= 556, "label bounds stay within the plot");
+    assert.ok(ys[0] - 11 >= 48 && ys.at(-1) + 11 <= expiryAxisY - 42, "label bounds stay within the plot");
     assert.ok((ys[0] + ys.at(-1)) / 2 <= Number(curves().at(-1).querySelector("circle").getAttribute("cy")),
       "labels near the bottom move upward to remain inside the plot");
     assert.ok(root.querySelectorAll(".snapshot-labels path").length > 0);
@@ -85,20 +88,13 @@ test("sparse history renders selected stages, separates labels and preserves mis
     await nextTick();
     const cloud = root.querySelector(".history-cloud");
     assert.equal(cloud.querySelectorAll("circle").length, history.length);
+    assert.equal(cloud.getAttribute("opacity"), null);
     const dots = [...cloud.querySelectorAll("circle")];
-    for (const [index, color, alpha] of [[0, "rgb(38, 50, 63)", 0.20],
-      [28, "rgb(111, 159, 216)", 0.38], [56, "rgb(255, 255, 255)", 0.56]]) {
-      for (const dot of dots.slice(index, index + 2)) {
-        assert.equal(dot.getAttribute("fill"), color);
-        assert.equal(Number(dot.getAttribute("fill-opacity")), alpha);
-      }
+    for (const dot of dots) {
+      assert.equal(dot.getAttribute("fill"), "#ffffff");
+      assert.equal(Number(dot.getAttribute("fill-opacity")), 0.16);
     }
-    const expiryAxisY = Number(root.querySelector(".expiry-ticks").getAttribute("transform").match(/,(\d+)\)/)[1]);
-    assert.ok(dots.every(dot => Number(dot.getAttribute("cy")) <= expiryAxisY - 18));
-    state.historyWindow = { from: end - 28 * 86400, end: end + 28 * 86400 };
-    await nextTick();
-    assert.equal(dots.at(-1).getAttribute("fill"), "rgb(111, 159, 216)",
-      "the regrouped window recolors existing dots without changing the observations");
+    assert.ok(dots.every(clearsExpiryAxis), "scatter points clear the expiry axis");
     assert.deepEqual([...root.querySelectorAll(".curve-endpoints text")].map(node => node.textContent),
       ["Forward vol 60.0%", "RV 48.0%"]);
     assert.equal(root.querySelectorAll(".vol-ticks .domain, .expiry-ticks .domain").length, 0,
@@ -125,6 +121,8 @@ test("sparse history renders selected stages, separates labels and preserves mis
     state.realized = [];
     await nextTick();
     assert.equal(cloud.querySelectorAll("circle").length, history.length + 2, "history is fully shown while both curves are absent");
+    assert.ok([...cloud.querySelectorAll("circle")].every(clearsExpiryAxis),
+      "the lowest point clears the expiry axis when the scale fits history");
 
     Object.defineProperty(root.querySelector(".chart-scroll"), "clientWidth", { value: 390 });
     state.view = "iv";

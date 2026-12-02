@@ -75,6 +75,7 @@ export function enrichAttributionCycles(cycles, sourceCycles) {
     return {
       ...row,
       averageEntryIv: averageIv,
+      entryGap: averageIv - (market?.trailingSevenDayRealizedVol ?? NaN),
       underlyingMove: Number.isFinite(market?.entryIndexPrice) && market.entryIndexPrice > 0 && Number.isFinite(market.exitIndexPrice)
         ? market.exitIndexPrice / market.entryIndexPrice - 1 : NaN,
       ivRvSpread: Number.isFinite(averageIv) && Number.isFinite(market?.sampledRealizedVol)

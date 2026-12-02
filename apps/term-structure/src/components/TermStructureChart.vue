@@ -7,7 +7,6 @@ const props = defineProps({
   current: Array,
   expiries: { type: Array, default: () => [] },
   history: Array,
-  historyWindow: Object,
   chartStyle: { type: String, default: "scatter" },
   snapshots: { type: Array, default: () => [] },
   snapshotResolution: { type: String, default: "" },
@@ -25,7 +24,6 @@ const tooltipId = "term-structure-source-tooltip";
 let tooltipHideTimer, resizeObserver;
 const date = d3.utcFormat("%d %b %y"),
   stamp = d3.utcFormat("%d %b %Y %H:%M UTC");
-const recencyColor = d3.scaleLinear([0, 0.5, 1], ["#26323f", "#6f9fd8", "#ffffff"]);
 let renderedHistory = null;
 let historyScaleKey = "";
 let cachedHistoryLayer = null;
@@ -65,7 +63,7 @@ function draw() {
   const W = Math.max(host?.clientWidth || 1280, minWidth);
   const H = host?.clientHeight || 600;
   const expiryAxisY = H - margin.bottom;
-  const plotBottom = expiryAxisY - (linesMode ? 0 : 18);
+  const plotBottom = expiryAxisY - 42;
   const plottedHistory = linesMode
     ? props.snapshots.flatMap(snapshot => snapshot.points.filter(Boolean))
     : props.history;
@@ -164,19 +162,13 @@ function draw() {
     const jitter = (p) =>
       ((Math.sin(p.ts * 0.013 + p.expiry * 0.007) * 43758.5453) % 1) *
       jitterWidth;
-    const { from, end } = props.historyWindow ?? {};
-    const scaleKey = JSON.stringify([expiries, x.range(), y.domain(), y.range(), props.view, from, end]);
+    const scaleKey = JSON.stringify([expiries, x.range(), y.domain(), y.range(), props.view]);
     if (renderedHistory !== props.history || historyScaleKey !== scaleKey) {
       const [minIv, maxIv] = y.domain();
-      const recency = end > from
-        ? d3.scaleLinear([from, end], [0, 1]).clamp(true).unknown(0)
-        : () => 0;
       const describeObservation = (p) =>
         `${periodLabel(p.expiry)} · ${(p.iv * 100).toFixed(2)}%\nHourly close: ${stamp(new Date(p.ts * 1000))}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`;
       const dotX = point => x(point.expiry) + jitter(point);
-      const visibleHistory = props.history
-        .filter(point => point.iv >= minIv && point.iv <= maxIv)
-        .sort((a, b) => a.ts - b.ts);
+      const visibleHistory = props.history.filter(point => point.iv >= minIv && point.iv <= maxIv);
       historyLayer
         .selectAll("circle")
         .data(visibleHistory, p => `${p.expiry}:${p.ts}`)
@@ -187,9 +179,9 @@ function draw() {
         })
         .attr("cx", dotX)
         .attr("cy", (p) => y(p.iv))
-        .attr("r", 1.2)
-        .attr("fill", p => recencyColor(recency(p.ts)))
-        .attr("fill-opacity", p => 0.20 + 0.36 * recency(p.ts))
+        .attr("r", 1.8)
+        .attr("fill", "#ffffff")
+        .attr("fill-opacity", 0.16)
         .select("title").text(describeObservation);
       renderedHistory = props.history;
       historyScaleKey = scaleKey;
@@ -290,7 +282,7 @@ function draw() {
         }
       });
       const lower = margin.top + labels[0].height / 2;
-      const upper = H - margin.bottom - labels.at(-1).height / 2 - labels.at(-1).offset;
+      const upper = plotBottom - labels.at(-1).height / 2 - labels.at(-1).offset;
       for (const cluster of clusters) {
         const center = Math.max(lower, Math.min(upper, cluster.sum / cluster.items.length));
         for (const label of cluster.items) label.labelY = center + label.offset;
@@ -438,7 +430,6 @@ watch(
     props.current,
     props.expiries,
     props.history,
-    props.historyWindow,
     props.chartStyle,
     props.snapshots,
     props.snapshotResolution,

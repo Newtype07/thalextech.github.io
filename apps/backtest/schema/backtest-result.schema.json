@@ -843,6 +843,10 @@
                 ],
                 "description": "Arithmetic mean cycle return times observed cycles/year; not CAGR."
               },
+              "trailingSevenDayRealizedVol": {
+                "type": ["number", "null"],
+                "description": "Annualized RV from seven daily index log returns ending at entry."
+              },
               "sampledRealizedVol": {
                 "type": [
                   "number",
