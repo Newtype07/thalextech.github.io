@@ -215,29 +215,6 @@ const getMiddleStrikeValue = (strikes) => {
   return strikes[midIndex]?.value ?? "";
 };
 
-const getClosestStrikeValue = (strikes, indexPrice) => {
-  if (!strikes?.length) return "";
-  if (!Number.isFinite(indexPrice)) return getMiddleStrikeValue(strikes);
-
-  let bestValue = "";
-  let bestDistance = Infinity;
-  let bestNumeric = Infinity;
-  for (const strikeOption of strikes) {
-    const numeric = Number(strikeOption?.value);
-    if (!Number.isFinite(numeric)) continue;
-    const distance = Math.abs(numeric - indexPrice);
-    if (
-      distance < bestDistance ||
-      (distance === bestDistance && numeric < bestNumeric)
-    ) {
-      bestDistance = distance;
-      bestNumeric = numeric;
-      bestValue = strikeOption.value;
-    }
-  }
-  return bestValue || getMiddleStrikeValue(strikes);
-};
-
 const getLatestIndexClose = (rows) => {
   if (!rows?.length) return null;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -335,8 +312,8 @@ const optionStrikes = computed(() => {
     .map(strike => ({ value: String(strike), label: strikeFormatter.format(strike) }));
 });
 
-function getNextHigherStrike(strike) {
-  return optionStrikes.value.find((option) => Number(option.value) > Number(strike))?.value;
+function getNextHigherStrike(threshold) {
+  return optionStrikes.value.find((option) => Number(option.value) > threshold)?.value;
 }
 
 const noHigherStrikeMessage = "No higher strike with option history is available for this maturity. Select a strike to continue.";
@@ -807,7 +784,7 @@ async function load({ callInstrument, putInstrument, allowStrikeFallback }) {
     if (requestId !== loadRequestId) return;
 
     if (allowStrikeFallback && (!callMark.length || !putMark.length)) {
-      const higherStrike = getNextHigherStrike(ui.optionStrike);
+      const higherStrike = getNextHigherStrike(selectedStrike.value);
       if (!higherStrike) throw new Error(noHigherStrikeMessage);
       pendingStrikeRetry = { maturity: ui.optionMaturity, strike: higherStrike };
       ui.optionStrike = higherStrike;
@@ -880,7 +857,14 @@ const selectDefaultStrike = (spot) => {
   const indexPrice = Number.isFinite(spot?.index_price_close)
     ? spot.index_price_close
     : getLatestIndexClose(data.index[ui.resolutionKey]);
-  ui.optionStrike = getClosestStrikeValue(optionStrikes.value, indexPrice);
+  if (!Number.isFinite(indexPrice)) {
+    ui.optionStrike = getMiddleStrikeValue(optionStrikes.value);
+    return;
+  }
+  ui.optionStrike = getNextHigherStrike(indexPrice) ?? "";
+  if (!ui.optionStrike && optionStrikes.value.length) {
+    ui.error = "No listed straddle strike is above spot. Select a strike to continue.";
+  }
 };
 
 const switchUnderlying = async (next) => {
@@ -1044,7 +1028,7 @@ watch(
     if (isInitializing.value) return;
     if (strikes.some((strike) => strike.value === ui.optionStrike)) return;
     if (maturity !== previousMaturity && ui.optionStrike && !isAllMaturities.value) {
-      const higherStrike = getNextHigherStrike(ui.optionStrike);
+      const higherStrike = getNextHigherStrike(selectedStrike.value);
       if (higherStrike) ui.optionStrike = higherStrike;
       return;
     }
@@ -1052,8 +1036,7 @@ watch(
       ui.optionStrike = "";
       return;
     }
-    const latestIndexClose = getLatestIndexClose(data.index[ui.resolutionKey] || []);
-    ui.optionStrike = getClosestStrikeValue(strikes, latestIndexClose);
+    selectDefaultStrike();
   },
 );
 

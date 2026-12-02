@@ -53,15 +53,16 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       const url = new URL(input);
       let result;
       if (url.pathname.endsWith("/instruments")) {
+        const atSpotPair = history.legs.map(leg => ({ ...leg, strike: 80950, name: `${leg.name}-80950` }));
         const fartherPair = history.legs.map(leg => ({ ...leg, strike: 85800, name: `${leg.name}-85800` }));
         const unpairedCall = { ...history.legs[0], strike: 83000, name: "unpaired-call" };
-        result = [...history.legs, ...fartherPair, unpairedCall, ...nextPairs].map(leg => ({
+        result = [...history.legs, ...atSpotPair, ...fartherPair, unpairedCall, ...nextPairs].map(leg => ({
           instrument_name: leg.name, type: "option", underlying: "BTCUSD",
           strike_price: leg.strike, expiration_timestamp: leg.expiry, option_type: leg.type,
           create_time: history.observations[0].ts - 86400 }));
       } else if (url.pathname.endsWith("/index_price_historical_data")) {
         const index = url.searchParams.get("resolution") === "1m"
-          ? [[history.observations.at(-1).ts, 83000, 83000, 83000, 83000]]
+          ? [[history.observations.at(-1).ts, 80950, 80950, 80950, 80950]]
           : history.observations.map(point => [point.ts, point.spot, point.spot, point.spot, point.spot]);
         result = { index };
       } else if (url.pathname.endsWith("/mark_price_historical_data")) {
@@ -99,7 +100,7 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     };
     await settle();
     assert.equal(window.document.querySelector("#option-strike .pillValue").textContent.trim(), "81,000",
-      "the default is the complete pair nearest the recent spot");
+      "the default skips the exact spot strike and selects the first complete pair strictly above it");
     const period = window.document.querySelector(".periodPicker .toolbarTrigger");
     const periodValue = () => period.querySelector(".pillValue").textContent;
     assert.equal(periodValue(), "Auto · 30d", "short maturities use the 30-day automatic floor");
