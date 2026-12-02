@@ -3,12 +3,13 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
 const props = defineProps({
   modelValue: { type: Number, required: true },
+  automatic: { type: Boolean, default: null },
   minPoints: { type: Number, required: true },
   maxPoints: { type: Number, required: true },
   intervalSeconds: { type: Number, required: true },
   endTs: { type: Number, required: true },
 });
-const emit = defineEmits(["update:modelValue"]);
+const emit = defineEmits(["update:modelValue", "use-auto"]);
 
 const DAY = 24 * 60 * 60;
 const PRESET_DAYS = [2, 7, 30, 90, 180, 365, 730];
@@ -85,18 +86,26 @@ onUnmounted(() => document.removeEventListener("pointerdown", handleOutsidePoint
       @click="open ? close() : open = true"
     >
       <span class="pillLabel">Period</span>
-      <span class="pillValue">{{ formatSpan(points) }}</span>
+      <span class="pillValue">{{ automatic && draftPoints === null ? 'Auto · ' : '' }}{{ formatSpan(points) }}</span>
     </button>
 
     <div v-if="open" id="history-period" class="toolbarChoices periodChoices" role="region" aria-label="History period">
       <div class="periodPresets" role="group" aria-label="Period presets">
         <button
+          v-if="automatic !== null"
+          type="button"
+          class="toolbarOption"
+          :class="{ active: automatic }"
+          :aria-pressed="automatic"
+          @click="$emit('use-auto')"
+        >Auto</button>
+        <button
           v-for="{ label, count } in presets"
           :key="count"
           type="button"
           class="toolbarOption"
-          :class="{ active: count === modelValue }"
-          :aria-pressed="count === modelValue"
+          :class="{ active: !automatic && count === modelValue }"
+          :aria-pressed="!automatic && count === modelValue"
           @click="commit(count)"
         >{{ label }}</button>
       </div>

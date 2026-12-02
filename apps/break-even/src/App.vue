@@ -41,8 +41,7 @@ const RESOLUTION_CONFIG = {
   86400: { label: "1d", resolution: "1d", interval_seconds: 24 * 60 * 60 },
 };
 const DEFAULT_LOOKBACK_POINT_LIMIT = 360;
-const DEFAULT_PRICE_LOOKBACK_DAYS = 180;
-const MIN_DAILY_LOOKBACK_DAYS = 90;
+const MIN_PRICE_LOOKBACK_DAYS = 2;
 const MIN_LOOKBACK_POINT_LIMIT = 120;
 const MAX_LOOKBACK_POINT_LIMIT = 1440;
 const MAX_HOURLY_LOOKBACK_POINT_LIMIT = 10000;
@@ -57,7 +56,7 @@ const UNDERLYING_OPTIONS = [
 
 const STRIKE_RANGE_OPTIONS = [
   { value: 0, label: "All" },
-  ...[10, 20, 30].map(percent => ({
+  ...[10, 30, 50].map(percent => ({
     value: percent,
     label: `±${percent}%`,
     menuLabel: `±${percent}% of spot`,
@@ -69,16 +68,23 @@ const ui = reactive({
   indexResolution: "auto",
   optionMaturity: "",
   instrumentMaxPoints: DEFAULT_LOOKBACK_POINT_LIMIT,
-  priceLookbackSeconds: DEFAULT_PRICE_LOOKBACK_DAYS * SECONDS_PER_DAY,
+  priceLookbackSeconds: null,
   loading: false,
   error: "",
 });
 
 const nowTs = ref(Math.floor(Date.now() / 1000));
 const selectedMaturityTs = computed(() => Number(ui.optionMaturity));
-const defaultPriceResolution = computed(() => {
-  const secondsToExpiry = selectedMaturityTs.value - nowTs.value;
-  return secondsToExpiry > 0 && secondsToExpiry < 7 * SECONDS_PER_DAY ? "3600" : "86400";
+const secondsToExpiry = computed(() => selectedMaturityTs.value - nowTs.value);
+const defaultPriceResolution = computed(() =>
+  secondsToExpiry.value > 0 && secondsToExpiry.value < 7 * SECONDS_PER_DAY ? "3600" : "86400",
+);
+const automaticPriceLookback = computed(() => {
+  const daysToExpiry = secondsToExpiry.value / SECONDS_PER_DAY;
+  if (daysToExpiry <= 2) return 7 * SECONDS_PER_DAY;
+  if (daysToExpiry <= 14) return 30 * SECONDS_PER_DAY;
+  if (daysToExpiry <= 60) return 90 * SECONDS_PER_DAY;
+  return 180 * SECONDS_PER_DAY;
 });
 const underlying = ref("BTCUSD");
 const selectedInstrument = ref(null);
@@ -104,8 +110,8 @@ watch([priceViewActive, overviewPriceActive, () => ui.optionMaturity, defaultPri
   }
 }, { flush: "sync" });
 const historyInterval = computed(() => RESOLUTION_CONFIG[ui.resolutionKey].interval_seconds);
-const minLookbackPointLimit = computed(() => historyInterval.value === SECONDS_PER_DAY
-  ? MIN_DAILY_LOOKBACK_DAYS + 1
+const minLookbackPointLimit = computed(() => priceViewActive.value
+  ? MIN_PRICE_LOOKBACK_DAYS * SECONDS_PER_DAY / historyInterval.value + 1
   : MIN_LOOKBACK_POINT_LIMIT,
 );
 const maxLookbackPointLimit = computed(() => ui.resolutionKey === "3600"
@@ -114,7 +120,7 @@ const maxLookbackPointLimit = computed(() => ui.resolutionKey === "3600"
 );
 const historyPointLimit = computed({
   get: () => priceViewActive.value
-    ? Math.round(ui.priceLookbackSeconds / historyInterval.value) + 1
+    ? Math.round((ui.priceLookbackSeconds ?? automaticPriceLookback.value) / historyInterval.value) + 1
     : ui.instrumentMaxPoints,
   set: value => {
     if (priceViewActive.value) ui.priceLookbackSeconds = (value - 1) * historyInterval.value;
@@ -964,11 +970,13 @@ watch(
         <div class="toolbarActions">
           <HistoryPeriodPicker
             :model-value="maxPointsToFetch"
+            :automatic="priceViewActive ? ui.priceLookbackSeconds === null : null"
             :min-points="minLookbackPointLimit"
             :max-points="maxLookbackPointLimit"
             :interval-seconds="historyInterval"
             :end-ts="historyEndTs"
             @update:model-value="historyPointLimit = $event"
+            @use-auto="ui.priceLookbackSeconds = null"
           />
           <button
             class="segment iconButton"
