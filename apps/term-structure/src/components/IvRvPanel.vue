@@ -1,11 +1,12 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import IvRvChart from "./IvRvChart.vue";
+import StyledSelectMenu from "../../../../lib/components/StyledSelectMenu.vue";
 import ScreenshotActions from "../../../../lib/components/ScreenshotActions.vue";
 import { copyRenderedChartToClipboard } from "../../../../lib/export-png.js";
 import { buildIvRvChartRows, loadIvRvHistory } from "../../../../lib/volatility-history/iv-rv.js";
 
-const props = defineProps({ asset: { type: String, required: true } });
+const props = defineProps({ asset: { type: String, required: true }, active: Boolean });
 const ivRvChartRef = ref(null);
 const ivRvSourceRows = shallowRef([]);
 const ivRvLoading = ref(false);
@@ -14,10 +15,21 @@ const ivRvTenor = ref(7);
 const ivRvResolution = ref(24);
 const ivRvShowIndex = ref(false);
 const ivRvAlignForward = ref(false);
+const periodPresets = [
+  { id: "all", label: "All history" },
+  { id: 365, label: "Last 365 days" },
+  { id: 180, label: "Last 180 days" },
+  { id: 90, label: "Last 90 days" },
+  { id: 30, label: "Last 30 days" },
+];
+const period = ref("all");
+const periodOpen = ref(false);
+const periodPicker = ref(null);
+const periodTrigger = ref(null);
 const ivRvRangeStart = ref(0);
 const ivRvRangeEnd = ref(100);
-const IV_RV_TENORS = [7, 14, 30];
-const IV_RV_RESOLUTIONS = [1, 4, 8, 24];
+const IV_RV_TENORS = [7, 14, 30].map(value => ({ value, label: `${value}D` }));
+const IV_RV_RESOLUTIONS = [1, 4, 8, 24].map(value => ({ value, label: `${value}h` }));
 const fullIvRvRows = computed(() =>
   buildIvRvChartRows({
     rows: ivRvSourceRows.value,
@@ -35,6 +47,10 @@ const ivRvSelectedRange = computed(() => {
   const extent = ivRvExtent.value;
   if (!extent) return null;
   const span = extent.max - extent.min;
+  if (period.value !== "custom") {
+    const start = period.value === "all" ? extent.min : Math.max(extent.min, extent.max - period.value * 86400);
+    return { start, end: extent.max };
+  }
   return {
     start: extent.min + (span * ivRvRangeStart.value) / 100,
     end: extent.min + (span * ivRvRangeEnd.value) / 100,
@@ -47,30 +63,38 @@ const ivRvRows = computed(() => {
     (row) => row.ts >= range.start && row.ts <= range.end,
   );
 });
-const ivRvRangeStartModel = computed({
-  get: () => ivRvRangeStart.value,
-  set: (value) => {
-    ivRvRangeStart.value = Math.min(Number(value), ivRvRangeEnd.value - 0.1);
-  },
+const sliderRange = computed(() => {
+  const extent = ivRvExtent.value;
+  const selected = ivRvSelectedRange.value;
+  if (!extent || extent.min === extent.max) return { start: 0, end: 100 };
+  const percentage = ts => 100 * (ts - extent.min) / (extent.max - extent.min);
+  return { start: percentage(selected.start), end: percentage(selected.end) };
 });
-const ivRvRangeEndModel = computed({
-  get: () => ivRvRangeEnd.value,
-  set: (value) => {
-    ivRvRangeEnd.value = Math.max(Number(value), ivRvRangeStart.value + 0.1);
-  },
-});
+function slidePeriod(edge, event) {
+  const { start, end } = sliderRange.value;
+  const value = Number(event.target.value);
+  ivRvRangeStart.value = edge === "start" ? Math.min(value, end - 0.1) : start;
+  ivRvRangeEnd.value = edge === "end" ? Math.max(value, start + 0.1) : end;
+  period.value = "custom";
+}
 const ivRvRangeStyle = computed(() => ({
-  "--range-start": `${ivRvRangeStart.value}%`,
-  "--range-end": `${ivRvRangeEnd.value}%`,
+  "--range-start": `${sliderRange.value.start}%`,
+  "--range-end": `${sliderRange.value.end}%`,
 }));
-const formatIvRvRangeDate = (ts) =>
-  Number.isFinite(ts) ? new Date(ts * 1000).toISOString().slice(0, 10) : "—";
-const ivRvRangeLabel = computed(() => {
-  const range = ivRvSelectedRange.value;
-  return range
-    ? `${formatIvRvRangeDate(range.start)} – ${formatIvRvRangeDate(range.end)}`
-    : "No range";
-});
+const dateFormatter = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const formatRangeDate = ts => Number.isFinite(ts) ? dateFormatter.format(ts * 1000) : "—";
+const periodLabel = computed(() => periodPresets.find(item => item.id === period.value)?.label ?? "Custom");
+function closeOutsidePeriod(event) {
+  const target = event.type === "focusout" ? event.relatedTarget : event.target;
+  if (periodOpen.value && !periodPicker.value?.contains(target)) periodOpen.value = false;
+}
+function dismissPeriod() {
+  periodOpen.value = false;
+  periodTrigger.value?.focus();
+}
+watch(() => props.active, () => { periodOpen.value = false; });
+onMounted(() => document.addEventListener("pointerdown", closeOutsidePeriod));
+onBeforeUnmount(() => document.removeEventListener("pointerdown", closeOutsidePeriod));
 
 let controller;
 async function load() {
@@ -78,8 +102,8 @@ async function load() {
   const request = new AbortController();
   controller = request;
   ivRvSourceRows.value = [];
-  ivRvLoading.value = true;
   ivRvError.value = "";
+  ivRvLoading.value = true;
   try {
     const rows = await loadIvRvHistory({
       dataRoot: `history-cache/${props.asset.toLowerCase()}`,
@@ -98,6 +122,7 @@ function exportIvRvPng({ onBlob, onError } = {}) {
   const date = new Date().toISOString().slice(0, 10);
   ivRvChartRef.value.exportPng({
     filename: `${props.asset.toLowerCase()}-rv-iv-${ivRvTenor.value}d-${ivRvResolution.value}h${ivRvAlignForward.value ? "-shifted" : ""}${ivRvShowIndex.value ? "-index" : ""}-${date}.png`,
+    title: `${props.asset} · ${ivRvTenor.value}D IV vs ${ivRvAlignForward.value ? "forward" : "trailing"} RV`,
     scale: 4,
     padding: 24,
     onBlob,
@@ -109,134 +134,76 @@ const copyIvRvImage = () => copyRenderedChartToClipboard(exportIvRvPng);
 
 <template>
   <section class="ivRvPanel" aria-label="IV minus RV history" :aria-busy="ivRvLoading">
-    <div class="historyControls">
-      <div class="ivRvRangeInline">
-        <span class="ivRvRangeLabel">{{ ivRvRangeLabel }}</span>
-        <div class="ivRvRangeControl">
-          <div class="dateRangeSlider" :style="ivRvRangeStyle">
-            <span class="dateRangeTrack" aria-hidden="true"></span>
-            <span class="dateRangeSelection" aria-hidden="true"></span>
-            <input
-              v-model.number="ivRvRangeStartModel"
-              class="dateRangeInput"
-              type="range"
-              min="0"
-              max="100"
-              step="0.1"
-              aria-label="Chart period start"
-            />
-            <input
-              v-model.number="ivRvRangeEndModel"
-              class="dateRangeInput"
-              type="range"
-              min="0"
-              max="100"
-              step="0.1"
-              aria-label="Chart period end"
-            />
+    <Teleport v-if="active" defer to="#term-view-controls">
+      <StyledSelectMenu id="iv-rv-tenor" v-model="ivRvTenor" toolbar label="Tenor" :options="IV_RV_TENORS" />
+      <StyledSelectMenu id="iv-rv-sampling" v-model="ivRvResolution" toolbar label="Sampling" :options="IV_RV_RESOLUTIONS" />
+      <div ref="periodPicker" class="ivRvPeriod" @focusout="closeOutsidePeriod" @keydown.esc.stop.prevent="dismissPeriod">
+        <button ref="periodTrigger" class="toolbarTrigger" type="button"
+          :aria-expanded="periodOpen" :aria-controls="periodOpen ? 'iv-rv-period' : undefined"
+          @click="periodOpen = !periodOpen">
+          <span class="pillLabel">Period</span>
+          <span class="pillValue">{{ periodLabel }}</span>
+        </button>
+        <div v-if="periodOpen" id="iv-rv-period" class="toolbarChoices periodChoices" role="region" aria-label="IV and RV history period">
+          <div class="periodPresets" role="group" aria-label="Period presets">
+            <button v-for="preset in periodPresets" :key="preset.id" type="button"
+              class="toolbarOption" :class="{ active: period === preset.id }"
+              :aria-pressed="period === preset.id" :disabled="!ivRvExtent" @click="period = preset.id">
+              {{ preset.label }}
+            </button>
+          </div>
+          <div v-if="ivRvSelectedRange" class="ivRvRangeControl">
+            <div class="dateRangeSlider" :style="ivRvRangeStyle">
+              <span class="dateRangeTrack" aria-hidden="true"></span>
+              <span class="dateRangeSelection" aria-hidden="true"></span>
+              <input v-for="edge in ['start', 'end']" :key="edge" class="dateRangeInput"
+                type="range" min="0" max="100" step="0.1" :value="sliderRange[edge]"
+                :aria-label="`Chart period ${edge}`" :aria-valuetext="formatRangeDate(ivRvSelectedRange[edge])"
+                :disabled="ivRvExtent.min === ivRvExtent.max" @input="slidePeriod(edge, $event)" />
+            </div>
+            <div class="ivRvRangeDates">
+              <span>{{ formatRangeDate(ivRvSelectedRange.start) }}</span>
+              <span>{{ formatRangeDate(ivRvSelectedRange.end) }}</span>
+            </div>
           </div>
         </div>
       </div>
-      <div class="historyOptions">
-        <div
-          class="historyOptionGroup"
-          role="group"
-          aria-label="Volatility tenor"
-        >
-          <span class="studyControlLabel">Tenor</span>
-          <button
-            v-for="tenor in IV_RV_TENORS"
-            :key="tenor"
-            type="button"
-            :class="{ active: ivRvTenor === tenor }"
-            :aria-pressed="ivRvTenor === tenor"
-            @click="ivRvTenor = tenor"
-          >
-            {{ tenor }}D
-          </button>
-        </div>
-        <div
-          class="historyOptionGroup"
-          role="group"
-          aria-label="Chart sampling resolution"
-        >
-          <span class="studyControlLabel">Sampling</span>
-          <button
-            v-for="resolution in IV_RV_RESOLUTIONS"
-            :key="resolution"
-            type="button"
-            :class="{ active: ivRvResolution === resolution }"
-            :aria-pressed="ivRvResolution === resolution"
-            @click="ivRvResolution = resolution"
-          >
-            {{ resolution }}h
-          </button>
-        </div>
-        <div
-          class="historyOptionGroup"
-          role="group"
-          aria-label="Chart overlays"
-        >
-          <button
-            type="button"
-            :class="{ active: ivRvShowIndex }"
-            :aria-pressed="ivRvShowIndex"
-            @click="ivRvShowIndex = !ivRvShowIndex"
-          >
-            Index
-          </button>
-          <button
-            type="button"
-            :class="{ active: ivRvAlignForward }"
-            :aria-pressed="ivRvAlignForward"
-            title="Compare each IV point with realized volatility over the following tenor"
-            @click="ivRvAlignForward = !ivRvAlignForward"
-          >
-            Shift RV
-          </button>
-        </div>
-      </div>
-
-      <button class="saveButton" type="button" @click="load">{{ ivRvLoading ? 'Restart load' : 'Refresh history' }}</button>
-      <ScreenshotActions
-        :disabled="!ivRvChartRef || ivRvLoading || !ivRvRows.length"
-        :save="() => exportIvRvPng()"
-        :copy="copyIvRvImage"
-      />
-    </div>
+      <button type="button" class="segment" :aria-pressed="ivRvShowIndex" @click="ivRvShowIndex = !ivRvShowIndex">Index</button>
+      <button type="button" class="segment" :aria-pressed="ivRvAlignForward"
+        title="Compare each IV point with realized volatility over the following tenor"
+        @click="ivRvAlignForward = !ivRvAlignForward">Shift RV</button>
+    </Teleport>
+    <Teleport v-if="active" defer to="#term-view-actions">
+      <button class="segment" type="button" @click="load">{{ ivRvLoading ? 'Restart load' : 'Refresh' }}</button>
+      <ScreenshotActions toolbar :disabled="!ivRvChartRef || ivRvLoading || !ivRvRows.length"
+        :save="() => exportIvRvPng()" :copy="copyIvRvImage" />
+    </Teleport>
     <p v-if="ivRvError" role="alert">{{ ivRvError }}</p>
     <IvRvChart v-else ref="ivRvChartRef" class="historyChart" :rows="ivRvRows" :loading="ivRvLoading" :show-index="ivRvShowIndex" />
-    <p class="historyMethod">Hourly Parquet history · opening ATM IV · {{ ivRvTenor }}D {{ ivRvAlignForward ? 'subsequent' : 'trailing' }} Parkinson RV · annualized, 365.25 days</p>
+    <details v-if="ivRvRows.length" class="ivRvMethod">
+      <summary>Data sources</summary>
+      <p>Hourly Parquet history · opening ATM IV · {{ ivRvTenor }}D {{ ivRvAlignForward ? 'subsequent' : 'trailing' }} Parkinson RV · annualized, 365.25 days</p>
+    </details>
   </section>
 </template>
 
 <style scoped>
-.ivRvPanel { padding: 18px 28px; }
-.historyControls, .historyOptions, .historyOptionGroup { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.historyControls { gap: 16px; }
-.historyOptionGroup button { background: transparent; color: #70767d; border: 0; padding: 6px; cursor: pointer; font: inherit; font-size: 12px; }
-.historyOptionGroup button.active { color: #e8eaed; }
-.studyControlLabel { color: #70767d; font-size: 11px; }
-.historyChart { height: min(68vh, 760px); min-height: 360px; margin-top: 16px; }
-.historyMethod, p { color: #70767d; font-size: 11px; }
-
-.ivRvRangeControl {
-  width: 220px;
+.ivRvPanel { padding: 0 22px 12px; }
+.historyChart { height: max(360px, calc(100dvh - 164px)); }
+.ivRvMethod, p { color: #70767d; font-size: 12px; }
+.ivRvPeriod .pillLabel { color: #898e97; }
+.periodChoices {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: min(460px, calc(100% - 24px));
+  padding: 14px 18px;
 }
-
-.ivRvRangeInline {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-
-}
-
-.ivRvRangeLabel {
-  color: #626870;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+.periodPresets { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.ivRvRangeControl { margin-top: 12px; }
+.ivRvRangeDates { display: flex; justify-content: space-between; color: #b6bac2; font-size: 12px; }
 
 .dateRangeSlider {
   position: relative;
@@ -276,8 +243,9 @@ const copyIvRvImage = () => copyRenderedChartToClipboard(exportIvRvPng);
   pointer-events: none;
 }
 
-.dateRangeInput:focus {
-  outline: none;
+.dateRangeInput:focus-visible {
+  outline: 1px solid #898e97;
+  outline-offset: 3px;
 }
 .dateRangeInput::-webkit-slider-runnable-track {
   height: 3px;
@@ -310,5 +278,6 @@ const copyIvRvImage = () => copyRenderedChartToClipboard(exportIvRvPng);
 }
 
 
-@media (max-width: 600px) { .ivRvPanel { padding: 14px; } .ivRvRangeInline { flex-wrap: wrap; } }
+@media (max-width: 600px) { .ivRvPanel { padding-inline: 14px; } }
 </style>
+<style scoped src="../../../../lib/components/toolbar.css"></style>

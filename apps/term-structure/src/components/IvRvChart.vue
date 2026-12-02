@@ -2,6 +2,8 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
+import { sparseUtcAxis } from "../../../../lib/components/sparseUtcAxis.js";
+import { priceLabelPositions } from "../../../../lib/price-label-positions.js";
 
 const props = defineProps({
   rows: { type: Array, default: () => [] },
@@ -11,7 +13,7 @@ const props = defineProps({
 
 const svgRef = ref(null);
 let resizeObserver;
-const colors = { iv: "#7fa6ff", rv: "#f2f3f5" };
+const colors = { iv: "#f5f5f7", rv: "#a9abb6", index: "#898e97" };
 const font = '"Helvetica Neue", Helvetica, -apple-system, sans-serif';
 
 defineExpose({
@@ -22,7 +24,7 @@ defineExpose({
 
 function styleAxis(group) {
   group.selectAll("path, line").remove();
-  group.selectAll("text").attr("fill", "#9ba0a7").style("font", `11px ${font}`);
+  group.selectAll("text").attr("fill", "#898e97").style("font", `11px ${font}`);
 }
 
 function render() {
@@ -30,9 +32,9 @@ function render() {
   const svg = d3.select(svgRef.value);
   svg.selectAll("*").remove();
   const host = svgRef.value.parentElement;
-  const width = Math.max(520, host?.clientWidth || 1000);
+  const width = Math.max(280, host?.clientWidth || 1000);
   const height = Math.max(380, host?.clientHeight || 620);
-  const margin = { top: 42, right: props.showIndex ? 66 : 28, bottom: 50, left: 66 };
+  const margin = { top: 22, right: width < 500 ? 82 : 100, bottom: 36, left: width < 500 ? 39 : 47 };
   const innerWidth = width - margin.left - margin.right;
   const innerHeight = height - margin.top - margin.bottom;
   svg.attr("viewBox", `0 0 ${width} ${height}`);
@@ -59,50 +61,18 @@ function render() {
     : null;
   const chart = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
 
-  const xTickCount = width < 760 ? 4 : 8;
-  const [xStart, xEnd] = x.domain();
-  const xSpanMs = xEnd - xStart;
-  const endpointGapMs = xSpanMs / Math.max(2, xTickCount * 2);
-  const xTicks = x.ticks(xTickCount)
-    .filter((tick) => xEnd - tick >= endpointGapMs);
-  xTicks.push(xEnd);
-  const defaultTickFormat = x.tickFormat(xTickCount);
-  const endpointTickFormat = d3.utcFormat(
-    xSpanMs <= 2 * 86_400_000 ? "%b %-d %H:%M" : "%b %-d",
-  );
-
-  chart.append("g").attr("transform", `translate(0,${innerHeight})`)
-    .call(d3.axisBottom(x)
-      .tickValues(xTicks)
-      .tickFormat((tick) => +tick === +xEnd ? endpointTickFormat(tick) : defaultTickFormat(tick))
-      .tickPadding(14))
+  chart.append("g").attr("class", "date-ticks").attr("transform", `translate(0,${innerHeight})`)
+    .call(sparseUtcAxis(d3.axisBottom(x), innerWidth)).call(styleAxis);
+  chart.append("g").attr("class", "vol-ticks")
+    .call(d3.axisLeft(y).ticks(3).tickFormat(d3.format(".0%")).tickSize(0).tickPadding(7))
     .call(styleAxis);
-  chart.append("g").call(d3.axisLeft(y).ticks(7).tickFormat(d3.format(".0%")).tickPadding(14)).call(styleAxis);
-  if (y2) {
-    chart.append("g").attr("transform", `translate(${innerWidth},0)`)
-      .call(d3.axisRight(y2).ticks(6).tickFormat(d3.format(",.0f")).tickPadding(12)).call(styleAxis);
-  }
-  chart.append("text").attr("transform", "rotate(-90)").attr("x", -innerHeight / 2).attr("y", -50)
-    .attr("text-anchor", "middle").attr("fill", "#9ba0a7").style("font", `11px ${font}`).text("Annualized vol");
-
-  const legend = chart.append("g").attr("transform", "translate(0,-22)");
-  const legendRows = [["iv", "ATM IV"], ["rv", "Parkinson RV"], ...(y2 ? [["index", "Index"]] : [])];
-  legendRows.forEach(([key, label], index) => {
-    const item = legend.append("g").attr("transform", `translate(${index * 126},0)`);
-    if (key === "index") {
-      item.append("rect").attr("x", 9).attr("y", -4).attr("width", 8).attr("height", 8)
-        .attr("fill", "none").attr("stroke", "#f2f3f5").attr("stroke-opacity", 0.55).attr("stroke-width", 0.7);
-    } else {
-      item.append("line").attr("x2", 24).attr("stroke", colors[key]).attr("stroke-width", 2);
-    }
-    item.append("text").attr("x", 32).attr("y", 4).attr("fill", "#d7dade").style("font", `11px ${font}`).text(label);
-  });
 
   const line = (key) => d3.line().defined((row) => Number.isFinite(row[key]))
     .x((row) => x(row.date)).y((row) => y(row[key])).curve(d3.curveStepAfter);
   for (const key of ["iv", "rv"]) {
     chart.append("path").datum(rows).attr("fill", "none").attr("stroke", colors[key])
-      .attr("stroke-width", key === "iv" ? 1.8 : 1.5).attr("d", line(key));
+      .attr("stroke-width", key === "iv" ? 1.55 : 1.2)
+      .attr("stroke-dasharray", key === "rv" ? "5 4" : null).attr("d", line(key));
   }
   if (y2) {
     const squareSize = width < 760 ? 2.4 : 3.2;
@@ -113,6 +83,24 @@ function render() {
       .attr("fill", "none").attr("stroke", "#f2f3f5")
       .attr("stroke-opacity", 0.55).attr("stroke-width", 0.7);
   }
+
+  const endpoints = [
+    { key: "iv", label: "ATM IV", format: d3.format(".1%"), scale: y, row: rows.findLast(row => Number.isFinite(row.iv)) },
+    { key: "rv", label: "RV", format: d3.format(".1%"), scale: y, row: rows.findLast(row => Number.isFinite(row.rv)) },
+    ...(y2 ? [{ key: "index", label: "Index", format: d3.format(",.0f"), scale: y2, row: indexRows.at(-1), field: "close" }] : []),
+  ].filter(({ row }) => row).map(({ field, ...endpoint }) => {
+    const value = endpoint.row[field ?? endpoint.key];
+    return { ...endpoint, text: `${endpoint.label} ${endpoint.format(value)}`, y: endpoint.scale(value) };
+  });
+  const labelYs = priceLabelPositions(endpoints.map(endpoint => endpoint.y), 4, innerHeight - 4, 15);
+  const endLabels = chart.append("g").attr("class", "series-endpoints").selectAll("g").data(endpoints).join("g");
+  endLabels.append("path")
+    .attr("d", (endpoint, i) => `M${x(endpoint.row.date) + 2},${endpoint.y}L${innerWidth + 5},${labelYs[i]}`)
+    .attr("fill", "none").attr("stroke", "#666c73").attr("stroke-width", 0.75);
+  endLabels.append("text")
+    .attr("x", innerWidth + 8).attr("y", (_, i) => labelYs[i]).attr("dominant-baseline", "middle")
+    .attr("fill", endpoint => colors[endpoint.key]).style("font", `11px ${font}`)
+    .text(endpoint => endpoint.text);
 
   const hover = chart.append("g").style("pointer-events", "none");
   const bisect = d3.bisector((row) => row.ts).center;
@@ -136,9 +124,9 @@ function render() {
       const formatSourceDate = (date) => date instanceof Date && Number.isFinite(date.getTime())
         ? d3.utcFormat("%Y-%m-%d %H:%M UTC")(date)
         : "—";
-      const boxWidth = 292;
+      const boxWidth = Math.min(292, width - margin.left - 10);
       const preferredBoxX = xpos > innerWidth / 2 ? xpos - boxWidth - 12 : xpos + 12;
-      const boxX = Math.max(0, Math.min(innerWidth - boxWidth, preferredBoxX));
+      const boxX = Math.max(0, Math.min(width - margin.left - boxWidth, preferredBoxX));
       const box = hover.append("g").attr("transform", `translate(${boxX},12)`);
       box.append("rect").attr("width", boxWidth).attr("height", y2 ? 95 : 76).attr("rx", 6)
         .attr("fill", "rgba(8,9,12,.95)").attr("stroke", "rgba(255,255,255,.12)");

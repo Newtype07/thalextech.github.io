@@ -2,6 +2,7 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
+import { priceLabelPositions } from "../../../../lib/price-label-positions.js";
 const props = defineProps({
   current: Array,
   expiries: { type: Array, default: () => [] },
@@ -11,10 +12,7 @@ const props = defineProps({
   snapshotResolution: { type: String, default: "" },
   asset: String,
   sliceLabel: String,
-  sourceLabel: String,
   view: { type: String, default: "iv" },
-  snapshotTime: Number,
-  rvDataRange: { type: Object, default: () => ({ start: null, end: null }) },
   loading: Boolean,
   realized: { type: Array, default: () => [] },
 });
@@ -23,30 +21,12 @@ const tooltipVisible = ref(false);
 const tooltipText = ref("");
 const tooltipStyle = ref({});
 const tooltipId = "term-structure-source-tooltip";
-let tooltipHideTimer;
-const W = 1280,
-  H = 600,
-  margin = { top: 114, right: 44, bottom: 82, left: 78 };
+let tooltipHideTimer, resizeObserver;
 const date = d3.utcFormat("%d %b %y"),
   stamp = d3.utcFormat("%d %b %Y %H:%M UTC");
 let renderedHistory = null;
 let historyScaleKey = "";
 let cachedHistoryLayer = null;
-function sourceDetails() {
-  const range = (start, end) => Number.isFinite(start) && Number.isFinite(end)
-    ? `${stamp(new Date(start * 1000))} — ${stamp(new Date(end * 1000))}`
-    : "Unavailable";
-  const ivRange = d3.extent(props.history, point => point.ts);
-  return [
-    "IV data",
-    range(...ivRange),
-    "Thalex · hourly closing mark IV",
-    "",
-    "RV data",
-    range(props.rvDataRange.start, props.rvDataRange.end),
-    "Thalex · hourly index OHLC (Garman–Klass)",
-  ].join("\n");
-}
 function keepSourceTooltip() {
   clearTimeout(tooltipHideTimer);
 }
@@ -69,9 +49,6 @@ function showTooltip(event, text) {
   tooltipText.value = text;
   tooltipVisible.value = true;
 }
-function showSourceTooltip(event) {
-  showTooltip(event, sourceDetails());
-}
 function dismissSourceTooltip(event) {
   if (event.key === "Escape") hideSourceTooltip(true);
 }
@@ -79,6 +56,12 @@ function draw() {
   if (!svgRef.value) return;
   const svg = d3.select(svgRef.value);
   const linesMode = props.chartStyle === "lines";
+  const host = svgRef.value.parentElement;
+  // Give every quoted expiry room for its IV label, even on narrow screens.
+  const minWidth = props.expiries.length * 38 + (linesMode ? 150 : 155);
+  const W = Math.max(host?.clientWidth || 1280, minWidth);
+  const H = host?.clientHeight || 600;
+  const margin = { top: 48, right: linesMode ? 30 : 105, bottom: 44, left: linesMode ? 112 : 48 };
   const plottedHistory = linesMode
     ? props.snapshots.flatMap(snapshot => snapshot.points.filter(Boolean))
     : props.history;
@@ -90,58 +73,12 @@ function draw() {
   svg.selectAll("*").remove();
   svg
     .attr("viewBox", `0 0 ${W} ${H}`)
+    .style("min-width", `${W}px`)
     .attr(
       "font-family",
       '"Helvetica Neue", Helvetica, -apple-system, sans-serif',
     );
   svg.append("rect").attr("width", W).attr("height", H).attr("fill", "#000000");
-  if (!linesMode) svg
-    .append("text")
-    .attr("x", W / 2)
-    .attr("y", 36)
-    .attr("text-anchor", "middle")
-    .attr("fill", "#e8eaed")
-    .attr("font-size", 18)
-    .attr("font-weight", 650)
-    .text(
-      `${props.asset} / ${props.sliceLabel} ${props.view === "forward" ? "forward volatility" : "volatility term structure"}${linesMode ? " snapshots" : ""}`,
-    );
-  svg
-    .append("text")
-    .attr("class", "chart-subtitle")
-    .attr("tabindex", 0)
-    .attr("x", linesMode ? margin.left : W / 2)
-    .attr("y", linesMode ? 40 : 62)
-    .attr("text-anchor", linesMode ? "start" : "middle")
-    .attr("fill", "#70767d")
-    .attr("font-size", 12)
-    .text(
-      linesMode
-        ? `${props.asset} · ${props.sliceLabel} ${props.view === "forward" ? "forward vol" : "IV"} · annualized · highlighted historical closes; faint curves show intervening history`
-        : `${props.snapshotTime ? stamp(new Date(props.snapshotTime * 1000)) : "Awaiting live quotes"} · Solid white: ${props.view === "forward" ? "forward vol from " : ""}${props.sourceLabel.toLowerCase()} · History: ${props.view === "forward" ? "hourly forwards" : "hourly marks"}`,
-    );
-  if (props.history.length) {
-    svg
-      .append("text")
-      .attr("class", "chart-subtitle")
-      .attr("tabindex", 0)
-      .attr("x", linesMode ? margin.left : W / 2)
-      .attr("y", linesMode ? 62 : 82)
-      .attr("text-anchor", linesMode ? "start" : "middle")
-      .attr("fill", "#70767d")
-      .attr("font-size", 11)
-      .text(
-        `${linesMode ? `Hourly closes · ${props.snapshots.length} curves available · today is the latest hourly close` : `Dots: hourly ${props.view === "forward" ? "forward vol" : "IV"}`}${props.realized.length ? " · Dashed: realized volatility" : ""}`,
-      );
-  }
-  svg.selectAll(".chart-subtitle")
-    .attr("aria-label", "View IV and RV source data")
-    .attr("aria-describedby", tooltipId)
-    .on("mouseenter.source focus.source", showSourceTooltip)
-    .on("mouseleave.source blur.source", () => hideSourceTooltip())
-    .on("keydown.source", event => {
-      if (event.key === "Escape") hideSourceTooltip(true);
-    });
   if (
     !plottedCurrent.length &&
     !plottedHistory.length &&
@@ -174,7 +111,7 @@ function draw() {
         ...new Set([...props.current, ...props.history].map((p) => p.expiry)),
       ].sort((a, b) => a - b);
   const positions = new Map(expiries.map((expiry, index) => [expiry, index]));
-  const shortDate = d3.utcFormat("%d %b");
+  const shortDate = d3.utcFormat("%-d %b");
   const periodLabel = (expiry) => {
     const index = positions.get(expiry);
     return props.view === "forward"
@@ -182,7 +119,7 @@ function draw() {
       : date(new Date(expiry * 1000));
   };
   const x = d3
-    .scalePoint(expiries, [margin.left + (linesMode ? 90 : 0), W - margin.right])
+    .scalePoint(expiries, [margin.left, W - margin.right])
     .padding(0.48);
   const [lo, hi] = d3.extent(
     [
@@ -199,45 +136,23 @@ function draw() {
       [H - margin.bottom, margin.top],
     )
     .nice(6);
-  const grid = svg
-    .append("g")
-    .attr("transform", `translate(${margin.left},0)`)
-    .call(
-      d3
-        .axisLeft(y)
-        .ticks(linesMode ? 5 : 6)
-        .tickFormat(d3.format(".0%"))
-        .tickSize(linesMode ? 0 : -(W - margin.left - margin.right))
-        .tickPadding(16),
-    );
-  grid.select(".domain").remove();
-  grid.selectAll("line").attr("stroke", "#23232a").attr("stroke-opacity", 0.7);
-  grid.selectAll("text").attr("fill", "#70767d").attr("font-size", 12);
-  const axis = svg
-    .append("g")
-    .attr("transform", `translate(0,${H - margin.bottom + 10})`)
-    .call(d3.axisBottom(x).tickFormat(periodLabel).tickSize(0).tickPadding(13));
-  axis.select(".domain").remove();
-  axis.selectAll("text").attr("fill", "#70767d").attr("font-size", 12);
-  svg
-    .append("text")
-    .attr("transform", `translate(16,${(margin.top + H - margin.bottom) / 2}) rotate(-90)`)
-    .attr("text-anchor", "middle")
-    .attr("fill", "#70767d")
-    .attr("font-size", 11)
-    .text(linesMode ? "IMPLIED VOLATILITY" : "ANNUALIZED VOLATILITY (IV / RV)");
-  svg
-    .append("text")
-    .attr("x", (W + margin.left - margin.right) / 2)
-    .attr("y", H - 20)
-    .attr("text-anchor", "middle")
-    .attr("fill", "#70767d")
-    .attr("font-size", 11)
-    .text(
-      props.view === "forward"
-        ? "EXPIRY INTERVAL · UTC"
-        : "LISTED EXPIRY · UTC",
-    );
+  const maxTicks = Math.max(2, Math.min(7, Math.floor((W - margin.left - margin.right) / 80)));
+  const expiryTicks = expiries.length <= maxTicks ? expiries
+    : Array.from({ length: maxTicks }, (_, i) =>
+      expiries[Math.round(i * (expiries.length - 1) / (maxTicks - 1))]);
+  const styleAxis = axis => {
+    axis.select(".domain").remove();
+    axis.selectAll("text").attr("fill", "#898e97").attr("font-size", 11);
+  };
+  svg.append("g").attr("class", "vol-ticks")
+    .attr("transform", "translate(44,0)")
+    .call(d3.axisLeft(y).ticks(3).tickFormat(d3.format(".0%")).tickSize(0).tickPadding(7))
+    .call(styleAxis);
+  svg.append("g").attr("class", "expiry-ticks")
+    .attr("transform", `translate(0,${H - margin.bottom})`)
+    .call(d3.axisBottom(x).tickValues(expiryTicks)
+      .tickFormat(expiry => shortDate(new Date(expiry * 1000))).tickSize(0).tickPadding(12))
+    .call(styleAxis);
 
   if (!linesMode) {
     historyLayer = historyLayer.empty()
@@ -248,7 +163,7 @@ function draw() {
     const jitter = (p) =>
       ((Math.sin(p.ts * 0.013 + p.expiry * 0.007) * 43758.5453) % 1) *
       jitterWidth;
-    const scaleKey = JSON.stringify([expiries, y.domain(), props.view]);
+    const scaleKey = JSON.stringify([expiries, x.range(), y.domain(), y.range(), props.view]);
     if (renderedHistory !== props.history || historyScaleKey !== scaleKey) {
       const dots = historyLayer
         .selectAll("circle")
@@ -260,9 +175,9 @@ function draw() {
         })
         .attr("cx", (p) => x(p.expiry) + jitter(p))
         .attr("cy", (p) => y(p.iv))
-        .attr("r", 2.4)
+        .attr("r", 1.8)
         .attr("fill", "#ffffff")
-        .attr("fill-opacity", 0.18);
+        .attr("fill-opacity", 0.16);
       dots.select("title")
         .text(
           (p) =>
@@ -313,7 +228,7 @@ function draw() {
       })
       .attr("fill", "none")
       .attr("stroke", "#ffffff")
-      .attr("stroke-width", snapshot => snapshot.ageIndex === 0 ? 2.5 : snapshot.highlightLabel ? 1.35 : 0.85);
+      .attr("stroke-width", snapshot => snapshot.ageIndex === 0 ? 1.6 : snapshot.highlightLabel ? 1.1 : 0.75);
     curves.filter(snapshot => snapshot.highlightLabel)
       .selectAll("circle").data(snapshot => snapshot.points.filter(Boolean))
       .join("circle")
@@ -321,6 +236,14 @@ function draw() {
       .attr("cy", point => y(point.iv))
       .attr("r", 2)
       .attr("fill", "#ffffff");
+
+    const latestPoints = ordered.findLast(snapshot => snapshot.ageIndex === 0)?.points.filter(Boolean) ?? [];
+    svg.append("g").selectAll("text").data(latestPoints).join("text")
+      .attr("class", "iv-value")
+      .attr("x", point => x(point.expiry)).attr("y", point => y(point.iv) - 10)
+      .attr("text-anchor", "middle").attr("fill", "#f5f5f7").attr("font-size", 11)
+      .attr("stroke", "#000").attr("stroke-width", 4).attr("paint-order", "stroke")
+      .text(point => d3.format(".1%")(point.iv));
 
     const labels = ordered.filter(snapshot => snapshot.highlightLabel).map(snapshot => {
       const first = snapshot.points.find(Boolean);
@@ -412,16 +335,7 @@ function draw() {
         (p) =>
           `${periodLabel(p.expiry)} · RV ${(p.iv * 100).toFixed(2)}%\nGarman–Klass · ${p.count}/${p.hours} hourly bars (${(p.coverage * 100).toFixed(2)}%)${p.partial ? "\nEstimated from available bars; missing hours skipped" : ""}\n${stamp(new Date(p.start * 1000))} — ${stamp(new Date(p.end * 1000))}`,
       );
-    svg
-      .append("text")
-      .attr("data-export-label", "Dashed: realized volatility")
-      .attr("x", margin.left)
-      .attr("y", H - 20)
-      .attr("fill", "#70767d")
-      .attr("font-size", 11)
-      .text(
-        `Dashed: ${props.view === "forward" ? "duration-matched trailing" : "matched-window"} RV`,
-      );
+
   }
   if (!linesMode) {
     const currentByExpiry = new Map(props.current.map((p) => [p.expiry, p]));
@@ -432,30 +346,31 @@ function draw() {
       .attr("d", line)
       .attr("fill", "none")
       .attr("stroke", "#000000")
-      .attr("stroke-width", 7);
+      .attr("stroke-width", 4);
     svg
       .append("path")
       .datum(currentPath)
       .attr("d", line)
       .attr("fill", "none")
       .attr("stroke", "#f5f5f7")
-      .attr("stroke-width", 2.5);
+      .attr("stroke-width", 1.65);
     const current = svg.append("g").selectAll("g").data(props.current).join("g");
     current
       .append("circle")
       .attr("cx", (p) => x(p.expiry))
       .attr("cy", (p) => y(p.iv))
-      .attr("r", 5)
+      .attr("r", 3.5)
       .attr("fill", "#fff")
       .attr("stroke", "#000000")
       .attr("stroke-width", 2);
-    current
+    const latest = props.current.at(-1);
+    current.filter(point => point !== latest)
       .append("text")
+      .attr("class", "iv-value")
       .attr("x", (p) => x(p.expiry))
-      .attr("y", (p) => y(p.iv) - 18)
+      .attr("y", (p) => y(p.iv) - 10)
       .attr("fill", "#f5f5f7")
-      .attr("font-size", 13)
-      .attr("font-weight", 600)
+      .attr("font-size", 11)
       .attr("text-anchor", "middle")
       .attr("stroke", "#000000")
       .attr("stroke-width", 4)
@@ -467,6 +382,24 @@ function draw() {
         (p) =>
           `${periodLabel(p.expiry)} · Live ${(p.iv * 100).toFixed(2)}%\n${p.count} historical observations · ${p.rank == null ? "No rank" : p.rank.toFixed(1) + " percentile"}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`,
       );
+  }
+  if (!linesMode) {
+    const endpoints = [
+      { point: props.current.at(-1), label: props.view === "forward" ? "Forward vol" : "Live IV", color: "#f5f5f7" },
+      { point: props.realized.findLast(point => Number.isFinite(point.iv)), label: "RV", color: "#a9abb6" },
+    ].filter(({ point }) => point);
+    const ys = priceLabelPositions(endpoints.map(({ point }) => y(point.iv)), margin.top, H - margin.bottom, 15);
+    const labelX = W - margin.right + 10;
+    const labels = svg.append("g").attr("class", "curve-endpoints")
+      .selectAll("g").data(endpoints).join("g");
+    labels.append("path")
+      .attr("d", ({ point }, i) => `M${x(point.expiry) + 4},${y(point.iv)}L${labelX - 4},${ys[i]}`)
+      .attr("fill", "none").attr("stroke", "#666c73").attr("stroke-width", 0.75);
+    labels.append("text")
+      .attr("x", labelX).attr("y", (_, i) => ys[i]).attr("dominant-baseline", "middle")
+      .attr("fill", ({ color }) => color).attr("font-size", 11)
+      .attr("class", ({ label }) => label === "RV" ? null : "iv-value")
+      .text(({ point, label }) => `${label} ${d3.format(".1%")(point.iv)}`);
   }
   if (!props.history.length)
     svg
@@ -482,9 +415,14 @@ function draw() {
 onMounted(() => {
   draw();
   document.addEventListener("keydown", dismissSourceTooltip);
+  if (typeof ResizeObserver !== "undefined" && svgRef.value?.parentElement) {
+    resizeObserver = new ResizeObserver(draw);
+    resizeObserver.observe(svgRef.value.parentElement);
+  }
 });
 onBeforeUnmount(() => {
   clearTimeout(tooltipHideTimer);
+  resizeObserver?.disconnect();
   document.removeEventListener("keydown", dismissSourceTooltip);
 });
 watch(
@@ -498,7 +436,6 @@ watch(
     props.view,
     props.asset,
     props.sliceLabel,
-    props.sourceLabel,
     props.loading,
     props.realized,
   ],
@@ -510,6 +447,7 @@ defineExpose({
       element: svgRef.value,
       filename: `${props.asset}-${props.sliceLabel.replaceAll(/[^a-z0-9]/gi, "-")}-term-structure-${props.view}-${props.chartStyle}${props.chartStyle === "lines" ? `-${props.snapshotResolution}` : ""}.png`,
       background: "#000000",
+      title: `${props.asset} · ${props.sliceLabel} ${props.view === "forward" ? "forward volatility" : "IV"} · ${props.chartStyle === "lines" ? "Historical snapshots" : "Term structure"}`,
       scale: 3,
       onBlob,
       onError,
@@ -518,9 +456,6 @@ defineExpose({
         clone
           .querySelectorAll("[data-export-omit], title")
           .forEach((node) => node.remove());
-        clone.querySelectorAll("[data-export-label]").forEach((node) => {
-          node.textContent = node.getAttribute("data-export-label");
-        });
       },
     }),
 });

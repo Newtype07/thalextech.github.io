@@ -1,10 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import VolatilityConeChart from "./VolatilityConeChart.vue";
 import StyledSelectMenu from "../../../../lib/components/StyledSelectMenu.vue";
 import { buildVolatilityCone, CONE_LOOKBACKS } from "../volatility-cone.js";
 import { loadVolatilityConeData } from "../volatility-cone-data.js";
 
-const props = defineProps({ asset: String, current: { type: Array, default: () => [] }, asOf: Number });
+const props = defineProps({ asset: String, current: { type: Array, default: () => [] }, asOf: Number, active: Boolean });
 const lookback = ref("1y"), data = shallowRef(null), loading = ref(false), error = ref("");
 const historyAsOf = ref(Date.now() / 1000);
 let controller;
@@ -28,37 +29,31 @@ async function load() {
 watch(() => props.asset, load, { immediate: true });
 onBeforeUnmount(() => controller?.abort());
 const cone = computed(() => buildVolatilityCone({ data: data.value, current: props.current, asOf: props.asOf ?? historyAsOf.value, lookback: lookback.value }));
-const vol = value => value == null ? "Unavailable" : `${(value * 100).toFixed(2)}%`;
-const range = sample => sample.count ? `${vol(sample.min)} – ${vol(sample.max)}` : "Unavailable";
 const date = ts => ts == null ? "Unavailable" : new Date(ts * 1000).toISOString().replace("T", " ").replace(":00.000Z", " UTC");
 </script>
 
 <template>
-  <section class="expiryDetails" aria-label="Volatility cone" :aria-busy="loading">
-    <div class="controls">
-      <div class="field">
-        <label for="cone-lookback">Lookback</label>
-        <StyledSelectMenu id="cone-lookback" v-model="lookback" label="Cone lookback" :options="CONE_LOOKBACKS" />
-      </div>
-      <button v-if="error" class="saveButton" type="button" @click="load">Retry history</button>
-    </div>
+  <section class="conePanel" aria-label="Volatility cone" :aria-busy="loading">
+    <Teleport v-if="active" defer to="#term-view-controls">
+      <StyledSelectMenu id="cone-lookback" v-model="lookback" toolbar label="Lookback" :options="CONE_LOOKBACKS" />
+      <button v-if="error" class="segment" type="button" @click="load">Retry history</button>
+    </Teleport>
     <p v-if="loading" role="status">Loading Parquet volatility history…</p>
     <p v-else-if="error" role="alert">{{ error }}</p>
     <template v-else-if="data">
-      <p>ATM live marks · {{ cone.window.stepSeconds === 3600 ? 'hourly' : 'daily' }} historical closes · Parquet IV through {{ date(data.sourceThrough.marks) }} · RV through {{ date(data.sourceThrough.index) }}</p>
-      <p>Historical samples: {{ date(cone.window.from) }} (exclusive) – {{ date(cone.window.to) }}.</p>
-      <div class="table-scroll">
-        <table>
-          <thead><tr><th>TENOR</th><th>CURRENT IV</th><th>LATEST RV</th><th>HISTORICAL IV RANGE</th><th>IV MEDIAN</th><th>IV SAMPLES</th><th>HISTORICAL RV RANGE</th><th>RV MEDIAN</th><th>RV SAMPLES</th></tr></thead>
-          <tbody>
-            <tr v-for="p in cone.points" :key="p.tenorDays">
-              <td>{{ p.tenorDays }}D</td><td>{{ vol(p.currentIv?.iv) }}</td><td>{{ vol(p.currentRealized?.iv) }}</td>
-              <td>{{ range(p.implied) }}</td><td>{{ vol(p.implied.median) }}</td><td>{{ p.implied.count }}/{{ p.implied.expectedCount }}</td>
-              <td>{{ range(p.realized) }}</td><td>{{ vol(p.realized.median) }}</td><td>{{ p.realized.count }}/{{ p.realized.expectedCount }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <VolatilityConeChart :points="cone.points" />
+      <p class="coneKey">Solid latest · Dashed median · Whiskers historical range</p>
+      <details class="coneSources">
+        <summary>Data sources</summary>
+        <p>ATM live marks · {{ cone.window.stepSeconds === 3600 ? 'hourly' : 'daily' }} historical closes · Parquet IV through {{ date(data.sourceThrough.marks) }} · RV through {{ date(data.sourceThrough.index) }}</p>
+        <p>Historical samples: {{ date(cone.window.from) }} (exclusive) – {{ date(cone.window.to) }}.</p>
+      </details>
     </template>
   </section>
 </template>
+
+<style scoped>
+.conePanel { margin: 0 clamp(12px, 2.5vw, 36px) 16px; color: #898e97; font-size: 12px; line-height: 1.6; }
+.coneSources { margin-top: 14px; }
+.coneKey { margin: 0; text-align: center; }
+</style>

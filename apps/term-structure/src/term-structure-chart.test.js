@@ -42,7 +42,7 @@ test("sparse history renders selected stages, separates labels and preserves mis
     ]).flat();
     const state = reactive({
       current: [], expiries, history, chartStyle: "lines", view: "iv", asset: "BTC",
-      sliceLabel: "ATM", sourceLabel: "Live marks", snapshotResolution: "monthly",
+      sliceLabel: "ATM", snapshotResolution: "monthly",
       snapshots: buildTermSnapshots(history, expiries, end, "monthly"),
     });
     const root = window.document.createElement("div");
@@ -58,12 +58,15 @@ test("sparse history renders selected stages, separates labels and preserves mis
     assert.ok(Number(curves()[0].getAttribute("opacity")) < 0.1);
     assert.deepEqual(labels().map(label => label.firstChild.textContent).sort(), ["1d ago", "1w ago", "2w ago", "4w ago", "today"]);
     const ys = labels().map(label => Number(label.getAttribute("y"))).sort((a, b) => a - b);
-    assert.ok(labels().every(label => Number(label.getAttribute("font-size")) < 12), "lookback labels are smaller than axis labels");
+    const axisLabel = root.querySelector(".expiry-ticks text");
+    assert.ok(labels().every(label => Number(label.getAttribute("font-size")) < Number(axisLabel.getAttribute("font-size"))),
+      "lookback labels are smaller than axis labels");
     assert.ok(ys.every((y, index) => !index || y - ys[index - 1] >= 28), "measured text bounds retain six pixels of clearance");
-    assert.ok(ys[0] - 11 >= 114 && ys.at(-1) + 11 <= 518, "label bounds stay within the plot");
+    assert.ok(ys[0] - 11 >= 48 && ys.at(-1) + 11 <= 556, "label bounds stay within the plot");
     assert.ok((ys[0] + ys.at(-1)) / 2 <= Number(curves().at(-1).querySelector("circle").getAttribute("cy")),
       "labels near the bottom move upward to remain inside the plot");
     assert.ok(root.querySelectorAll(".snapshot-labels path").length > 0);
+    assert.deepEqual([...root.querySelectorAll(".iv-value")].map(label => label.textContent), ["50.0%", "55.0%"]);
     const path = () => curves().at(-1).querySelector("path").getAttribute("d");
     assert.equal((path().match(/M/g) || []).length, 1);
     state.view = "forward";
@@ -76,15 +79,32 @@ test("sparse history renders selected stages, separates labels and preserves mis
     await nextTick();
     assert.match(path(), /h6$/, "isolated observations stay visible");
     state.chartStyle = "scatter";
+    state.current = [{ expiry: expiries[2], iv: 0.6 }];
+    state.realized = [{ expiry: expiries[2], iv: 0.48 }];
     await nextTick();
     const cloud = root.querySelector(".history-cloud");
     assert.equal(cloud.querySelectorAll("circle").length, history.length);
+    assert.deepEqual([...root.querySelectorAll(".curve-endpoints text")].map(node => node.textContent),
+      ["Forward vol 60.0%", "RV 48.0%"]);
+    assert.equal(root.querySelectorAll(".vol-ticks .domain, .expiry-ticks .domain").length, 0,
+      "sparse context ticks have no axis spines");
     state.chartStyle = "lines";
     await nextTick();
     assert.equal(root.querySelector(".history-cloud"), null);
     state.chartStyle = "scatter";
     await nextTick();
     assert.equal(root.querySelector(".history-cloud"), cloud, "returning to Scatter retains its cached history");
+
+    Object.defineProperty(root.querySelector(".chart-scroll"), "clientWidth", { value: 390 });
+    state.view = "iv";
+    state.expiries = Array.from({ length: 10 }, (_, index) => end + (index + 1) * 86400);
+    state.history = [];
+    state.realized = [];
+    state.current = state.expiries.map((expiry, index) => ({ expiry, iv: 0.5 + index / 100 }));
+    await nextTick();
+    assert.equal(root.querySelectorAll(".iv-value").length, 10, "every quoted expiry keeps its IV value on narrow screens");
+    assert.ok(root.querySelectorAll(".expiry-ticks text").length < 10, "date ticks remain sparse independently of IV values");
+    assert.ok(Number(root.querySelector("svg").getAttribute("viewBox").split(" ")[2]) > 390);
   } finally {
     app?.unmount();
     window.happyDOM.abort();

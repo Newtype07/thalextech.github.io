@@ -13,11 +13,9 @@ import VolatilityConePanel from "./components/VolatilityConePanel.vue";
 import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
 import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
 import { copyRenderedChartToClipboard } from "../../../lib/export-png.js";
-import ChartSettings from "./components/ChartSettings.vue";
 import {
   realizedByExpiry,
   realizedForwardByExpiry,
-  hourlyVariance,
 } from "./realized-volatility.js";
 import {
   fetchOptionChain,
@@ -43,11 +41,6 @@ watch(activeTab, tab => {
 });
 const coneCurrent = computed(() => buildCurrentSeries(live.value, "atm"));
 const volatilityView = ref("iv");
-const detailLabel = computed(() =>
-  volatilityView.value === "forward"
-    ? "Forward interval detail"
-    : "Expiry detail",
-);
 const expiries = ref([]),
   referenceTime = ref(null);
 const showRealized = ref(true);
@@ -73,8 +66,7 @@ const cooldownSeconds = computed(() => Math.max(
 ));
 const fetching = computed(() => loading.value || historyLoading.value);
 const activeHistory = computed(() => historyActivity.value?.active || []);
-const chart = ref(null),
-  historyReady = ref(false);
+const chart = ref(null);
 const copyCurveImage = () =>
   copyRenderedChartToClipboard((callbacks) => chart.value.exportPng(callbacks));
 let controller, historyController, statusTimer;
@@ -84,9 +76,6 @@ const bookFallbackCount = computed(
   () =>
     live.value.filter((q) => !(q.bookIv > 0 && Number.isFinite(q.bookIv)))
       .length,
-);
-const sourceLabel = computed(() =>
-  source.value === "book" ? "Book mid / mark fallback" : "Live marks",
 );
 const historicalSeries = computed(() =>
   buildHistoricalSeries({
@@ -122,30 +111,11 @@ const snapshots = computed(() => chartStyle.value === "lines"
 const sliceLabel = computed(
   () => SLICES.find((s) => s.value === slice.value).label,
 );
-const snapshotTime = computed(() =>
-  live.value.length ? Math.min(...live.value.map((q) => q.ts)) : null,
-);
-const snapshotEnd = computed(() =>
-  live.value.length ? Math.max(...live.value.map((q) => q.ts)) : null,
-);
-const total = computed(() => series.value.history.length);
 const realized = computed(() =>
   (volatilityView.value === "forward"
     ? realizedForwardByExpiry
     : realizedByExpiry)(expiries.value, indexBars.value, referenceTime.value),
 );
-const realizedByMaturity = computed(
-  () => new Map(realized.value.map((p) => [p.expiry, p])),
-);
-const rvDataRange = computed(() => {
-  let start = null, end = null;
-  for (const bar of indexBars.value) {
-    if (!Number.isFinite(bar.ts) || bar.ts + 3600 > referenceTime.value || hourlyVariance(bar) == null) continue;
-    start = Math.min(start ?? bar.ts, bar.ts);
-    end = Math.max(end ?? bar.ts + 3600, bar.ts + 3600);
-  }
-  return { start, end };
-});
 const fmt = (ts) =>
   new Date(ts * 1000).toLocaleString("en-GB", {
     timeZone: "UTC",
@@ -163,29 +133,16 @@ const fetchDetails = computed(() => [
     : "History pending.",
   ...activeHistory.value.map(item => `Checking ${item.name}: ${fmt(item.from)} — ${fmt(item.to)} UTC`),
   ...(fetching.value && cooldownSeconds.value ? [`API cooldown: ${cooldownSeconds.value}s remaining.`] : []),
+  ...sourceNotes.value,
 ].join("\n"));
 const sourceNotes = computed(() => [
   ...warnings.value,
   ...historyWarnings.value,
-  ...(error.value ? [error.value] : []),
   ...(chartStyle.value === "scatter" && source.value === "book" && bookFallbackCount.value
     ? [`${bookFallbackCount.value} options have no usable book midpoint and use mark IV.`] : []),
   ...(volatilityView.value === "forward" && series.value.unavailable.length
     ? [`${series.value.unavailable.length} forward intervals unavailable; gaps are left unfilled.`] : []),
 ]);
-const expiryLabel = (ts) =>
-  new Date(ts * 1000).toLocaleDateString("en-GB", {
-    timeZone: "UTC",
-    day: "2-digit",
-    month: "short",
-    year: "2-digit",
-  });
-
-const rowLabel = (point) =>
-  volatilityView.value === "forward"
-    ? `${point.startExpiry == null ? "Now" : expiryLabel(point.startExpiry)} → ${expiryLabel(point.expiry)}`
-    : expiryLabel(point.expiry);
-
 async function loadHistory(chain, nextAsset, asOf) {
   historyController?.abort();
   const current = new AbortController();
@@ -214,14 +171,12 @@ async function loadHistory(chain, nextAsset, asOf) {
         if (!active()) return;
         history.value = data.quotes;
         indexBars.value = data.indexBars;
-        if (data.quotes.length) historyReady.value = true;
       },
     });
     if (!active()) return;
     history.value = past.quotes;
     indexBars.value = past.indexBars;
     coverage.value = past.coverage;
-    historyReady.value = true;
     if (past.rateLimitWarning)
       historyWarnings.value.push(past.rateLimitWarning);
     if (past.warning) historyWarnings.value.push(past.warning);
@@ -261,7 +216,6 @@ async function load(nextAsset = asset.value) {
     indexBars.value = [];
     expiries.value = [];
     referenceTime.value = null;
-    historyReady.value = false;
     coverage.value = null;
   }
   const active = () => !signal.aborted;
@@ -361,100 +315,51 @@ onBeforeUnmount(() => {
 <template>
   <main class="app">
     <header class="topBar">
-      <div class="wordmark">Term Structure</div>
-      <div class="divider"></div>
-      <div class="controls">
-        <div class="underlyingToggle" role="tablist" aria-label="Volatility workspace">
+      <div class="toolbar">
+        <div class="toolbarGroup" role="group" aria-label="Underlying">
+          <button v-for="coin in ['BTC', 'ETH']" :key="coin" type="button" class="segment"
+            :aria-pressed="asset === coin" @click="asset !== coin && load(coin)">{{ coin }}</button>
+        </div>
+        <div class="toolbarGroup" role="tablist" aria-label="Volatility workspace">
           <button v-for="tab in [{ value: 'curve', label: 'Term structure' }, { value: 'cone', label: 'Volatility cone' }, { value: 'iv-rv', label: 'IV − RV' }]"
-            :id="`tab-${tab.value}`" :key="tab.value" type="button" role="tab"
-            class="underlyingButton" :class="{ underlyingButtonActive: activeTab === tab.value }"
+            :id="`tab-${tab.value}`" :key="tab.value" type="button" role="tab" class="segment"
             :aria-selected="activeTab === tab.value" :aria-controls="`panel-${tab.value}`"
             @click="activeTab = tab.value">{{ tab.label }}</button>
         </div>
-        <div class="underlyingToggle" role="group" aria-label="Underlying">
-          <button
-            v-for="coin in ['BTC', 'ETH']"
-            :key="coin"
-            type="button"
-            class="underlyingButton"
-            :class="{ underlyingButtonActive: asset === coin }"
-            :aria-pressed="asset === coin"
-            @click="asset !== coin && load(coin)"
-          >
-            {{ coin }}
+        <div v-if="activeTab !== 'iv-rv'" class="toolbarActions">
+          <button class="segment" type="button" :title="fetchDetails" @click="load()">
+            {{ fetching ? "Restart fetch" : "Refresh" }}
           </button>
+          <ScreenshotActions v-if="activeTab === 'curve'" toolbar
+            :disabled="!chart || (!series.current.length && !series.history.length)"
+            :save="() => chart.exportPng()" :copy="copyCurveImage" />
         </div>
-        <template v-if="activeTab === 'curve'">
-        <div class="field">
-          <label for="volatility-view">Volatility</label>
-          <StyledSelectMenu
-            id="volatility-view"
-            v-model="volatilityView"
-            label="Volatility"
-            :options="VOLATILITY_VIEWS"
-          />
-        </div>
-        <div class="field">
-          <label for="slice">Slice</label>
-          <StyledSelectMenu
-            id="slice"
-            v-model="slice"
-            label="Slice"
-            :options="SLICES"
-          />
-        </div>
-        <div class="underlyingToggle" role="group" aria-label="Chart style">
-          <button
-            v-for="style in ['scatter', 'lines']"
-            :key="style"
-            type="button"
-            class="underlyingButton"
-            :class="{ underlyingButtonActive: chartStyle === style }"
-            :aria-pressed="chartStyle === style"
-            @click="chartStyle = style"
-          >{{ style === 'scatter' ? 'Scatter' : 'Lines' }}</button>
-        </div>
-        <div v-if="chartStyle === 'lines'" class="field">
-          <label for="snapshot-resolution">History window</label>
-          <StyledSelectMenu
-            id="snapshot-resolution"
-            v-model="snapshotResolution"
-            label="History window"
-            :options="SNAPSHOT_RESOLUTIONS"
-          />
-        </div>
-        <div v-if="chartStyle === 'scatter'" class="field">
-          <label for="source">Current</label>
-          <StyledSelectMenu
-            id="source"
-            v-model="source"
-            label="Current curve"
-            :options="[
-              { value: 'mark', label: 'Live marks' },
-              { value: 'book', label: 'Book mid / mark fallback' },
-            ]"
-          />
-        </div>
-        </template>
-        <button v-if="activeTab !== 'iv-rv'" class="saveButton" type="button" @click="load()">
-          {{ loading || historyLoading ? "Restart fetch" : "Refresh" }}
-        </button>
-        <ScreenshotActions
-          v-if="activeTab === 'curve'"
-          :disabled="!chart || (!series.current.length && !series.history.length)"
-          :save="() => chart.exportPng()"
-          :copy="copyCurveImage"
-        />
+        <div v-else id="term-view-actions" class="toolbarActions"></div>
       </div>
     </header>
 
+    <div id="term-view-controls" class="viewToolbar" role="group" aria-label="View controls">
+      <template v-if="activeTab === 'curve'">
+        <StyledSelectMenu id="volatility-view" v-model="volatilityView" toolbar label="Volatility" :options="VOLATILITY_VIEWS" />
+        <StyledSelectMenu id="slice" v-model="slice" toolbar label="Slice" :options="SLICES" />
+        <div class="toolbarGroup" role="group" aria-label="Chart style">
+          <button type="button" class="segment" :aria-pressed="chartStyle === 'scatter'" @click="chartStyle = 'scatter'">Scatter</button>
+          <button type="button" class="segment" :aria-pressed="chartStyle === 'lines'" @click="chartStyle = 'lines'">Lines</button>
+        </div>
+        <StyledSelectMenu v-if="chartStyle === 'lines'" id="snapshot-resolution" v-model="snapshotResolution"
+          toolbar label="Period" :options="SNAPSHOT_RESOLUTIONS" />
+        <template v-else>
+          <StyledSelectMenu id="source" v-model="source" toolbar label="Source"
+            :options="[{ value: 'mark', label: 'Live marks' }, { value: 'book', label: 'Book midpoint', menuLabel: 'Book midpoint / mark fallback' }]" />
+          <button type="button" class="segment" :aria-pressed="showRealized" @click="showRealized = !showRealized"
+            title="Show duration-matched realized volatility from hourly OHLC">RV</button>
+        </template>
+      </template>
+    </div>
+
     <div id="panel-curve" v-show="activeTab === 'curve'" role="tabpanel" aria-labelledby="tab-curve">
+      <p v-if="error" class="dataStatus" role="alert">{{ error }}</p>
       <section class="chartPanel" aria-label="Volatility term structure" :aria-busy="fetching">
-        <ChartSettings
-          v-if="chartStyle === 'scatter'"
-          v-model:show-realized="showRealized"
-          :forward="volatilityView === 'forward'"
-        />
         <TermStructureChart
           ref="chart"
           :current="series.current"
@@ -465,143 +370,17 @@ onBeforeUnmount(() => {
           :snapshot-resolution="chartStyle === 'lines' ? snapshotResolution : ''"
           :asset="asset"
           :slice-label="sliceLabel"
-          :source-label="sourceLabel"
           :view="volatilityView"
-          :snapshot-time="snapshotTime"
-          :rv-data-range="rvDataRange"
           :loading="loading || historyLoading"
           :realized="chartStyle === 'scatter' && showRealized ? realized : []"
         />
       </section>
-
-      <details v-if="series.current.length" class="expiryDetails">
-        <summary>
-          {{ detailLabel }} · {{ series.current.length }}
-          {{ volatilityView === "forward" ? "intervals" : "expiries" }} ·
-          {{ total.toLocaleString() }} historical observations
-        </summary>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>
-                  {{
-                    volatilityView === "forward"
-                      ? "INTERVAL (UTC)"
-                      : "EXPIRY (UTC)"
-                  }}
-                </th>
-                <th>
-                  {{
-                    volatilityView === "forward"
-                      ? "INTERVAL DAYS"
-                      : "DAYS TO EXPIRY"
-                  }}
-                </th>
-                <th>
-                  {{
-                    volatilityView === "forward" ? "LIVE FORWARD VOL" : "LIVE IV"
-                  }}
-                </th>
-                <th v-if="showRealized">REALIZED VOL</th>
-                <th v-if="showRealized">RV COVERAGE</th>
-                <th v-if="showRealized">
-                  {{ volatilityView === "forward" ? "FORWARD − RV" : "IV − RV" }}
-                </th>
-                <th>HISTORICAL PERCENTILE</th>
-                <th>HOURLY OBSERVATIONS</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="p in series.current" :key="p.expiry">
-                <td>{{ rowLabel(p) }}</td>
-                <td>
-                  {{
-                    (
-                      (p.expiry -
-                        (volatilityView === "forward"
-                          ? (p.startExpiry ?? p.ts)
-                          : p.ts)) /
-                      86400
-                    ).toFixed(1)
-                  }}
-                </td>
-                <td
-                  class="iv-cell"
-                  :title="
-                    p.clamped
-                      ? 'Spot outside available strikes; nearest strike used in at least one IV input'
-                      : undefined
-                  "
-                >
-                  {{ (p.iv * 100).toFixed(2) }}%
-                </td>
-                <td
-                  v-if="showRealized"
-                  :title="
-                    realizedByMaturity.get(p.expiry)?.count +
-                    ' of ' +
-                    realizedByMaturity.get(p.expiry)?.hours +
-                    ' hourly bars'
-                  "
-                >
-                  {{
-                    realizedByMaturity.get(p.expiry)?.iv == null
-                      ? "Unavailable"
-                      : (realizedByMaturity.get(p.expiry).iv * 100).toFixed(2) +
-                        "%"
-                  }}
-                </td>
-                <td v-if="showRealized">
-                  {{
-                    realizedByMaturity.has(p.expiry)
-                      ? (realizedByMaturity.get(p.expiry).coverage * 100).toFixed(
-                          2,
-                        ) + "%"
-                      : "—"
-                  }}
-                </td>
-                <td v-if="showRealized">
-                  {{
-                    realizedByMaturity.get(p.expiry)?.iv == null
-                      ? "—"
-                      : (
-                          (p.iv - realizedByMaturity.get(p.expiry).iv) *
-                          100
-                        ).toFixed(2) + " pp"
-                  }}
-                </td>
-                <td>
-                  <div class="rank-cell">
-                    <div class="rank-track">
-                      <i :style="{ width: (p.rank ?? 0) + '%' }"></i>
-                    </div>
-                    <span>{{
-                      p.rank == null ? "—" : p.rank.toFixed(0) + "th"
-                    }}</span>
-                  </div>
-                </td>
-                <td>
-                  {{
-                    historyReady
-                      ? p.count.toLocaleString()
-                      : loading
-                        ? "Loading…"
-                        : "Unavailable"
-                  }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </details>
-
     </div>
     <div v-if="coneVisited" id="panel-cone" v-show="activeTab === 'cone'" role="tabpanel" aria-labelledby="tab-cone">
-      <VolatilityConePanel :asset="asset" :current="coneCurrent" :as-of="referenceTime" />
+      <VolatilityConePanel :asset="asset" :current="coneCurrent" :as-of="referenceTime" :active="activeTab === 'cone'" />
     </div>
     <div v-if="ivRvVisited" id="panel-iv-rv" v-show="activeTab === 'iv-rv'" role="tabpanel" aria-labelledby="tab-iv-rv">
-      <IvRvPanel :asset="asset" />
+      <IvRvPanel :asset="asset" :active="activeTab === 'iv-rv'" />
     </div>
   </main>
 </template>

@@ -3,6 +3,7 @@ import { onUnmounted, reactive } from "vue";
 
 const props = defineProps({
   disabled: Boolean,
+  toolbar: Boolean,
   save: { type: Function, required: true },
   copy: { type: Function, required: true },
 });
@@ -39,7 +40,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="screenshotActions">
+  <div class="screenshotActions" :class="{ 'screenshotActions--toolbar': toolbar }">
     <div class="buttons">
       <slot />
       <button type="button" class="iconButton" :disabled="disabled" @click="save" aria-label="Save PNG" title="Save PNG">
@@ -76,4 +77,7 @@ onUnmounted(() => {
 .iconButton:hover:not(:disabled) { color: #fff; background: rgba(255, 255, 255, 0.09); }
 .iconButton.copySuccess { color: #00bf8c; }
 .iconButton svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.screenshotActions--toolbar .iconButton { width: 30px; height: 34px; border-radius: 6px; background: transparent; color: #70767d; }
+.screenshotActions--toolbar .iconButton:hover:not(:disabled) { background: #ffffff08; color: #f0f1f3; }
+.screenshotActions--toolbar .copySuccess { color: #3aaa7a; }
 </style>

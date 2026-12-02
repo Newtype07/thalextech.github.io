@@ -759,7 +759,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
           ivRvRequests++;
           return { ok: true, json: async () => ({
             schema: "thalex-iv-rv", version: 2, tenors: [7, 14, 30],
-            rows: Array.from({ length: 24 * 40 }, (_, i) => [day - (24 * 40 - i) * 3600, 100, 102, 98, 101,
+            rows: Array.from({ length: 24 * 220 }, (_, i) => [day - (24 * 220 - i) * 3600, 100, 102, 98, 101,
               [7, 14, 30].map(() => [coin === "ETH" ? 0.7 : 0.5])]),
           }) };
         }
@@ -769,12 +769,14 @@ test("shared performance UI reuses paths, inspects and exports; the released app
         }) };
         if (url.pathname.endsWith("cone-test.json")) {
           coneRequests++;
+          const rv = { ts: day, tenorDays: 30, iv: coin === "ETH" ? 0.55 : 0.4,
+            hours: 720, count: 720, coverage: 1 };
           return { ok: true, json: async () => ({
             schema: "thalex-volatility-cone", version: 1, asset: coin, source: "backtest/source-data/thalex",
             sourceThrough: { index: day, marks: day }, tenors: CONE_TENORS,
             sampling: { shortSeconds: 3600, longSeconds: 86400, longFromDays: 180, dailyUtcHour: 0, timestampBasis: "bar-close" },
             methodology: { iv: "atm-spot-close-total-variance", rv: "garman-klass-hourly", daysPerYear: 365.25, minHourlyCoverage: 0.99 },
-            implied: [{ ts: day, tenorDays: 30, iv: coin === "ETH" ? 0.7 : 0.5 }], realized: [], latestRealized: [],
+            implied: [{ ts: day, tenorDays: 30, iv: coin === "ETH" ? 0.7 : 0.5 }], realized: [rv], latestRealized: [rv],
           }) };
         }
         return { ok: true, json: async () => ({ rows: [] }) };
@@ -792,13 +794,18 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(usableTickers, 4, "both ATM brackets are already loaded on the curve tab");
     assert.equal(root().querySelectorAll(".topBar [role=tab]").length, 3);
+    const toolbar = root().querySelector(".topBar .toolbar");
+    const viewControls = root().querySelector("#term-view-controls");
+    assert.deepEqual([...toolbar.children].slice(0, 2).map(group => group.getAttribute("aria-label")),
+      ["Underlying", "Volatility workspace"]);
     assert.equal(coneRequests, 0, "cone data is loaded lazily");
     assert.equal(ivRvRequests, 0, "IV/RV data is loaded lazily");
     assert.equal(button("Simulate"), undefined, "simulation is not exposed on main");
     assert.equal(root().querySelector("#panel-simulate"), null);
     assert.equal(root().querySelector(".sim-performance"), null, "simulation does not mount in the released app");
     assert.ok(root().querySelector("#panel-curve"));
-    assert.ok(root().querySelector("#volatility-view"), "term structure controls remain available");
+    assert.ok(viewControls.querySelector("#volatility-view"), "term structure controls are below the main toolbar");
+    assert.equal(root().querySelector("#panel-curve details, #panel-curve .chart-sources"), null);
     assert.ok(root().querySelector('.topBar button[aria-label="Save PNG"]'));
     assert.ok(root().querySelector('.topBar button[aria-label="Copy image to clipboard"]'));
     assert.ok(button("Restart fetch"), "live quotes and history continue loading in the curve view");
@@ -807,14 +814,20 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(button("Volatility cone").getAttribute("aria-selected"), "true");
     assert.equal(root().querySelector("#panel-curve").style.display, "none");
-    assert.equal(root().querySelectorAll("#panel-cone tbody tr").length, 10);
-    assert.match(root().querySelector("#panel-cone").textContent, /50.00%/);
+    assert.equal(root().querySelectorAll("#panel-cone svg").length, 2);
+    assert.equal(root().querySelector("#panel-cone table"), null);
+    assert.match(root().querySelector("#panel-cone .coneObservation[aria-label*='Historical range']").getAttribute("aria-label"), /50.00%/);
+    assert.match(root().querySelector("#panel-cone svg[aria-label^='Realized volatility'] .coneObservation").getAttribute("aria-label"), /40.00%/);
     assert.equal(coneRequests, 1);
-    button("Cone lookback").click();
-    await nextTick();
-    [...window.document.querySelectorAll('[role="option"]')].find(node => node.textContent.trim() === "1 month").click();
-    await nextTick();
-    assert.equal(button("Cone lookback").textContent.trim(), "1 month");
+    const selectToolbarOption = async (id, value) => {
+      viewControls.querySelector(`#${id}`).click();
+      await settle();
+      [...window.document.querySelectorAll(`#${id}-menu [role="option"]`)]
+        .find(node => node.textContent.trim() === value).click();
+      await settle();
+    };
+    await selectToolbarOption("cone-lookback", "1 month");
+    assert.equal(viewControls.querySelector("#cone-lookback .pillValue").textContent, "1 month");
     assert.match(root().querySelector("#panel-cone").textContent, /hourly historical closes/);
     assert.equal(coneRequests, 1, "lookback changes reuse the full Parquet sample");
     assert.equal(chainRequests, 1, "opening the cone does not refetch market data");
@@ -823,7 +836,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     button("Volatility cone").click();
     await settle();
     assert.equal(coneRequests, 1, "returning to the cone preserves its loaded sample");
-    assert.equal(button("Cone lookback").textContent.trim(), "1 month");
+    assert.equal(viewControls.querySelector("#cone-lookback .pillValue").textContent, "1 month");
     button("IV − RV").click();
     await settle();
     assert.equal(ivRvRequests, 1);
@@ -831,17 +844,29 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     const ivRvPanel = root().querySelector("#panel-iv-rv");
     assert.ok(ivRvPanel.querySelector("svg path"), "historical IV/RV lines render");
     assert.match(ivRvPanel.textContent, /Parkinson RV/);
-    assert.equal(ivRvPanel.querySelector('button[aria-label="Save PNG"]').disabled, false);
-    assert.equal(ivRvPanel.querySelector('button[aria-label="Copy image to clipboard"]').disabled, false);
-    button("14D").click();
-    button("4h").click();
+    assert.equal(toolbar.querySelector('button[aria-label="Save PNG"]').disabled, false);
+    assert.equal(toolbar.querySelector('button[aria-label="Copy image to clipboard"]').disabled, false);
+    await selectToolbarOption("iv-rv-tenor", "14D");
+    await selectToolbarOption("iv-rv-sampling", "4h");
     button("Index").click();
     button("Shift RV").click();
     await settle();
-    assert.equal(button("14D").getAttribute("aria-pressed"), "true");
-    assert.equal(button("4h").getAttribute("aria-pressed"), "true");
+    assert.equal(viewControls.querySelector("#iv-rv-tenor .pillValue").textContent, "14D");
+    assert.equal(viewControls.querySelector("#iv-rv-sampling .pillValue").textContent, "4h");
+    assert.match(ivRvPanel.querySelector(".series-endpoints").textContent, /ATM IV.*RV.*Index/);
     assert.match(ivRvPanel.textContent, /14D subsequent Parkinson RV/);
-    const startRange = ivRvPanel.querySelector('[aria-label="Chart period start"]');
+    const openPeriod = async () => {
+      viewControls.querySelector(".ivRvPeriod button").click();
+      await settle();
+    };
+    const periodEdge = edge => viewControls.querySelector(`[aria-label="Chart period ${edge}"]`);
+    await openPeriod();
+    button("Last 180 days").click();
+    await settle();
+    const dateFor = edge => Date.parse(periodEdge(edge).getAttribute("aria-valuetext") + " UTC");
+    assert.equal(dateFor("end") - dateFor("start"), 180 * 86400_000);
+    assert.equal(ivRvPanel.querySelector("[type=range]"), null, "range sliders live inside the dropdown");
+    const startRange = periodEdge("start");
     startRange.value = "25";
     startRange.dispatchEvent(new window.Event("input", { bubbles: true }));
     await settle();
@@ -850,8 +875,9 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     button("IV − RV").click();
     await settle();
     assert.equal(ivRvRequests, 1, "tab and control changes reuse loaded history");
-    assert.equal(startRange.value, "25", "range survives tab changes");
-    button("Refresh history").click();
+    await openPeriod();
+    assert.equal(Number(periodEdge("start").value), 25, "custom range survives tab changes");
+    button("Refresh").click();
     await settle();
     assert.equal(ivRvRequests, 2, "history can refresh independently");
     button("Volatility cone").click();
@@ -864,7 +890,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     assert.equal(button("ETH").getAttribute("aria-pressed"), "true");
     assert.equal(coneRequests, 2, "asset switching loads its own Parquet cone");
     assert.equal(ivRvRequests, 3, "asset switching loads its own IV/RV history");
-    assert.match(root().querySelector("#panel-cone").textContent, /70.00%/);
+    assert.match(root().querySelector("#panel-cone .coneObservation[aria-label*='Historical range']").getAttribute("aria-label"), /70.00%/);
     assert.equal(root().querySelector("#panel-simulate"), null, "asset switching cannot expose simulation");
     app.unmount();
 
