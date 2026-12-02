@@ -11,6 +11,11 @@ import { requestThalex as request, THALEX_WS_URL } from "./thalex-rest.js";
 export const HISTORY_LIMIT = 2000;
 export const HOUR = 3600;
 
+export function historicalQuoteWindow(asOf) {
+  const end = Math.floor(asOf / HOUR) * HOUR;
+  return { from: end - HISTORY_LIMIT * HOUR, end };
+}
+
 async function pool(items, concurrency, work, signal) {
   let cursor = 0;
   await Promise.all(
@@ -184,9 +189,8 @@ export async function fetchHistoricalQuotes(
     slice = "atm",
   } = {},
 ) {
-  const end = Math.floor(asOf / HOUR) * HOUR;
-  const to = end - 1,
-    from = end - HISTORY_LIMIT * HOUR;
+  const { from, end } = historicalQuoteWindow(asOf);
+  const to = end - 1;
   const spec = SLICES.find((s) => s.value === slice);
   if (!spec) throw new Error(`Unknown volatility slice: ${slice}`);
   const longestHours = Math.max(

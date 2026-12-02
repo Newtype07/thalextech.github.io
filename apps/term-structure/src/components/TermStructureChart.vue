@@ -7,6 +7,7 @@ const props = defineProps({
   current: Array,
   expiries: { type: Array, default: () => [] },
   history: Array,
+  historyWindow: Object,
   chartStyle: { type: String, default: "scatter" },
   snapshots: { type: Array, default: () => [] },
   snapshotResolution: { type: String, default: "" },
@@ -24,6 +25,7 @@ const tooltipId = "term-structure-source-tooltip";
 let tooltipHideTimer, resizeObserver;
 const date = d3.utcFormat("%d %b %y"),
   stamp = d3.utcFormat("%d %b %Y %H:%M UTC");
+const recencyColor = d3.scaleLinear([0, 0.5, 1], ["#26323f", "#6f9fd8", "#ffffff"]);
 let renderedHistory = null;
 let historyScaleKey = "";
 let cachedHistoryLayer = null;
@@ -58,10 +60,12 @@ function draw() {
   const linesMode = props.chartStyle === "lines";
   const host = svgRef.value.parentElement;
   // Give every quoted expiry room for its IV label, even on narrow screens.
-  const minWidth = props.expiries.length * 38 + (linesMode ? 150 : 155);
+  const margin = { top: linesMode ? 48 : 36, right: linesMode ? 30 : 105, bottom: 44, left: linesMode ? 112 : 66 };
+  const minWidth = props.expiries.length * 38 + margin.left + margin.right;
   const W = Math.max(host?.clientWidth || 1280, minWidth);
   const H = host?.clientHeight || 600;
-  const margin = { top: linesMode ? 48 : 28, right: linesMode ? 30 : 105, bottom: 44, left: linesMode ? 112 : 48 };
+  const expiryAxisY = H - margin.bottom;
+  const plotBottom = expiryAxisY - (linesMode ? 0 : 18);
   const plottedHistory = linesMode
     ? props.snapshots.flatMap(snapshot => snapshot.points.filter(Boolean))
     : props.history;
@@ -125,11 +129,12 @@ function draw() {
   const lineValues = [...linePoints, ...props.realized].map(point => point.iv).filter(Number.isFinite);
   // The scatter cloud provides context. Only use its range before either line is available.
   const [lo, hi] = lineValues.length ? d3.extent(lineValues) : d3.extent(plottedHistory, point => point.iv);
-  const pad = Math.max((hi - lo) * (linesMode ? 0.14 : 0.1), 0.015);
+  const pad = Math.max((hi - lo) * (linesMode ? 0.14 : 0.12), 0.015);
+  const extraPadding = linesMode ? 0 : 0.05;
   const y = d3
     .scaleLinear(
-      [Math.max(0, lo - pad), hi + pad],
-      [H - margin.bottom, margin.top],
+      [Math.max(0, lo * (1 - extraPadding) - pad), hi * (1 + extraPadding) + pad],
+      [plotBottom, margin.top],
     );
   if (linesMode) y.nice(6);
   const maxTicks = Math.max(2, Math.min(7, Math.floor((W - margin.left - margin.right) / 80)));
@@ -145,7 +150,7 @@ function draw() {
     .call(d3.axisLeft(y).ticks(3).tickFormat(d3.format(".0%")).tickSize(0).tickPadding(7))
     .call(styleAxis);
   svg.append("g").attr("class", "expiry-ticks")
-    .attr("transform", `translate(0,${H - margin.bottom})`)
+    .attr("transform", `translate(0,${expiryAxisY})`)
     .call(d3.axisBottom(x).tickValues(expiryTicks)
       .tickFormat(expiry => shortDate(new Date(expiry * 1000))).tickSize(0).tickPadding(12))
     .call(styleAxis);
@@ -159,16 +164,22 @@ function draw() {
     const jitter = (p) =>
       ((Math.sin(p.ts * 0.013 + p.expiry * 0.007) * 43758.5453) % 1) *
       jitterWidth;
-    const scaleKey = JSON.stringify([expiries, x.range(), y.domain(), y.range(), props.view]);
+    const { from, end } = props.historyWindow ?? {};
+    const scaleKey = JSON.stringify([expiries, x.range(), y.domain(), y.range(), props.view, from, end]);
     if (renderedHistory !== props.history || historyScaleKey !== scaleKey) {
       const [minIv, maxIv] = y.domain();
-      const isOutside = point => point.iv < minIv || point.iv > maxIv;
+      const recency = end > from
+        ? d3.scaleLinear([from, end], [0, 1]).clamp(true).unknown(0)
+        : () => 0;
       const describeObservation = (p) =>
         `${periodLabel(p.expiry)} · ${(p.iv * 100).toFixed(2)}%\nHourly close: ${stamp(new Date(p.ts * 1000))}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`;
       const dotX = point => x(point.expiry) + jitter(point);
+      const visibleHistory = props.history
+        .filter(point => point.iv >= minIv && point.iv <= maxIv)
+        .sort((a, b) => a.ts - b.ts);
       historyLayer
         .selectAll("circle")
-        .data(props.history.filter(point => !isOutside(point)), p => `${p.expiry}:${p.ts}`)
+        .data(visibleHistory, p => `${p.expiry}:${p.ts}`)
         .join(enter => {
           const circle = enter.append("circle");
           circle.append("title");
@@ -176,9 +187,9 @@ function draw() {
         })
         .attr("cx", dotX)
         .attr("cy", (p) => y(p.iv))
-        .attr("r", 1.8)
-        .attr("fill", "#ffffff")
-        .attr("fill-opacity", 0.16)
+        .attr("r", 1.2)
+        .attr("fill", p => recencyColor(recency(p.ts)))
+        .attr("fill-opacity", p => 0.20 + 0.36 * recency(p.ts))
         .select("title").text(describeObservation);
       renderedHistory = props.history;
       historyScaleKey = scaleKey;
@@ -385,7 +396,7 @@ function draw() {
       { point: props.current.at(-1), label: props.view === "forward" ? "Forward vol" : "Live IV", color: "#f5f5f7" },
       { point: props.realized.findLast(point => Number.isFinite(point.iv)), label: "RV", color: "#a9abb6" },
     ].filter(({ point }) => point);
-    const ys = priceLabelPositions(endpoints.map(({ point }) => y(point.iv)), margin.top, H - margin.bottom, 15);
+    const ys = priceLabelPositions(endpoints.map(({ point }) => y(point.iv)), margin.top, plotBottom, 15);
     const labelX = W - margin.right + 10;
     const labels = svg.append("g").attr("class", "curve-endpoints")
       .selectAll("g").data(endpoints).join("g");
@@ -427,6 +438,7 @@ watch(
     props.current,
     props.expiries,
     props.history,
+    props.historyWindow,
     props.chartStyle,
     props.snapshots,
     props.snapshotResolution,

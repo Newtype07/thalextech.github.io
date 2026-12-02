@@ -726,6 +726,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     app.unmount();
 
     const expiry = now + 86400;
+    const day = Math.floor(Date.now() / 86400000) * 86400;
     let releaseWings, releaseHistory, usableTickers = 0, chainRequests = 0, coneRequests = 0, ivRvRequests = 0;
     const wingsPending = new Promise(resolve => { releaseWings = resolve; });
     const historyPending = new Promise(resolve => { releaseHistory = resolve; });
@@ -756,7 +757,6 @@ test("shared performance UI reuses paths, inspects and exports; the released app
         result = { no_data: true };
       } else if (url.pathname.includes("history-cache")) {
         const coin = url.pathname.includes("/eth/") ? "ETH" : "BTC";
-        const day = Math.floor(Date.now() / 86400000) * 86400;
         if (url.pathname.endsWith("prepared_iv_rv_1h.json")) {
           ivRvRequests++;
           return { ok: true, json: async () => ({
@@ -782,7 +782,10 @@ test("shared performance UI reuses paths, inspects and exports; the released app
             sourceThrough: { index: day, marks: day }, tenors: CONE_TENORS,
             sampling: { shortSeconds: 3600, longSeconds: 86400, longFromDays: 180, dailyUtcHour: 0, timestampBasis: "bar-close" },
             methodology: { iv: "atm-spot-close-total-variance", rv: "garman-klass-hourly", daysPerYear: 365.25, minHourlyCoverage: 0.99 },
-            implied: [{ ts: day, tenorDays: 1, iv: 2 }, ...implied],
+            implied: [
+              { ts: day, tenorDays: 1, iv: 2 }, ...implied,
+              { ts: day, tenorDays: 60, iv: 0.53 }, { ts: day, tenorDays: 180, iv: 0.56 },
+            ],
             realized: [rv, longRv], latestRealized: [rv, longRv],
           }) };
         }
@@ -843,15 +846,17 @@ test("shared performance UI reuses paths, inspects and exports; the released app
       const volTicks = ticks.filter(tick => tick.endsWith("%"));
       assert.ok(volTicks.length > 0 && volTicks.every(tick => parseFloat(tick) < 100),
         "historical extremes do not stretch the shared volatility scale");
-      const bands = [...chart.querySelectorAll("path[data-percentile-band]")];
-      assert.deepEqual(bands.map(path => path.dataset.percentileBand), ["P5–P95", "P10–P90", "P25–P75"]);
-      assert.ok(bands.every(path => /Z$/.test(path.getAttribute("d")) &&
-        Number(path.getAttribute("fill-opacity")) > 0 && Number(path.getAttribute("fill-opacity")) < 1));
+      assert.equal(chart.querySelector("path[data-percentile-band]"), null);
       assert.equal(chart.querySelector(".coneReadoutTenor, .coneEndLabel"), null);
       return chart;
     };
     assert.equal(coneIvTab.getAttribute("aria-selected"), "true");
     const ivChart = coneChart();
+    const ghosts = [...ivChart.querySelectorAll("[data-snapshot-close]")];
+    assert.deepEqual(ghosts.map(path => Number(path.dataset.snapshotClose)),
+      Array.from({ length: 24 }, (_, i) => day - (23 - i) * 86400));
+    assert.ok(Number(ghosts[0].getAttribute("stroke-opacity")) < Number(ghosts.at(-1).getAttribute("stroke-opacity")));
+    assert.match(ghosts.at(-1).getAttribute("d"), /^M[^M]+L[^M]+M/, "the daily curve breaks at a missing tenor");
     assert.match(ivChart.querySelector(".coneObservation").getAttribute("aria-label"),
       /Historical range 50\.00% to 600\.00%\. P5–P95 50\.00% to 50\.00%/);
     assert.equal(ivChart.querySelector(".coneRangeTicks"), null);
@@ -863,7 +868,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     const coneSvg = await blobs.at(-1).text();
     assert.match(coneSvg, /BTC · IV volatility cone · 1 year/);
     assert.match(coneSvg, /Implied volatility/);
-    assert.match(coneSvg, /data-percentile-band="P5–P95"/);
+    assert.match(coneSvg, /data-snapshot-close=/);
     assert.match(coneSvg, /class="tick"[^>]*>\d+%/);
     assert.doesNotMatch(coneSvg, /Realized volatility|coneHitArea/);
     assert.equal(root().querySelector("#panel-cone table"), null);
@@ -871,6 +876,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(coneRvTab.getAttribute("aria-selected"), "true");
     const rvChart = coneChart();
+    assert.equal(rvChart.querySelectorAll("[data-snapshot-close]").length, 1);
     assert.deepEqual([...rvChart.querySelectorAll(".tick")].map(tick => tick.textContent).filter(tick => tick.endsWith("%")), ivVolTicks);
     assert.match(rvChart.textContent, /365D/);
     assert.match(rvChart.querySelector(".coneObservation").getAttribute("aria-label"), /Latest 40\.00%/);

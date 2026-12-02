@@ -3,7 +3,11 @@ import * as d3 from "d3";
 import { computed, onMounted, onUnmounted, ref, useId } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
 
-const props = defineProps({ points: { type: Array, required: true }, view: { type: String, required: true } });
+const props = defineProps({
+  points: { type: Array, required: true },
+  snapshots: { type: Array, required: true },
+  view: { type: String, required: true },
+});
 const host = ref(null);
 const svgRef = ref(null);
 const plotClipId = useId();
@@ -33,14 +37,11 @@ defineExpose({
 });
 
 const exactPercent = d3.format(".2%");
-const percentileBands = [
-  { lower: "p05", upper: "p95", label: "P5–P95", opacity: 0.06 },
-  { lower: "p10", upper: "p90", label: "P10–P90", opacity: 0.10 },
-  { lower: "p25", upper: "p75", label: "P25–P75", opacity: 0.17 },
-];
-const historicalCurves = [
-  { field: "median", label: "Median", stroke: "#a9abb6", dash: "4 4" },
-  { field: "average", label: "Average", stroke: "#858b94", dash: "1 3" },
+const ageColor = d3.scaleLinear([0, 0.5, 1], ["#526b83", "#6f9fd8", "#dce8f6"]);
+const historicalRanges = [
+  { lower: "p05", upper: "p95", label: "P5–P95" },
+  { lower: "p10", upper: "p90", label: "P10–P90" },
+  { lower: "p25", upper: "p75", label: "P25–P75" },
 ];
 const views = [
   { key: "implied", current: "currentIv", label: "Implied volatility" },
@@ -60,14 +61,12 @@ const layout = computed(() => {
   const { width, height } = size.value;
   const bottom = height - 38;
   const compact = width < 380;
-  const legendX = compact ? 48 : width - 196;
   const legendY = compact ? 43 : 24;
   const points = panel.value.points;
   const tenors = points.slice(0, points.findLastIndex(hasData) + 1).map(point => point.tenor);
   const x = d3.scalePoint(tenors, [48, width - 32]);
-  const { lower, upper } = percentileBands[0];
   const values = panels.value.flatMap(panel => panel.points.flatMap(point =>
-    [point.sample[lower], point.sample[upper], point.current],
+    [point.sample.p05, point.sample.p95, point.current],
   )).filter(Number.isFinite);
   const [lo, hi] = d3.extent(values);
   const padding = Math.max(0.02, (hi - lo) * 0.1);
@@ -76,7 +75,7 @@ const layout = computed(() => {
   const tickStep = Math.max(1, Math.ceil(37 / (x.step() || 37)));
   const ticks = tenors.filter((_, i) => i === tenors.length - 1 ||
     (i % tickStep === 0 && i <= tenors.length - 1 - tickStep));
-  return { width, height, top, bottom, legendX, legendY, x, y, ticks };
+  return { width, height, top, bottom, legendX: compact ? 48 : width - 32, legendY, compact, x, y, ticks };
 });
 
 function curve(points, value) {
@@ -87,13 +86,13 @@ function curve(points, value) {
     .y(point => y(value(point)))(points);
 }
 const current = point => point.current;
-function percentileArea(points, { lower, upper }) {
+function snapshotPath({ points }) {
   const { x, y } = layout.value;
-  return d3.area()
-    .defined(({ sample }) => Number.isFinite(sample[lower]) && Number.isFinite(sample[upper]))
-    .x(point => x(point.tenor))
-    .y0(({ sample }) => y(sample[lower]))
-    .y1(({ sample }) => y(sample[upper]))(points);
+  const isolated = points.filter(({ iv }, index) => Number.isFinite(iv)
+    && !Number.isFinite(points[index - 1]?.iv) && !Number.isFinite(points[index + 1]?.iv));
+  // Give isolated actual observations a round point without bridging missing tenors.
+  return curve(points, point => point.iv)
+    + isolated.map(({ tenor, iv }) => `M${x(tenor)},${y(iv)}h0`).join("");
 }
 function describe(point) {
   const { sample, tenor, current } = point;
@@ -101,8 +100,9 @@ function describe(point) {
   const historical = sample.count
     ? [
       `Historical range ${exactPercent(sample.min)} to ${exactPercent(sample.max)}`,
-      ...percentileBands.map(({ lower, upper, label }) => `${label} ${exactPercent(sample[lower])} to ${exactPercent(sample[upper])}`),
-      ...historicalCurves.map(({ field, label }) => `${label} ${exactPercent(sample[field])}`),
+      ...historicalRanges.map(({ lower, upper, label }) => `${label} ${exactPercent(sample[lower])} to ${exactPercent(sample[upper])}`),
+      `Median ${exactPercent(sample.median)}`,
+      `Average ${exactPercent(sample.average)}`,
     ].join(". ") + "."
     : "Historical range unavailable.";
   return `${tenor}D · Latest ${latest}. ${historical} ${sample.count} of ${sample.expectedCount} samples.`;
@@ -119,32 +119,26 @@ function describe(point) {
         </clipPath>
       </defs>
       <g class="conePlot"
-        role="group" :aria-label="`${panel.label} by tenor, with latest values, historical ranges, and percentile bands`">
+        role="group" :aria-label="`${panel.label} by tenor, with latest values and daily historical curves colored by age`">
         <text x="48" y="24" fill="#e3e4e7" font-size="13">{{ panel.label }}</text>
         <template v-if="panel.points.some(hasData)">
-          <g v-for="(band, index) in percentileBands" :key="band.label"
-            :transform="`translate(${layout.legendX + index * 64},${layout.legendY})`">
-            <rect v-for="layer in percentileBands.slice(0, index + 1)" :key="layer.label"
-              y="-8" width="8" height="8" fill="#fff" :fill-opacity="layer.opacity" />
-            <text x="12">{{ band.label }}</text>
-          </g>
+          <text v-if="snapshots.length" :x="layout.legendX" :y="layout.legendY"
+            :text-anchor="layout.compact ? 'start' : 'end'">Daily closes · dark to light by recency · white latest</text>
           <text v-for="tick in layout.y.ticks(3)" :key="tick" class="tick"
             x="35" :y="layout.y(tick)" text-anchor="end" dominant-baseline="middle">{{ d3.format(".0%")(tick) }}</text>
           <text v-for="tenor in layout.ticks" :key="tenor" class="tick"
             :x="layout.x(tenor)" :y="layout.bottom + 23" text-anchor="middle">{{ tenor }}D</text>
 
-          <path v-for="band in percentileBands" :key="band.label" :data-percentile-band="band.label"
-            :d="percentileArea(panel.points, band)" fill="#fff" :fill-opacity="band.opacity" pointer-events="none" />
+          <g :clip-path="`url(#${plotClipId})`" pointer-events="none">
+            <path v-for="snapshot in snapshots" :key="snapshot.ts" :data-snapshot-close="snapshot.ts"
+              :d="snapshotPath(snapshot)" fill="none" :stroke="ageColor(snapshot.recency)"
+              :stroke-opacity="0.14 + 0.16 * snapshot.recency" stroke-width="0.65" stroke-linecap="round" />
+          </g>
           <g v-for="point in panel.points.filter(hasData)" :key="point.tenor" class="coneObservation"
             :transform="`translate(${layout.x(point.tenor)},0)`" tabindex="0" role="img" :aria-label="describe(point)">
             <title>{{ describe(point) }}</title>
             <rect class="coneHitArea" x="-9" y="40" width="18" :height="layout.bottom - 34" fill="transparent" />
-            <circle v-if="point.sample.count" :cy="layout.y(point.sample.median)" r="2" fill="#a9abb6" />
             <circle v-if="Number.isFinite(point.current)" :cy="layout.y(point.current)" r="2.8" fill="#f5f5f7" />
-          </g>
-          <g :clip-path="`url(#${plotClipId})`" pointer-events="none">
-            <path v-for="{ field, stroke, dash } in historicalCurves" :key="field" :stroke-dasharray="dash"
-              :d="curve(panel.points, point => point.sample[field])" fill="none" :stroke="stroke" stroke-width="0.8" />
           </g>
           <path :d="curve(panel.points, current)" fill="none" stroke="#f5f5f7" stroke-width="1.5" pointer-events="none" />
         </template>
@@ -155,14 +149,8 @@ function describe(point) {
 </template>
 
 <style scoped>
-.coneChart {
-  position: relative;
-  width: min(100%, 1100px, max(680px, 120dvh));
-  min-height: 340px;
-  aspect-ratio: 2;
-  margin-inline: auto;
-}
-svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.coneChart { height: max(340px, calc(100dvh - 144px)); }
+svg { display: block; width: 100%; height: 100%; }
 .coneObservation:focus-visible { outline: none; }
 .coneObservation:focus-visible > rect { stroke: #898e97; stroke-dasharray: 2 3; }
 </style>

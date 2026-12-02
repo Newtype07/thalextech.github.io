@@ -21,6 +21,7 @@ import {
   fetchOptionChain,
   fetchLiveQuotes,
   fetchHistoricalQuotes,
+  historicalQuoteWindow,
   HISTORY_LIMIT,
 } from "./market-data.js";
 import { buildCurrentSeries, buildHistoricalSeries, rankCurrentCurve, selectLiveQuotes, SLICES } from "./volatility.js";
@@ -43,6 +44,9 @@ const coneCurrent = computed(() => buildCurrentSeries(live.value, "atm"));
 const volatilityView = ref("iv");
 const expiries = ref([]),
   referenceTime = ref(null);
+const historyWindow = computed(() => Number.isFinite(referenceTime.value)
+  ? historicalQuoteWindow(referenceTime.value)
+  : null);
 const showRealized = ref(true);
 const chartStyle = ref("scatter");
 const snapshotResolution = ref("weekly");
@@ -366,6 +370,7 @@ onBeforeUnmount(() => {
           :current="series.current"
           :expiries="expiries"
           :history="series.history"
+          :history-window="historyWindow"
           :snapshots="snapshots"
           :chart-style="chartStyle"
           :snapshot-resolution="chartStyle === 'lines' ? snapshotResolution : ''"

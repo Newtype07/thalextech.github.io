@@ -4,7 +4,7 @@ import VolatilityConeChart from "./VolatilityConeChart.vue";
 import StyledSelectMenu from "../../../../lib/components/StyledSelectMenu.vue";
 import ScreenshotActions from "../../../../lib/components/ScreenshotActions.vue";
 import { copyRenderedChartToClipboard } from "../../../../lib/export-png.js";
-import { buildVolatilityCone, CONE_LOOKBACKS } from "../volatility-cone.js";
+import { buildVolatilityCone, CONE_LOOKBACKS, CONE_TENORS, dailyConeHistory } from "../volatility-cone.js";
 import { loadVolatilityConeData } from "../volatility-cone-data.js";
 
 const props = defineProps({ asset: String, current: { type: Array, default: () => [] }, asOf: Number, active: Boolean });
@@ -43,12 +43,17 @@ async function load() {
 }
 watch(() => props.asset, load, { immediate: true });
 onBeforeUnmount(() => controller?.abort());
+const chartTenors = CONE_TENORS.filter(tenor => tenor >= 7);
+const asOf = computed(() => props.asOf ?? historyAsOf.value);
 const chartPoints = computed(() => buildVolatilityCone({
   data: data.value,
   current: props.current,
-  asOf: props.asOf ?? historyAsOf.value,
+  asOf: asOf.value,
   lookback: lookback.value,
-}).points.filter(point => point.tenorDays >= 7));
+}).points.filter(point => chartTenors.includes(point.tenorDays)));
+const dailyHistory = computed(() => dailyConeHistory({
+  data: data.value, asOf: asOf.value, lookback: lookback.value, tenors: chartTenors,
+}));
 const chart = ref(null);
 function exportCone(options) {
   const period = CONE_LOOKBACKS.find(option => option.value === lookback.value);
@@ -80,7 +85,8 @@ const copyCone = () => copyRenderedChartToClipboard(exportCone);
     <div id="cone-chart-panel" role="tabpanel" :aria-labelledby="`cone-tab-${selectedView}`">
       <p v-if="loading" role="status">Loading Parquet volatility history…</p>
       <p v-else-if="error" role="alert">{{ error }}</p>
-      <VolatilityConeChart v-else-if="data" ref="chart" :points="chartPoints" :view="selectedView" />
+      <VolatilityConeChart v-else-if="data" ref="chart" :points="chartPoints"
+        :snapshots="dailyHistory[selectedView]" :view="selectedView" />
     </div>
   </section>
 </template>

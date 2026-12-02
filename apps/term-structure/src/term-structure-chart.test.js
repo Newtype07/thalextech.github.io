@@ -42,6 +42,7 @@ test("sparse history renders selected stages, separates labels and preserves mis
     ]).flat();
     const state = reactive({
       current: [], expiries, history, chartStyle: "lines", view: "iv", asset: "BTC",
+      historyWindow: { from: end - 28 * 86400, end },
       sliceLabel: "ATM", snapshotResolution: "monthly",
       snapshots: buildTermSnapshots(history, expiries, end, "monthly"),
     });
@@ -84,6 +85,20 @@ test("sparse history renders selected stages, separates labels and preserves mis
     await nextTick();
     const cloud = root.querySelector(".history-cloud");
     assert.equal(cloud.querySelectorAll("circle").length, history.length);
+    const dots = [...cloud.querySelectorAll("circle")];
+    for (const [index, color, alpha] of [[0, "rgb(38, 50, 63)", 0.20],
+      [28, "rgb(111, 159, 216)", 0.38], [56, "rgb(255, 255, 255)", 0.56]]) {
+      for (const dot of dots.slice(index, index + 2)) {
+        assert.equal(dot.getAttribute("fill"), color);
+        assert.equal(Number(dot.getAttribute("fill-opacity")), alpha);
+      }
+    }
+    const expiryAxisY = Number(root.querySelector(".expiry-ticks").getAttribute("transform").match(/,(\d+)\)/)[1]);
+    assert.ok(dots.every(dot => Number(dot.getAttribute("cy")) <= expiryAxisY - 18));
+    state.historyWindow = { from: end - 28 * 86400, end: end + 28 * 86400 };
+    await nextTick();
+    assert.equal(dots.at(-1).getAttribute("fill"), "rgb(111, 159, 216)",
+      "the regrouped window recolors existing dots without changing the observations");
     assert.deepEqual([...root.querySelectorAll(".curve-endpoints text")].map(node => node.textContent),
       ["Forward vol 60.0%", "RV 48.0%"]);
     assert.equal(root.querySelectorAll(".vol-ticks .domain, .expiry-ticks .domain").length, 0,

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { coneWindow, CONE_TENORS, constantTenorIv, impliedConeHistory, realizedConeHistory, buildVolatilityCone } from "./volatility-cone.js";
+import { coneWindow, CONE_TENORS, constantTenorIv, impliedConeHistory, realizedConeHistory, buildVolatilityCone, dailyConeHistory } from "./volatility-cone.js";
 import { hourlyVariance } from "./realized-volatility.js";
 import { buildHistoricalSeries } from "./volatility.js";
 import { loadVolatilityConeData } from "./volatility-cone-data.js";
@@ -9,6 +9,21 @@ const DAY = 86400, HOUR = 3600;
 const ts = Date.UTC(2026, 10, 8) / 1000;
 const bar = t => ({ ts: t, open: 100, high: 102, low: 98, close: 101 });
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10, `${actual} ≈ ${expected}`);
+
+test("ghost curves use each UTC close in the lookback and preserve missing tenors", () => {
+  const end = ts + 4 * HOUR;
+  const implied = Array.from({ length: 365 }, (_, i) => ({ ts: ts - i * DAY, tenorDays: 7, iv: 0.5 }));
+  implied.push({ ts, tenorDays: 30, iv: 0.4 }, { ts: ts + HOUR, tenorDays: 14, iv: 0.45 });
+  const getHistory = lookback => dailyConeHistory({ data: { implied }, asOf: end, lookback, tenors: [7, 14, 30] });
+  const year = getHistory("1y");
+  assert.equal(year.implied.length, 365);
+  assert.equal(year.implied[0].ts, ts - 364 * DAY);
+  assert.deepEqual(year.implied.at(-1), {
+    ts, recency: 1, points: [{ tenor: 7, iv: 0.5 }, { tenor: 14, iv: undefined }, { tenor: 30, iv: 0.4 }],
+  });
+  assert.deepEqual(year.realized, []);
+  assert.equal(getHistory("1m").implied.length, 31);
+});
 
 test("cone lookbacks use calendar months, hourly below 180 days and daily otherwise", () => {
   const end = Date.UTC(2026, 2, 31, 17) / 1000;
