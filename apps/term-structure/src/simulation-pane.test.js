@@ -53,6 +53,8 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     Element: window.Element,
     HTMLElement: window.HTMLElement,
     SVGElement: window.SVGElement,
+    XMLSerializer: window.XMLSerializer,
+    Image: class {},
     ResizeObserver: window.ResizeObserver,
     requestAnimationFrame: (callback) => setTimeout(callback, 0),
   };
@@ -771,12 +773,17 @@ test("shared performance UI reuses paths, inspects and exports; the released app
           coneRequests++;
           const rv = { ts: day, tenorDays: 30, iv: coin === "ETH" ? 0.55 : 0.4,
             hours: 720, count: 720, coverage: 1 };
+          const longRv = { ...rv, tenorDays: 365, iv: 0.61, hours: 8760, count: 8760 };
+          const implied = Array.from({ length: 24 }, (_, i) => ({
+            ts: day - i * 86400, tenorDays: 30, iv: i === 23 ? 6 : coin === "ETH" ? 0.7 : 0.5,
+          }));
           return { ok: true, json: async () => ({
             schema: "thalex-volatility-cone", version: 1, asset: coin, source: "backtest/source-data/thalex",
             sourceThrough: { index: day, marks: day }, tenors: CONE_TENORS,
             sampling: { shortSeconds: 3600, longSeconds: 86400, longFromDays: 180, dailyUtcHour: 0, timestampBasis: "bar-close" },
             methodology: { iv: "atm-spot-close-total-variance", rv: "garman-klass-hourly", daysPerYear: 365.25, minHourlyCoverage: 0.99 },
-            implied: [{ ts: day, tenorDays: 30, iv: coin === "ETH" ? 0.7 : 0.5 }], realized: [rv], latestRealized: [rv],
+            implied: [{ ts: day, tenorDays: 1, iv: 2 }, ...implied],
+            realized: [rv, longRv], latestRealized: [rv, longRv],
           }) };
         }
         return { ok: true, json: async () => ({ rows: [] }) };
@@ -805,6 +812,17 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     assert.equal(root().querySelector(".sim-performance"), null, "simulation does not mount in the released app");
     assert.ok(root().querySelector("#panel-curve"));
     assert.ok(viewControls.querySelector("#volatility-view"), "term structure controls are below the main toolbar");
+    button("Lines").click();
+    await settle();
+    const snapshotPeriod = viewControls.querySelector("#snapshot-resolution");
+    assert.equal(snapshotPeriod.querySelector(".pillValue").textContent, "Week · hourly curves");
+    snapshotPeriod.click();
+    await settle();
+    assert.deepEqual([...window.document.querySelectorAll("#snapshot-resolution-menu [role=option]")]
+      .map(option => option.textContent.trim()), ["Day · hourly curves", "Week · hourly curves"]);
+    snapshotPeriod.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    button("Scatter").click();
+    await settle();
     assert.equal(root().querySelector("#panel-curve details, #panel-curve .chart-sources"), null);
     assert.ok(root().querySelector('.topBar button[aria-label="Save PNG"]'));
     assert.ok(root().querySelector('.topBar button[aria-label="Copy image to clipboard"]'));
@@ -814,19 +832,56 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(button("Volatility cone").getAttribute("aria-selected"), "true");
     assert.equal(root().querySelector("#panel-curve").style.display, "none");
-    assert.equal(root().querySelectorAll("#panel-cone svg").length, 2);
-    for (const chart of root().querySelectorAll("#panel-cone svg")) {
-      assert.deepEqual([...chart.querySelectorAll("path[data-percentile]")].map(path => path.dataset.percentile),
-        ["P10", "P25", "P75", "P90"]);
-      assert.deepEqual([...chart.querySelectorAll(".coneEndLabel")].slice(0, 6)
-        .map(label => label.textContent.replace(/ [\d.]+%$/, "")),
-        ["P10", "P25", "P75", "P90", "Median", "Average"]);
-    }
-    assert.match(root().querySelector("#panel-cone svg[aria-label^='Realized volatility']").textContent, /Latest RV 40\.0%/);
+    const coneIvTab = viewControls.querySelector("#cone-tab-implied");
+    const coneRvTab = viewControls.querySelector("#cone-tab-realized");
+    const coneChart = () => {
+      assert.equal(root().querySelectorAll("#panel-cone svg").length, 1);
+      assert.equal(root().querySelectorAll("#panel-cone .conePlot").length, 1);
+      const chart = root().querySelector("#panel-cone .conePlot");
+      const ticks = [...chart.querySelectorAll(".tick")].map(tick => tick.textContent);
+      assert.equal(ticks.find(tick => tick.endsWith("D")), "7D");
+      const volTicks = ticks.filter(tick => tick.endsWith("%"));
+      assert.ok(volTicks.length > 0 && volTicks.every(tick => parseFloat(tick) < 100),
+        "historical extremes do not stretch the shared volatility scale");
+      const bands = [...chart.querySelectorAll("path[data-percentile-band]")];
+      assert.deepEqual(bands.map(path => path.dataset.percentileBand), ["P5–P95", "P10–P90", "P25–P75"]);
+      assert.ok(bands.every(path => /Z$/.test(path.getAttribute("d")) &&
+        Number(path.getAttribute("fill-opacity")) > 0 && Number(path.getAttribute("fill-opacity")) < 1));
+      assert.equal(chart.querySelector(".coneReadoutTenor, .coneEndLabel"), null);
+      return chart;
+    };
+    assert.equal(coneIvTab.getAttribute("aria-selected"), "true");
+    const ivChart = coneChart();
+    assert.match(ivChart.querySelector(".coneObservation").getAttribute("aria-label"),
+      /Historical range 50\.00% to 600\.00%\. P5–P95 50\.00% to 50\.00%/);
+    assert.equal(ivChart.querySelector(".coneRangeTicks"), null);
+    assert.doesNotMatch(ivChart.textContent, /365D/);
+    const ivVolTicks = [...ivChart.querySelectorAll(".tick")].map(tick => tick.textContent).filter(tick => tick.endsWith("%"));
+    assert.ok(ivVolTicks.every(tick => parseFloat(tick) < 70), "an extreme average does not expand the plot");
+    assert.equal(toolbar.querySelector('button[aria-label="Copy image to clipboard"]').disabled, false);
+    toolbar.querySelector('button[aria-label="Save PNG"]').click();
+    const coneSvg = await blobs.at(-1).text();
+    assert.match(coneSvg, /BTC · IV volatility cone · 1 year/);
+    assert.match(coneSvg, /Implied volatility/);
+    assert.match(coneSvg, /data-percentile-band="P5–P95"/);
+    assert.match(coneSvg, /class="tick"[^>]*>\d+%/);
+    assert.doesNotMatch(coneSvg, /Realized volatility|coneHitArea/);
     assert.equal(root().querySelector("#panel-cone table"), null);
-    assert.match(root().querySelector("#panel-cone .coneObservation[aria-label*='Historical range']").getAttribute("aria-label"), /50.00%/);
-    assert.match(root().querySelector("#panel-cone svg[aria-label^='Realized volatility'] .coneObservation").getAttribute("aria-label"), /40.00%/);
-    assert.equal(coneRequests, 1);
+    coneIvTab.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await settle();
+    assert.equal(coneRvTab.getAttribute("aria-selected"), "true");
+    const rvChart = coneChart();
+    assert.deepEqual([...rvChart.querySelectorAll(".tick")].map(tick => tick.textContent).filter(tick => tick.endsWith("%")), ivVolTicks);
+    assert.match(rvChart.textContent, /365D/);
+    assert.match(rvChart.querySelector(".coneObservation").getAttribute("aria-label"), /Latest 40\.00%/);
+    assert.ok(rvChart.querySelector('.coneObservation[aria-label^="365D · Latest 61.00%"]'),
+      "the longer RV observation is still plotted");
+    toolbar.querySelector('button[aria-label="Save PNG"]').click();
+    const rvSvg = await blobs.at(-1).text();
+    assert.match(rvSvg, /BTC · RV volatility cone · 1 year/);
+    assert.match(rvSvg, /Realized volatility/);
+    assert.doesNotMatch(rvSvg, /Implied volatility/);
+    assert.equal(coneRequests, 1, "switching cone tabs reuses the loaded sample");
     const selectToolbarOption = async (id, value) => {
       viewControls.querySelector(`#${id}`).click();
       await settle();
@@ -845,6 +900,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     await settle();
     assert.equal(coneRequests, 1, "returning to the cone preserves its loaded sample");
     assert.equal(viewControls.querySelector("#cone-lookback .pillValue").textContent, "1 month");
+    assert.equal(viewControls.querySelector("#cone-tab-realized").getAttribute("aria-selected"), "true");
     button("IV − RV").click();
     await settle();
     assert.equal(ivRvRequests, 1);
@@ -909,7 +965,10 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     assert.equal(button("ETH").getAttribute("aria-pressed"), "true");
     assert.equal(coneRequests, 2, "asset switching loads its own Parquet cone");
     assert.equal(ivRvRequests, 3, "asset switching loads its own IV/RV history");
-    assert.match(root().querySelector("#panel-cone .coneObservation[aria-label*='Historical range']").getAttribute("aria-label"), /70.00%/);
+    assert.match(coneChart().querySelector(".coneObservation").getAttribute("aria-label"), /55.00%/);
+    viewControls.querySelector("#cone-tab-implied").click();
+    await settle();
+    assert.match(coneChart().querySelector(".coneObservation").getAttribute("aria-label"), /70.00%/);
     assert.equal(root().querySelector("#panel-simulate"), null, "asset switching cannot expose simulation");
     app.unmount();
 

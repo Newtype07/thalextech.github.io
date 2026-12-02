@@ -43,8 +43,8 @@ body {
   background: var(--color-bg);
 }
 
-.toolbar [aria-selected="true"] { color: #f0f1f3; }
-.toolbarGroup[role="tablist"] { border-inline-start: 1px solid var(--color-border-subtle); padding-inline-start: 12px; }
+.segment[aria-selected="true"] { color: #f0f1f3; }
+.toolbar .toolbarGroup[role="tablist"] { border-inline-start: 1px solid var(--color-border-subtle); padding-inline-start: 12px; }
 .viewToolbar {
   position: relative;
   z-index: 20;

@@ -45,7 +45,8 @@ const expiries = ref([]),
   referenceTime = ref(null);
 const showRealized = ref(true);
 const chartStyle = ref("scatter");
-const snapshotResolution = ref("monthly");
+const snapshotResolution = ref("weekly");
+const snapshotOptions = SNAPSHOT_RESOLUTIONS.filter(option => option.value !== "monthly");
 const indexBars = shallowRef([]),
   coverage = ref(null);
 const live = shallowRef([]),
@@ -326,15 +327,15 @@ onBeforeUnmount(() => {
             :aria-selected="activeTab === tab.value" :aria-controls="`panel-${tab.value}`"
             @click="activeTab = tab.value">{{ tab.label }}</button>
         </div>
-        <div v-if="activeTab !== 'iv-rv'" class="toolbarActions">
-          <button class="segment" type="button" :title="fetchDetails" @click="load()">
+        <div class="toolbarActions">
+          <button v-if="activeTab !== 'iv-rv'" class="segment" type="button" :title="fetchDetails" @click="load()">
             {{ fetching ? "Restart fetch" : "Refresh" }}
           </button>
           <ScreenshotActions v-if="activeTab === 'curve'" toolbar
             :disabled="!chart || (!series.current.length && !series.history.length)"
             :save="() => chart.exportPng()" :copy="copyCurveImage" />
+          <div v-else id="term-view-actions" class="toolbarGroup"></div>
         </div>
-        <div v-else id="term-view-actions" class="toolbarActions"></div>
       </div>
     </header>
 
@@ -347,7 +348,7 @@ onBeforeUnmount(() => {
           <button type="button" class="segment" :aria-pressed="chartStyle === 'lines'" @click="chartStyle = 'lines'">Lines</button>
         </div>
         <StyledSelectMenu v-if="chartStyle === 'lines'" id="snapshot-resolution" v-model="snapshotResolution"
-          toolbar label="Period" :options="SNAPSHOT_RESOLUTIONS" />
+          toolbar label="Period" :options="snapshotOptions" />
         <template v-else>
           <StyledSelectMenu id="source" v-model="source" toolbar label="Source"
             :options="[{ value: 'mark', label: 'Live marks' }, { value: 'book', label: 'Book midpoint', menuLabel: 'Book midpoint / mark fallback' }]" />
