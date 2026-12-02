@@ -26,6 +26,7 @@ import {
   fetchInstruments,
   fetchLatestIndexPrice,
   fetchMarkHistory,
+  InvalidHistoryResponseError,
 } from "../../../lib/thalex.js";
 
 const RESOLUTION_CONFIG = {
@@ -104,6 +105,7 @@ const settingsOpen = ref(false);
 const isInitializing = ref(true);
 let prefetchedIndexForInitialLoad = null;
 let loadRequestId = 0;
+let pendingStrikeRetry = null;
 let maxPointsDebounceTimer = null;
 
 const maturityFormatter = new Intl.DateTimeFormat("en-US", {
@@ -326,6 +328,12 @@ const optionStrikes = computed(() => {
     .sort((a, b) => a - b)
     .map(strike => ({ value: String(strike), label: strikeFormatter.format(strike) }));
 });
+
+function getNextHigherStrike(strike) {
+  return optionStrikes.value.find((option) => Number(option.value) > Number(strike))?.value;
+}
+
+const noHigherStrikeMessage = "No higher strike with option history is available for this maturity. Select a strike to continue.";
 
 const selectedCallInstrument = computed(() => {
   const maturityTs = selectedMaturityTs.value;
@@ -719,7 +727,7 @@ async function loadAllMaturities() {
   }
 }
 
-async function load({ callInstrument, putInstrument }) {
+async function load({ callInstrument, putInstrument, allowStrikeFallback }) {
   if (!callInstrument && !putInstrument) return;
   const requestId = ++loadRequestId;
 
@@ -744,6 +752,22 @@ async function load({ callInstrument, putInstrument }) {
     const callName = callInstrument?.instrument_name || "";
     const putName = putInstrument?.instrument_name || "";
 
+    const loadMark = async (instrument_name) => {
+      if (!instrument_name) return [];
+      try {
+        return await fetchMarkHistory({
+          instrument_name,
+          resolution,
+          from,
+          to,
+          count: maxPointsToFetch.value,
+        });
+      } catch (error) {
+        if (allowStrikeFallback && error instanceof InvalidHistoryResponseError) return [];
+        throw error;
+      }
+    };
+
     const indexPromise = prefetchedIndex
       ? Promise.resolve(prefetchedIndex)
       : fetchChartIndexHistory({
@@ -756,27 +780,19 @@ async function load({ callInstrument, putInstrument }) {
 
     const [mainIndex, callMark, putMark] = await Promise.all([
       indexPromise,
-      callName
-        ? fetchMarkHistory({
-            instrument_name: callName,
-            resolution,
-            from,
-            to,
-            count: maxPointsToFetch.value,
-          })
-        : Promise.resolve([]),
-      putName
-        ? fetchMarkHistory({
-            instrument_name: putName,
-            resolution,
-            from,
-            to,
-            count: maxPointsToFetch.value,
-          })
-        : Promise.resolve([]),
+      loadMark(callName),
+      loadMark(putName),
     ]);
 
     if (requestId !== loadRequestId) return;
+
+    if (allowStrikeFallback && (!callMark.length || !putMark.length)) {
+      const higherStrike = getNextHigherStrike(ui.optionStrike);
+      if (!higherStrike) throw new Error(noHigherStrikeMessage);
+      pendingStrikeRetry = { maturity: ui.optionMaturity, strike: higherStrike };
+      ui.optionStrike = higherStrike;
+      return;
+    }
 
     data.index[ui.resolutionKey] = mainIndex || [];
     data.callMark[ui.resolutionKey] = callMark || [];
@@ -1003,33 +1019,22 @@ watch(
 );
 
 watch(
-  () => ui.optionMaturity,
-  () => {
+  [() => ui.optionMaturity, optionStrikes],
+  ([maturity, strikes], [previousMaturity]) => {
     if (isInitializing.value) return;
-    const strikes = optionStrikes.value;
-    if (!strikes.length) {
-      ui.optionStrike = "";
-      return;
-    }
-    if (strikes.some(strike => strike.value === ui.optionStrike)) return;
-    const latestIndexClose = getLatestIndexClose(data.index[ui.resolutionKey] || []);
-    ui.optionStrike = getClosestStrikeValue(strikes, latestIndexClose);
-  },
-);
-
-watch(
-  optionStrikes,
-  (strikes) => {
-    if (isInitializing.value) return;
-    if (!strikes.length) {
-      ui.optionStrike = "";
-      return;
-    }
     if (strikes.some((strike) => strike.value === ui.optionStrike)) return;
+    if (maturity !== previousMaturity && ui.optionStrike && !isAllMaturities.value) {
+      const higherStrike = getNextHigherStrike(ui.optionStrike);
+      if (higherStrike) ui.optionStrike = higherStrike;
+      return;
+    }
+    if (!strikes.length) {
+      ui.optionStrike = "";
+      return;
+    }
     const latestIndexClose = getLatestIndexClose(data.index[ui.resolutionKey] || []);
     ui.optionStrike = getClosestStrikeValue(strikes, latestIndexClose);
   },
-  { immediate: true },
 );
 
 watch(
@@ -1040,15 +1045,30 @@ watch(
     ui.optionStrike,
     maxPointsToFetch.value,
   ],
-  async () => {
+  async ([, , maturity, strike], [, , previousMaturity, previousStrike]) => {
+    const allowStrikeFallback = Boolean(
+      (maturity !== previousMaturity && previousStrike) ||
+      (pendingStrikeRetry?.maturity === maturity && pendingStrikeRetry?.strike === strike),
+    );
+    pendingStrikeRetry = null;
+
     if (isAllMaturities.value) {
       await loadAllMaturities();
       return;
     }
     const callInstrument = selectedCallInstrument.value;
     const putInstrument = selectedPutInstrument.value;
-    if (!callInstrument && !putInstrument) return;
-    await load({ callInstrument, putInstrument });
+    if (!callInstrument && !putInstrument) {
+      if (allowStrikeFallback && maturity && strike) {
+        loadRequestId += 1;
+        ui.loading = false;
+        ui.error = noHigherStrikeMessage;
+        data.callMark = {};
+        data.putMark = {};
+      }
+      return;
+    }
+    await load({ callInstrument, putInstrument, allowStrikeFallback });
   },
   { immediate: false },
 );

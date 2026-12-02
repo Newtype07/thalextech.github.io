@@ -45,13 +45,17 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       return "blob:chart-export";
     });
     t.mock.method(Date, "now", () => history.observations.at(-1).ts * 1000);
+    const nextExpiry = history.legs[0].expiry + 21 * 86400;
+    const nextPairs = [80000, 81000, 81500, 82000, 84000].flatMap(strike => history.legs.map(leg => ({
+      ...leg, strike, expiry: nextExpiry, name: `${leg.name}-next-${strike}`,
+    })));
     t.mock.method(globalThis, "fetch", async input => {
       const url = new URL(input);
       let result;
       if (url.pathname.endsWith("/instruments")) {
         const fartherPair = history.legs.map(leg => ({ ...leg, strike: 85800, name: `${leg.name}-85800` }));
         const unpairedCall = { ...history.legs[0], strike: 83000, name: "unpaired-call" };
-        result = [...history.legs, ...fartherPair, unpairedCall].map(leg => ({
+        result = [...history.legs, ...fartherPair, unpairedCall, ...nextPairs].map(leg => ({
           instrument_name: leg.name, type: "option", underlying: "BTCUSD",
           strike_price: leg.strike, expiration_timestamp: leg.expiry, option_type: leg.type,
           create_time: history.observations[0].ts - 86400 }));
@@ -61,10 +65,17 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
           : history.observations.map(point => [point.ts, point.spot, point.spot, point.spot, point.spot]);
         result = { index };
       } else if (url.pathname.endsWith("/mark_price_historical_data")) {
-        const leg = history.legs.findIndex(item => item.name === url.searchParams.get("instrument_name"));
-        assert.ok(leg >= 0, "only selected fixture legs are requested");
-        result = { mark: history.observations.map(point => [point.ts,
-          ...Array(4).fill(point.marks[leg]), ...Array(4).fill(point.reportedIvs[leg])]) };
+        const instrument = url.searchParams.get("instrument_name");
+        if (instrument.endsWith("-next-81000")) {
+          result = { mark: null };
+        } else if (instrument.endsWith("-next-81500")) {
+          result = { mark: [] };
+        } else {
+          const leg = history.legs.findIndex(item => instrument.startsWith(item.name));
+          assert.ok(leg >= 0, "only listed fixture legs are requested");
+          result = { mark: history.observations.map(point => [point.ts,
+            ...Array(4).fill(point.marks[leg]), ...Array(4).fill(point.reportedIvs[leg])]) };
+        }
       } else {
         assert.fail(`Unexpected API request: ${url.pathname}`);
       }
@@ -226,6 +237,35 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     window.document.querySelector(".chartWrap").click();
     await settle();
     assert.equal(window.document.querySelector(".pnlPane"), null, "clicking the background closes attribution");
+
+    const selectMaturity = async position => {
+      window.document.querySelector("#option-maturity").click();
+      await settle();
+      window.document.querySelector(`#option-maturity-menu button:${position}-child`).click();
+      await settle();
+    };
+    const selectedStrike = () => window.document.querySelector("#option-strike .pillValue")?.textContent.trim();
+    const chartError = () => window.document.querySelector(".topBar .error")?.textContent;
+
+    await selectMaturity("last");
+    assert.equal(chartError(), undefined, "malformed and empty mark histories recover during a maturity switch");
+    assert.equal(selectedStrike(), "82,000", "the nearest higher strike with history is selected");
+    assert.ok(window.document.querySelector("circle.main-point"), "the replacement strike has plotted history");
+
+    await selectMaturity("first");
+    assert.equal(chartError(), undefined, "switching from an unlisted strike succeeds");
+    assert.equal(selectedStrike(), "85,800", "unlisted 82,000 advances to 85,800 even though 81,000 is closer");
+
+    await selectMaturity("last");
+    assert.match(chartError(), /No higher strike with option history is available/);
+    assert.equal(window.document.querySelector("circle.main-point"), null, "an older maturity's marks are cleared");
+
+    window.document.querySelector("#option-strike").click();
+    await settle();
+    window.document.querySelector("#option-strike-menu button:last-child").click();
+    await settle();
+    assert.equal(chartError(), undefined, "a manual strike selection recovers when all strikes are lower");
+    assert.equal(selectedStrike(), "84,000");
   } finally {
     app?.unmount();
     await window.happyDOM.close();
