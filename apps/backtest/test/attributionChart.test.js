@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAttributionChart, buildDailyAttributionPoints } from '../src/lib/attributionChart.js';
+import { buildAttributionChart, buildDailyAttributionPoints, buildOrderedDailyAttribution } from '../src/lib/attributionChart.js';
 import { buildDailyPnlRows } from '../src/lib/dailyPnl.js';
 test('strategy index uses PnL on notional while underlying index uses price returns', () => {
   const rows = [
@@ -42,24 +42,24 @@ test('identically zero rows and numerical noise are hidden, without hiding nonze
 });
 
 
-test('order metrics use the matching cycle’s actual price return and annualized IV minus RV', async () => {
+test('order metrics use the matching cycle’s actual price return and entry IV minus trailing RV', async () => {
   const { enrichAttributionCycles } = await import('../src/lib/attributionChart.js');
   const result = enrichAttributionCycles([{ entryTs: 10, exitTs: 20 }, { entryTs: 30, exitTs: 40 }], [{
     entryTs: 10, exitTs: 20, entryIndexPrice: 100, exitIndexPrice: 85,
-    legs: [{ entryImpliedVol: .5 }, { entryImpliedVol: .6 }], sampledRealizedVol: .65,
+    legs: [{ entryImpliedVol: .5 }, { entryImpliedVol: .6 }], sampledRealizedVol: .65, trailingSevenDayRealizedVol: .4,
   }]);
   assert.ok(Math.abs(result[0].underlyingMove + .15) < 1e-12);
-  assert.ok(Math.abs(result[0].ivRvSpread + .1) < 1e-12);
+  assert.ok(Math.abs(result[0].entryGap - .15) < 1e-12);
   assert.ok(Number.isNaN(result[1].underlyingMove));
-  assert.ok(Number.isNaN(result[1].ivRvSpread));
+  assert.ok(Number.isNaN(result[1].entryGap));
 });
 
 test('every axis view sorts whole cycles consistently and leaves missing metrics visible at the end', async () => {
   const { orderAttributionCycles } = await import('../src/lib/attributionChart.js');
   const rows = [
-    { entryTs: 3, exitTs: 4, totalPnlUsd: 20, underlyingMove: -.1, ivRvSpread: .3, gammaThetaEntryIvPnlUsd: 30 },
-    { entryTs: 1, exitTs: 2, totalPnlUsd: -10, underlyingMove: .2, ivRvSpread: -.2, gammaThetaEntryIvPnlUsd: -15 },
-    { entryTs: 5, exitTs: 6, totalPnlUsd: 10, underlyingMove: NaN, ivRvSpread: NaN, gammaThetaEntryIvPnlUsd: 5 },
+    { entryTs: 3, exitTs: 4, totalPnlUsd: 20, underlyingMove: -.1, entryGap: .3, gammaThetaEntryIvPnlUsd: 30 },
+    { entryTs: 1, exitTs: 2, totalPnlUsd: -10, underlyingMove: .2, entryGap: -.2, gammaThetaEntryIvPnlUsd: -15 },
+    { entryTs: 5, exitTs: 6, totalPnlUsd: 10, underlyingMove: NaN, entryGap: NaN, gammaThetaEntryIvPnlUsd: 5 },
   ];
   assert.deepEqual(orderAttributionCycles(rows, 'time').map(row => row.entryTs), [1, 3, 5]);
   assert.deepEqual(orderAttributionCycles(rows, 'underlying').map(row => row.entryTs), [3, 1, 5]);
@@ -75,8 +75,8 @@ test('every axis view sorts whole cycles consistently and leaves missing metrics
 test('sorted attribution starts at zero and accumulates weekly contributions in the selected order', async () => {
   const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
   const cycles = [
-    { entryTs: 1, exitTs: 2, totalPnlUsd: 7, gammaThetaEntryIvPnlUsd: 10, netDeltaEntryIvPnlUsd: -1, ivMtmPnlUsd: -2, underlyingMove: .1, ivRvSpread: .2 },
-    { entryTs: 3, exitTs: 4, totalPnlUsd: -4, gammaThetaEntryIvPnlUsd: -2, netDeltaEntryIvPnlUsd: 1, ivMtmPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
+    { entryTs: 1, exitTs: 2, totalPnlUsd: 7, gammaThetaEntryIvPnlUsd: 10, netDeltaEntryIvPnlUsd: -1, ivMtmPnlUsd: -2, underlyingMove: .1, entryGap: .2 },
+    { entryTs: 3, exitTs: 4, totalPnlUsd: -4, gammaThetaEntryIvPnlUsd: -2, netDeltaEntryIvPnlUsd: 1, ivMtmPnlUsd: -3, underlyingMove: -.1, entryGap: -.2 },
   ];
   const snapshot = structuredClone(cycles);
   for (const order of ['underlying', 'iv_rv']) {
@@ -96,9 +96,9 @@ test('sorted attribution starts at zero and accumulates weekly contributions in 
 test('cumulative ordering preserves ties and unavailable weeks in the final totals', async () => {
   const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
   const points = buildOrderedCumulativeAttribution([
-    { entryTs: 5, exitTs: 6, ivRvSpread: NaN, totalPnlUsd: 9, gammaThetaEntryIvPnlUsd: 9 },
-    { entryTs: 3, exitTs: 4, ivRvSpread: .1, totalPnlUsd: 2, gammaThetaEntryIvPnlUsd: NaN },
-    { entryTs: 1, exitTs: 2, ivRvSpread: .1, totalPnlUsd: 1, gammaThetaEntryIvPnlUsd: 1 },
+    { entryTs: 5, exitTs: 6, entryGap: NaN, totalPnlUsd: 9, gammaThetaEntryIvPnlUsd: 9 },
+    { entryTs: 3, exitTs: 4, entryGap: .1, totalPnlUsd: 2, gammaThetaEntryIvPnlUsd: NaN },
+    { entryTs: 1, exitTs: 2, entryGap: .1, totalPnlUsd: 1, gammaThetaEntryIvPnlUsd: 1 },
   ], 'iv_rv');
   assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, 1, 3, 12]);
   assert.deepEqual(points.map(point => point.cumulativeGammaThetaEntryIvPnlUsd), [0, 1, 1, 10]);
@@ -110,8 +110,8 @@ test('cumulative ordering preserves ties and unavailable weeks in the final tota
 test('Time accumulates once per completed week at its exit timestamp with the same endpoint as ranked views', async () => {
   const { buildOrderedCumulativeAttribution } = await import('../src/lib/attributionChart.js');
   const cycles = [
-    { entryTs: 30, exitTs: 40, totalPnlUsd: -4, gammaThetaEntryIvPnlUsd: -2, netDeltaEntryIvPnlUsd: 1, ivMtmPnlUsd: -3, underlyingMove: -.1, ivRvSpread: -.2 },
-    { entryTs: 10, exitTs: 20, totalPnlUsd: 7, gammaThetaEntryIvPnlUsd: 10, netDeltaEntryIvPnlUsd: -1, ivMtmPnlUsd: -2, underlyingMove: .1, ivRvSpread: .2 },
+    { entryTs: 30, exitTs: 40, totalPnlUsd: -4, gammaThetaEntryIvPnlUsd: -2, netDeltaEntryIvPnlUsd: 1, ivMtmPnlUsd: -3, underlyingMove: -.1, entryGap: -.2 },
+    { entryTs: 10, exitTs: 20, totalPnlUsd: 7, gammaThetaEntryIvPnlUsd: 10, netDeltaEntryIvPnlUsd: -1, ivMtmPnlUsd: -2, underlyingMove: .1, entryGap: .2 },
   ];
   const points = buildOrderedCumulativeAttribution(cycles, 'time');
   assert.deepEqual(points.map(point => point.ts), [10, 20, 40]);
@@ -140,6 +140,22 @@ test('composition bands add signed contributions and retain immaterial IV in the
   assert.equal(layers[2].visible, false);
   timeline[1].cumulativeIvMtmPnlUsd = 1;
   assert.equal(buildAttributionComposition(timeline)[2].visible, true);
+});
+
+test('daily IV − RV ordering uses the active trade’s entry gap', () => {
+  const day = 86_400;
+  const timeline = [
+    { ts: day, indexPrice: 100, cumulativeTotalPnlUsd: 2 },
+    { ts: day + 3600, indexPrice: 200, cumulativeTotalPnlUsd: 7 },
+    { ts: 2 * day, indexPrice: 200, cumulativeTotalPnlUsd: 3 },
+  ];
+  const cycles = [
+    { entryTs: day, exitTs: day + 7200, entryGap: .2 },
+    { entryTs: 2 * day, exitTs: 3 * day, entryGap: -.1 },
+  ];
+  const points = buildOrderedDailyAttribution(timeline, cycles, 'iv_rv');
+  assert.deepEqual(points.map(point => point.axisValue), [-.1, -.1, .2]);
+  assert.deepEqual(points.map(point => point.cumulativeTotalPnlUsd), [0, -4, 3]);
 });
 
 test('daily attribution uses the last UTC mark and matches cumulative backtest PnL', () => {

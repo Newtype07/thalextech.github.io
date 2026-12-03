@@ -2,7 +2,7 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
-import { ATTRIBUTION_ORDERS, buildDailyAttributionPoints, buildOrderedCumulativeAttribution, buildOrderedDailyAttribution, buildAttributionComposition, deltaPnlLabel } from "../lib/attributionChart.js";
+import { ATTRIBUTION_ORDERS, buildOrderedCumulativeAttribution, buildOrderedDailyAttribution, buildAttributionComposition, deltaPnlLabel } from "../lib/attributionChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { pnlTimeTicks } from "../lib/pnlTimeTicks.js";
 
@@ -82,34 +82,6 @@ function drawAttributionSeries(svg, timeline, layers, x, pointX, height, small) 
   return { y };
 }
 
-function drawEntryGap(svg, cycles, width, height) {
-  const valid = cycles.filter(row => Number.isFinite(row.entryGap) && Number.isFinite(row.totalPnlUsd));
-  const thresholds = [-0.10, 0, 0.10, 0.20];
-  const names = ["< −10", "−10 to <0", "0 to <10", "10 to <20", "≥ 20"];
-  const groups = names.map((name, index) => {
-    const trades = valid.filter(row => d3.bisectRight(thresholds, +row.entryGap.toFixed(10)) === index);
-    return { name, count: trades.length, mean: d3.mean(trades, row => row.totalPnlUsd) };
-  });
-  const label = (value, x, y, color = muted) => svg.append("text")
-    .attr("x", x).attr("y", y).attr("font-size", 12).attr("fill", color).text(value);
-  svg.attr("aria-label", "Average trade P&L by entry IV minus trailing seven-day realized volatility");
-  label("Entry IV − prior 7D RV (vol pts)", 12, 24);
-  label("Average P&L per trade (USD)", 12, 46);
-  const max = d3.max(groups, group => Math.abs(group.mean)) || 1;
-  const x = d3.scaleLinear().domain([-max, max]).range([88, width - 94]);
-  svg.append("line").attr("x1", x(0)).attr("x2", x(0)).attr("y1", 68)
-    .attr("y2", height - 60).attr("stroke", "#525761");
-  groups.forEach((group, i) => {
-    const y = 90 + i * (height - 180) / 4;
-    label(group.name, 12, y);
-    if (group.count) svg.append("rect").attr("x", Math.min(x(0), x(group.mean)))
-      .attr("y", y - 10).attr("height", 12).attr("width", Math.abs(x(group.mean) - x(0))).attr("fill", "#eeeeee");
-    label(group.count ? compactMoney(group.mean) : "—", width - 84, y, "#eeeeee");
-    label(group.count + (group.count === 1 ? " trade" : " trades"), width - 84, y + 17);
-  });
-  if (valid.length < cycles.length) label((cycles.length - valid.length) + " trades with incomplete data excluded", 12, height - 14);
-}
-
 function draw() {
   const host = chartRef.value;
   if (!host) return;
@@ -126,10 +98,6 @@ function draw() {
   const svg = d3.select(host).append("svg").attr("viewBox", `0 0 ${width} ${height}`)
     .attr("width", "100%").attr("height", "100%").attr("font-family", FONT)
     .attr("role", "img");
-  if (!daily && ordering.value === "iv_rv") {
-    drawEntryGap(svg, props.cycleRows, width, height);
-    return;
-  }
   const points = daily
     ? buildOrderedDailyAttribution(props.rows, props.cycleRows, ordering.value)
     : buildOrderedCumulativeAttribution(props.cycleRows, ordering.value);
@@ -215,7 +183,7 @@ defineExpose({ exportPng });
       <span class="orderLabel">Order</span>
       <button v-for="option in ATTRIBUTION_ORDERS" :key="option.value" type="button"
         :class="{ active: order === option.value }" :aria-pressed="order === option.value"
-        :title="option.value === 'iv_rv' ? 'Entry IV minus hedge-sampled realized volatility, both annualized' : undefined"
+        :title="option.value === 'iv_rv' ? 'Entry IV minus annualized realized volatility over the seven days ending at entry' : undefined"
         @click="order = option.value">{{ option.label }}</button>
     </div>
     <div ref="exportContainerRef" class="greekChart">
