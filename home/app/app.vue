@@ -1,19 +1,19 @@
 <script lang="ts" setup>
 const APP_ORDER = [
+  "Combo PnL",
+  "Term Structure",
+  "Skew",
+  "Payoff",
   "Backtest",
   "Simulator",
-  "Combo PnL",
   "Straddle",
   "Target",
-  "Payoff",
   "Greeks",
   "Option PnL",
   "Break Even",
   "Dollar Bars",
   "Roll PnL",
   "Basis",
-  "Term Structure",
-  "Skew",
   "Subjective Valuation",
 ];
 
