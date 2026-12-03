@@ -1,27 +1,22 @@
 <script setup>
 import * as d3 from "d3";
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
-import { HISTORY_VIEWS } from "../skew-timeseries.js";
-import { skewTimeSeriesPath, TENOR_COLORS, tenorLegendLabel } from "./skew-curve.js";
+import { skewDateTicks, skewExtrema, skewTimeSeriesPath, TENOR_COLORS, tenorLegendLabel } from "./skew-curve.js";
 const props = defineProps({
   data: { type: Object, required: true },
-  tenors: { type: Array, default: () => [] },
   visibleTenors: { type: Array, default: () => [] },
-  history: { type: Array, default: () => [] },
   indexPoints: { type: Array, default: () => [] },
   showIndex: Boolean,
   resolution: { type: String, default: "3m" },
   asset: String, deltaLabel: String,
-  snapshotTime: Number, snapshotEnd: Number, loading: Boolean,
+  loading: Boolean,
 });
-const emit = defineEmits(["toggle-tenor"]);
 const svgRef = ref(null), tooltipVisible = ref(false), tooltipText = ref(""), tooltipStyle = ref({});
-const W = 1440, H = 760;
-const baseMargin = { top: 88, right: 30, bottom: 118, left: 105 };
+const clipId = `skew-time-${useId()}`;
 const stamp = d3.utcFormat("%d %b %Y %H:%M UTC");
 const signed = value => `${d3.format("+.2f")(value * 100)} vol pts`;
-let hideTimer;
+let hideTimer, resizeObserver;
 function keepTooltip() { clearTimeout(hideTimer); }
 function hideTooltip(immediate = false) {
   clearTimeout(hideTimer);
@@ -42,113 +37,69 @@ function showTooltip(event, text) {
   };
   tooltipText.value = text; tooltipVisible.value = true;
 }
-function sourceDetails() {
-  const range = (start, end) => Number.isFinite(start) && Number.isFinite(end)
-    ? `${stamp(new Date(start * 1000))} — ${stamp(new Date(end * 1000))}` : "Unavailable";
-  const spec = HISTORY_VIEWS.find(item => item.value === props.resolution);
-  return ["Constant-maturity, constant-delta skew", range(...d3.extent(props.history, p => p.ts)),
-    "Thalex · Parquet closing mark IV with API tail updates · separate-wing total-variance interpolation",
-    "", `${spec.label} · ${spec.sampling}`, "Historical values: call IV − put IV, at the same UTC close.",
-    "", "Latest live quote collection", range(props.snapshotTime, props.snapshotEnd), "Live marks",
-  ].join("\n");
-}
 function draw() {
   if (!svgRef.value) return;
-  const margin = { ...baseMargin, right: props.showIndex ? 115 : baseMargin.right };
+  const host = svgRef.value.parentElement;
+  const W = Math.max(360, host.clientWidth || 1200);
+  const H = host.clientHeight || 620;
+  const margin = { top: 42, right: 24, bottom: 44, left: 24 };
+  const plotRight = W - margin.right, plotBottom = H - margin.bottom;
   hideTooltip(true);
   const svg = d3.select(svgRef.value);
   svg.selectAll("*").remove();
-  svg.attr("viewBox", `0 0 ${W} ${H}`).attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif');
-  svg.append("rect").attr("width", W).attr("height", H).attr("fill", "#0a0b0e");
-  svg.append("text").attr("x", W / 2).attr("y", 43).attr("text-anchor", "middle")
-    .attr("fill", "#f2f2f4").attr("font-size", 23).attr("font-weight", 550)
-    .text(`${props.asset} ${props.deltaLabel.replace("Δ", "")} Delta Skew`);
-  svg.append("text").attr("x", W / 2).attr("y", 67).attr("text-anchor", "middle")
-    .attr("fill", "#777b83").attr("font-size", 11).attr("tabindex", 0)
-    .attr("aria-label", "View skew sources and calculation")
-    .on("mouseenter focus", event => showTooltip(event, sourceDetails()))
-    .on("mouseleave blur", () => hideTooltip())
-    .on("keydown", event => { if (event.key === "Escape") hideTooltip(true); })
-    .text("Call IV − put IV · Constant maturity · UTC");
-
-  const legendWidth = props.tenors.length * 86;
-  const legend = svg.append("g").attr("class", "tenor-legend")
-    .attr("transform", `translate(${(W - legendWidth) / 2},${H - 40})`)
-    .selectAll("g").data(props.tenors).join("g")
-    .attr("class", "tenor-legend-item").attr("transform", (_, i) => `translate(${i * 86},0)`)
-    .attr("role", "button").attr("tabindex", 0)
-    .attr("aria-label", tenor => `Toggle ${tenorLegendLabel(tenor)} tenor`)
-    .attr("aria-pressed", tenor => props.visibleTenors.includes(tenor))
-    .attr("opacity", tenor => props.visibleTenors.includes(tenor) ? 1 : 0.28)
-    .style("cursor", "pointer")
-    .on("click", (_, tenor) => emit("toggle-tenor", tenor))
-    .on("keydown", (event, tenor) => {
-      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); emit("toggle-tenor", tenor); }
-    });
-  legend.append("rect").attr("x", -5).attr("y", -18).attr("width", 82).attr("height", 30).attr("fill", "transparent");
-  legend.append("line").attr("x1", 0).attr("x2", 22).attr("y1", -5).attr("y2", -5)
-    .attr("stroke", tenor => TENOR_COLORS[tenor]).attr("stroke-width", 2);
-  legend.append("text").attr("x", 30).attr("fill", "#e8eaed").attr("font-size", 15)
-    .text(tenorLegendLabel);
-  svg.append("text").attr("data-export-omit", "").attr("x", W / 2).attr("y", H - 13)
-    .attr("text-anchor", "middle").attr("fill", "#666b74").attr("font-size", 10)
-    .text("Click a tenor to show or hide it");
+  svg.attr("viewBox", `0 0 ${W} ${H}`).style("min-width", `${W}px`)
+    .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif');
+  svg.append("rect").attr("width", W).attr("height", H).attr("fill", "#000");
 
   const visible = props.data.series.filter(s => props.visibleTenors.includes(s.tenorDays));
   const points = visible.flatMap(s => s.points.filter(Boolean));
   if (!points.length || !props.data.timestamps.length) {
     svg.append("text").attr("x", W / 2).attr("y", H / 2).attr("text-anchor", "middle")
       .attr("fill", "#777b83").attr("font-size", 15)
-      .text(!props.visibleTenors.length ? "Select a tenor below" : props.loading ? "Loading skew history…" : "No observations available for this history window.");
+      .text(!props.visibleTenors.length ? "Select a tenor" : props.loading ? "Loading skew history…" : "No observations available for this history window.");
     return;
   }
   let from = props.data.from, to = props.data.to;
   if (from === to) { from -= 1800; to += 1800; }
-  const x = d3.scaleUtc([new Date(from * 1000), new Date(to * 1000)], [margin.left, W - margin.right]);
+  const x = d3.scaleUtc([new Date(from * 1000), new Date(to * 1000)], [margin.left, plotRight]);
   const xPosition = ts => x(new Date(ts * 1000));
   const [lo, hi] = d3.extent([0, ...points.map(p => p.skew)]);
   const pad = Math.max((hi - lo) * 0.12, 0.005);
-  const y = d3.scaleLinear([lo - pad, hi + pad], [H - margin.bottom, margin.top]).nice(7);
-  const yTicks = y.ticks(7);
-  const tickFormat = value => d3.format(yTicks.length > 1 && yTicks[1] - yTicks[0] < 0.0099 ? ".1f" : ".0f")(value * 100);
+  const y = d3.scaleLinear([lo - pad, hi + pad], [plotBottom, margin.top]);
+  const { lows, high } = skewExtrema(points);
+  const anchors = new Set(high ? [high, ...lows] : []);
+  const annotations = Array.from(anchors, point => ({
+    kind: "skew", x: xPosition(point.ts), y: y(point.skew), above: point === high,
+    color: TENOR_COLORS[point.tenorDays],
+    text: `${point === high ? "High" : "Low"} ${tenorLegendLabel(point.tenorDays)} · ${signed(point.skew)}`,
+  }));
   // Price has its own scale and stays behind the skew curves, without another line.
   const indexPoints = props.indexPoints.filter(p => p.ts >= from && p.ts <= to && Number.isFinite(p.price) && p.price > 0);
   const indexByTime = new Map(indexPoints.map(p => [p.ts, p.price]));
   if (props.showIndex && indexPoints.length) {
-    const [priceLow, priceHigh] = d3.extent(indexPoints, p => p.price);
+    const lowPoint = d3.least(indexPoints, p => p.price);
+    const highPoint = d3.greatest(indexPoints, p => p.price);
+    const priceLow = lowPoint.price, priceHigh = highPoint.price;
     const pricePad = Math.max((priceHigh - priceLow) * 0.12, priceHigh * 0.005);
-    const priceY = d3.scaleLinear([priceLow - pricePad, priceHigh + pricePad], [H - margin.bottom, margin.top]).nice(6);
+    const priceY = d3.scaleLinear([priceLow - pricePad, priceHigh + pricePad], [plotBottom, margin.top]);
     svg.append("g").attr("class", "index-scatter").attr("pointer-events", "none")
       .selectAll("circle").data(indexPoints).join("circle")
       .attr("cx", p => xPosition(p.ts)).attr("cy", p => priceY(p.price))
       .attr("r", 2).attr("fill", "#b2bac9").attr("fill-opacity", 0.3);
-    const priceAxis = svg.append("g").attr("class", "index-axis")
-      .attr("transform", `translate(${W - margin.right},0)`)
-      .call(d3.axisRight(priceY).ticks(6).tickFormat(d3.format(",.0f")).tickSize(0).tickPadding(14));
-    priceAxis.select(".domain").remove();
-    priceAxis.selectAll("text").attr("fill", "#8993a3").attr("font-size", 12);
-    svg.append("text").attr("transform", `translate(${W - 18},${(margin.top + H - margin.bottom) / 2}) rotate(90)`)
-      .attr("text-anchor", "middle").attr("fill", "#8993a3").attr("font-size", 11)
-      .text(`${props.asset} INDEX · USD`);
+    for (const point of priceLow === priceHigh ? [highPoint] : [highPoint, lowPoint]) {
+      const label = priceLow === priceHigh ? "Index" : point === highPoint ? "Index high" : "Index low";
+      annotations.push({ kind: "index", x: xPosition(point.ts), y: priceY(point.price),
+        above: point === highPoint, color: "#8993a3", text: `${label} ${d3.format("$,.0f")(point.price)}` });
+    }
   }
-  svg.append("line").attr("x1", margin.left).attr("x2", W - margin.right)
-    .attr("y1", y(0)).attr("y2", y(0)).attr("stroke", "#56585e").attr("stroke-width", 1.2);
-  const leftAxis = svg.append("g").attr("transform", `translate(${margin.left},0)`)
-    .call(d3.axisLeft(y).ticks(7).tickFormat(tickFormat).tickSize(0).tickPadding(18));
-  leftAxis.select(".domain").remove();
-  leftAxis.selectAll("text").attr("fill", "#e8eaed").attr("font-size", 14);
-  svg.append("text").attr("class", "y-axis-title")
-    .attr("transform", `translate(24,${(margin.top + H - margin.bottom) / 2}) rotate(-90)`)
-    .attr("text-anchor", "middle").attr("fill", "#c3c7d0").attr("font-size", 12)
-    .text("CALL IV − PUT IV · VOLATILITY POINTS");
-  const shortRange = to - from <= 4 * 86400;
-  const longRange = to - from > 100 * 86400;
-  const bottomAxis = svg.append("g").attr("transform", `translate(0,${H - margin.bottom + 12})`)
-    .call(d3.axisBottom(x).ticks(longRange ? d3.utcMonth.every(1) : to - from > 30 * 86400 ? d3.utcWeek.every(2) : shortRange ? 6 : 8)
-      .tickFormat(d3.utcFormat(shortRange ? "%d %b %H:%M" : longRange ? "%b '%y" : "%d %b"))
-      .tickSize(0).tickPadding(17));
+  svg.append("line").attr("x1", margin.left).attr("x2", plotRight)
+    .attr("y1", y(0)).attr("y2", y(0)).attr("stroke", "#292b30");
+  const { interval, format } = skewDateTicks(props.resolution);
+  const bottomAxis = svg.append("g").attr("class", "skew-date-ticks").attr("transform", `translate(0,${plotBottom})`)
+    .call(d3.axisBottom(x).ticks(interval).tickFormat(format).tickSize(0).tickPadding(12));
   bottomAxis.select(".domain").remove();
-  bottomAxis.selectAll("text").attr("fill", "#d5d8df").attr("font-size", 13);
+  bottomAxis.selectAll("text").attr("fill", "#898e97").attr("font-size", 11);
+
   // Distinguish an unfinished recent backfill from an actual source-data hole.
   // Show the cached curves immediately; do not draw a fabricated bridge to live.
   if (props.loading) {
@@ -167,18 +118,32 @@ function draw() {
     }
   }
   // Clip every series to the plotting region, including live endpoints.
-  svg.append("defs").append("clipPath").attr("id", "skew-time-clip").append("rect")
+  svg.append("defs").append("clipPath").attr("id", clipId).append("rect")
     .attr("x", margin.left - 4).attr("y", margin.top).attr("width", W - margin.left - margin.right + 8)
     .attr("height", H - margin.top - margin.bottom);
-  const curves = svg.append("g").attr("clip-path", "url(#skew-time-clip)")
+  const curves = svg.append("g").attr("clip-path", `url(#${clipId})`)
     .selectAll("g").data(visible, s => s.tenorDays).join("g").attr("class", "tenor-series");
-  curves.append("path").attr("class", "tenor-line").attr("d", s => skewTimeSeriesPath(s.points, xPosition, y))
+  curves.append("path").attr("class", "tenor-line").attr("d", s => skewTimeSeriesPath(s.points, xPosition, y, anchors))
     .attr("fill", "none").attr("stroke", s => TENOR_COLORS[s.tenorDays]).attr("stroke-width", 1.65);
-  curves.each(function(series) {
-    const latest = series.points.at(-1);
-    if (latest?.live) d3.select(this).append("circle").attr("cx", xPosition(latest.ts)).attr("cy", y(latest.skew))
-      .attr("r", 2.6).attr("fill", TENOR_COLORS[series.tenorDays]);
-  });
+  const extrema = svg.append("g").attr("pointer-events", "none").selectAll("g").data(annotations).join("g")
+    .attr("class", item => `${item.kind}-extreme`);
+  extrema.append("circle").attr("cx", item => item.x).attr("cy", item => item.y)
+    .attr("r", 3).attr("fill", item => item.color).attr("stroke", "#000").attr("stroke-width", 1);
+  const placed = [];
+  extrema.append("text").attr("fill", item => item.kind === "index" ? "#8993a3" : "#e8eaed")
+    .attr("font-size", 11).attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke")
+    .text(item => item.text).each(function(item) {
+      const width = this.getComputedTextLength();
+      const left = Math.max(8, Math.min(W - 8 - width, item.x - width / 2));
+      const baseline = item.y + (item.above ? -10 : 16);
+      const direction = item.above ? -1 : 1;
+      const candidates = [0, direction * 15, -direction * 15, direction * 30, -direction * 30];
+      const labelY = candidates.map(offset => baseline + offset).find(candidate =>
+        candidate > 12 && candidate < plotBottom + 8 && placed.every(other =>
+          Math.abs(other.y - candidate) >= 15 || left + width + 6 <= other.left || other.right + 6 <= left)) ?? baseline;
+      d3.select(this).attr("x", left).attr("y", labelY);
+      placed.push({ left, right: left + width, y: labelY });
+    });
 
   const crosshair = svg.append("g").attr("data-export-omit", "").attr("display", "none").attr("pointer-events", "none");
   crosshair.append("line").attr("y1", margin.top).attr("y2", H - margin.bottom)
@@ -218,13 +183,24 @@ function draw() {
       }
     });
 }
-onMounted(draw);
-onBeforeUnmount(() => clearTimeout(hideTimer));
-watch(() => [props.data, props.visibleTenors, props.asset, props.deltaLabel, props.loading, props.showIndex, props.indexPoints], draw);
-defineExpose({ exportPng: () => exportChartToPng({
+onMounted(() => {
+  draw();
+  if (typeof ResizeObserver !== "undefined" && svgRef.value?.parentElement) {
+    resizeObserver = new ResizeObserver(draw);
+    resizeObserver.observe(svgRef.value.parentElement);
+  }
+});
+onBeforeUnmount(() => {
+  clearTimeout(hideTimer);
+  resizeObserver?.disconnect();
+});
+watch(() => [props.data, props.resolution, props.visibleTenors, props.asset, props.deltaLabel, props.loading, props.showIndex, props.indexPoints], draw);
+defineExpose({ exportPng: (options = {}) => exportChartToPng({
   element: svgRef.value,
   filename: `${props.asset}-${props.deltaLabel.replace("Δ", "delta")}-skew-history-${props.resolution}.png`,
-  background: "#0a0b0e", scale: 3,
+  background: "#000", scale: 3,
+  title: `${props.asset} · ${props.deltaLabel} call IV − put IV · Skew`,
+  ...options,
   prepareSvgClone: clone => clone.querySelectorAll("[data-export-omit], title").forEach(node => node.remove()),
 }) });
 </script>

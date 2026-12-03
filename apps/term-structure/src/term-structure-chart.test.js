@@ -79,6 +79,55 @@ test("sparse history renders selected stages, separates labels and preserves mis
     state.snapshots = buildTermSnapshots(history.filter(point => point.ts === end - 2 * 86400), expiries, end, "monthly");
     await nextTick();
     assert.equal(labels().length, 0, "history with no selected stages needs no labels");
+    assert.equal(root.querySelector(".snapshot-off-scale"), null, "unhighlighted history sets the scale when no stages are available");
+    const host = root.querySelector(".chart-scroll");
+    Object.defineProperties(host, {
+      clientWidth: { configurable: true, value: 1920 },
+      clientHeight: { configurable: true, value: 1000 },
+    });
+    state.view = "iv";
+    state.snapshots = [
+      { ts: end - 3600, ageIndex: 1, points: [
+        { expiry: expiries[0], iv: 1.125 }, { expiry: expiries[2], iv: 0.42 },
+      ] },
+      { ts: end, ageIndex: 0, highlightLabel: "today", points: [
+        { expiry: expiries[0], iv: 0.742 }, { expiry: expiries[2], iv: 0.474 },
+      ] },
+    ];
+    await nextTick();
+    const largeAxis = [...root.querySelectorAll(".vol-ticks .tick")];
+    const largeTicks = largeAxis.map(tick => Number.parseFloat(tick.textContent));
+    assert.ok(largeTicks.length >= 4, `large snapshot charts show enough ticks, got ${largeTicks.join(", ")}`);
+    assert.ok(largeTicks[0] <= 50 && largeTicks.at(-1) === 100, "historical IV uses a 100% ceiling for the spike");
+    assert.equal(largeAxis.at(-1).getAttribute("transform"), "translate(0,48.5)", "100% aligns with the top edge");
+    const latestDots = [...curves().at(-1).querySelectorAll("circle")];
+    const [highY, lowY] = latestDots.map(dot => Number(dot.getAttribute("cy")));
+    assert.ok(lowY - highY > 0.4 * (1000 - 44 - 42 - 48), "the highlighted curve still has room to breathe");
+    assert.ok([...root.querySelectorAll(".iv-value")].every((label, index) => {
+      const dot = latestDots[index];
+      return Number(label.getAttribute("x")) > Number(dot.getAttribute("cx")) &&
+        Number(dot.getAttribute("cy")) - Number(label.getAttribute("y")) >= 15;
+    }), "snapshot values sit slightly right of and above their dots");
+    const clip = root.querySelector("clipPath");
+    assert.equal(root.querySelector(".snapshot-curves").getAttribute("clip-path"), `url(#${clip.id})`);
+    assert.equal(root.querySelector(".snapshot-off-scale text").textContent, "↑ IV up to 112.5% (off scale)");
+    assert.ok(largeAxis.every(tick => Number(tick.querySelector("line").getAttribute("x2")) > 0),
+      "horizontal guides align with the volatility ticks");
+    state.snapshots = [{ ...state.snapshots[1], points: [
+      { expiry: expiries[0], iv: 1.05 }, { expiry: expiries[2], iv: 0.5 },
+    ] }];
+    await nextTick();
+    assert.deepEqual([...root.querySelectorAll(".iv-value")].map(label => label.textContent), ["50.0%"],
+      "above-ceiling IV values use the off-scale note instead of point labels");
+    assert.equal(root.querySelector(".snapshot-off-scale text").textContent, "↑ IV up to 105.0% (off scale)");
+    state.snapshots = [{ ...state.snapshots[0], points: [{ expiry: expiries[0], iv: 1.05 }] }];
+    await nextTick();
+    assert.equal(labels().length, 0, "a fully off-scale stage has no label tethered outside the plot");
+    assert.equal([...root.querySelectorAll(".vol-ticks .tick")].at(-1).textContent, "100%",
+      "wholly off-scale history still has a valid axis");
+    delete host.clientWidth;
+    delete host.clientHeight;
+    state.view = "forward";
     state.snapshots = buildTermSnapshots([history[0]], expiries, end, "monthly");
     await nextTick();
     assert.match(path(), /h6$/, "isolated observations stay visible");
@@ -92,11 +141,15 @@ test("sparse history renders selected stages, separates labels and preserves mis
     const dots = [...cloud.querySelectorAll("circle")];
     for (const dot of dots) {
       assert.equal(dot.getAttribute("fill"), "#ffffff");
-      assert.equal(Number(dot.getAttribute("fill-opacity")), 0.16);
+      assert.equal(Number(dot.getAttribute("fill-opacity")), 0.24);
     }
     assert.ok(dots.every(clearsExpiryAxis), "scatter points clear the expiry axis");
-    assert.deepEqual([...root.querySelectorAll(".curve-endpoints text")].map(node => node.textContent),
-      ["Forward vol 60.0%", "RV 48.0%"]);
+    const lastIv = root.querySelector(".iv-value");
+    const lastRv = root.querySelector(".rv-value");
+    assert.equal(lastIv.textContent, "60.0%");
+    assert.equal(lastRv.textContent, "RV 48.0%");
+    assert.equal(lastIv.getAttribute("x"), lastRv.getAttribute("x"), "both values are centered on their expiry");
+    assert.equal(root.querySelector(".curve-endpoints"), null, "direct labels replace the callouts");
     assert.equal(root.querySelectorAll(".vol-ticks .domain, .expiry-ticks .domain").length, 0,
       "sparse context ticks have no axis spines");
     state.chartStyle = "lines";
@@ -117,6 +170,23 @@ test("sparse history renders selected stages, separates labels and preserves mis
     assert.deepEqual(ticks(), lineTicks, "historical outliers do not move the scale fitted to IV and RV");
     assert.equal(cloud.querySelectorAll("circle").length, history.length, "only in-range observations are shown");
     assert.equal(cloud.querySelector("path"), null, "off-scale observations leave no edge markers");
+
+    state.current = [{ expiry: expiries[0], iv: 0.67 }, { expiry: expiries[1], iv: 0.804 }, ...state.current];
+    const ordinaryRv = [{ expiry: expiries[1], iv: 0.6 }, { expiry: expiries[2], iv: 0.48 }];
+    state.realized = ordinaryRv;
+    await nextTick();
+    const ticksWithoutSpike = ticks();
+    state.realized = [{ expiry: expiries[0], iv: 1.76 }, ...ordinaryRv];
+    await nextTick();
+    assert.deepEqual(ticks(), ticksWithoutSpike, "an isolated RV spike cannot compress the IV curve");
+    assert.equal(root.querySelector(".rv-off-scale text").textContent, "↑ RV 176.0% (off scale)");
+    const rvPath = root.querySelector(".rv-line path").getAttribute("d");
+    const firstRvDot = root.querySelector(".rv-line circle");
+    assert.ok(rvPath.startsWith(`M${firstRvDot.getAttribute("cx")},`), "the RV curve begins at its first in-range observation");
+    state.realized = [{ expiry: expiries[0], iv: 0.92 }, ...ordinaryRv];
+    await nextTick();
+    assert.equal(root.querySelector(".rv-off-scale"), null, "an ordinary RV extension stays on the shared scale");
+    assert.notDeepEqual(ticks(), ticksWithoutSpike);
     state.current = [];
     state.realized = [];
     await nextTick();
@@ -124,15 +194,22 @@ test("sparse history renders selected stages, separates labels and preserves mis
     assert.ok([...cloud.querySelectorAll("circle")].every(clearsExpiryAxis),
       "the lowest point clears the expiry axis when the scale fits history");
 
-    Object.defineProperty(root.querySelector(".chart-scroll"), "clientWidth", { value: 390 });
+    Object.defineProperty(host, "clientWidth", { configurable: true, value: 1920 });
     state.view = "iv";
-    state.expiries = Array.from({ length: 10 }, (_, index) => end + (index + 1) * 86400);
+    state.expiries = [[2026, 11, 4], [2026, 11, 5], [2026, 11, 11], [2026, 11, 18], [2026, 11, 25],
+      [2027, 0, 29], [2027, 2, 26], [2027, 5, 25], [2027, 8, 24]].map(date => Date.UTC(...date) / 1000);
     state.history = [];
     state.realized = [];
     state.current = state.expiries.map((expiry, index) => ({ expiry, iv: 0.5 + index / 100 }));
     await nextTick();
-    assert.equal(root.querySelectorAll(".iv-value").length, 10, "every quoted expiry keeps its IV value on narrow screens");
-    assert.ok(root.querySelectorAll(".expiry-ticks text").length < 10, "date ticks remain sparse independently of IV values");
+    const expiryLabels = () => [...root.querySelectorAll(".expiry-ticks text")].map(label => label.textContent);
+    const expectedDates = ["4 Dec", "5 Dec", "11 Dec", "18 Dec", "25 Dec", "29 Jan", "26 Mar", "25 Jun", "24 Sep"];
+    assert.deepEqual(expiryLabels(), expectedDates, "every categorical expiry is labeled at desktop width");
+    Object.defineProperty(host, "clientWidth", { value: 390 });
+    state.current = [...state.current];
+    await nextTick();
+    assert.equal(root.querySelectorAll(".iv-value").length, expectedDates.length, "every quoted expiry keeps its IV value on narrow screens");
+    assert.deepEqual(expiryLabels(), expectedDates, "all expiry date labels are kept on narrow screens");
     assert.ok(Number(root.querySelector("svg").getAttribute("viewBox").split(" ")[2]) > 390);
   } finally {
     app?.unmount();

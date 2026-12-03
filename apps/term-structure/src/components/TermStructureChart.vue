@@ -1,8 +1,7 @@
 <script setup>
 import * as d3 from "d3";
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
-import { priceLabelPositions } from "../../../../lib/price-label-positions.js";
 const props = defineProps({
   current: Array,
   expiries: { type: Array, default: () => [] },
@@ -17,6 +16,7 @@ const props = defineProps({
   realized: { type: Array, default: () => [] },
 });
 const svgRef = ref(null);
+const snapshotClipId = `term-snapshots-${useId()}`;
 const tooltipVisible = ref(false);
 const tooltipText = ref("");
 const tooltipStyle = ref({});
@@ -57,9 +57,14 @@ function draw() {
   const svg = d3.select(svgRef.value);
   const linesMode = props.chartStyle === "lines";
   const host = svgRef.value.parentElement;
-  // Give every quoted expiry room for its IV label, even on narrow screens.
-  const margin = { top: linesMode ? 48 : 36, right: linesMode ? 30 : 105, bottom: 44, left: linesMode ? 112 : 66 };
-  const minWidth = props.expiries.length * 38 + margin.left + margin.right;
+  const expiries = props.expiries.length
+    ? props.expiries
+    : [
+        ...new Set([...props.current, ...props.history].map((p) => p.expiry)),
+      ].sort((a, b) => a - b);
+  // Keep each expiry date and IV value legible on narrow, scrollable charts.
+  const margin = { top: linesMode ? 48 : 36, right: 30, bottom: 44, left: linesMode ? 112 : 66 };
+  const minWidth = expiries.length * 48 + margin.left + margin.right;
   const W = Math.max(host?.clientWidth || 1280, minWidth);
   const H = host?.clientHeight || 600;
   const expiryAxisY = H - margin.bottom;
@@ -107,11 +112,6 @@ function draw() {
       );
     return;
   }
-  const expiries = props.expiries.length
-    ? props.expiries
-    : [
-        ...new Set([...props.current, ...props.history].map((p) => p.expiry)),
-      ].sort((a, b) => a - b);
   const positions = new Map(expiries.map((expiry, index) => [expiry, index]));
   const shortDate = d3.utcFormat("%-d %b");
   const periodLabel = (expiry) => {
@@ -123,33 +123,54 @@ function draw() {
   const x = d3
     .scalePoint(expiries, [margin.left, W - margin.right])
     .padding(0.48);
-  const linePoints = linesMode ? plottedHistory : plottedCurrent;
-  const lineValues = [...linePoints, ...props.realized].map(point => point.iv).filter(Number.isFinite);
+  const snapshotCeiling = linesMode && props.view === "iv" ? 1 : Infinity;
+  const highlightedPoints = linesMode && props.view === "forward" ? props.snapshots
+    .filter(snapshot => snapshot.highlightLabel || snapshot.ageIndex === 0)
+    .flatMap(snapshot => snapshot.points.filter(Boolean)) : [];
+  const linePoints = linesMode
+    ? (highlightedPoints.length ? highlightedPoints : plottedHistory)
+    : plottedCurrent;
+  const ivValues = linePoints.map(point => point.iv).filter(Number.isFinite);
+  const rvPoints = props.realized.filter(point => Number.isFinite(point.iv));
+  let offScaleRv;
+  if (!linesMode && ivValues.length && rvPoints.length >= 3) {
+    const peak = d3.greatest(rvPoints, point => point.iv);
+    const otherValues = [...ivValues, ...rvPoints.filter(point => point !== peak).map(point => point.iv)];
+    const [low, high] = d3.extent(otherValues);
+    // Keep an isolated RV spike off the scale if the gap would more than double
+    // the range of the other quotes. Require at least ten vol points of separation.
+    if (peak.iv - high > Math.max(high - low, 0.1)) offScaleRv = peak;
+  }
+  const inRangeRv = point => Number.isFinite(point.iv) && point !== offScaleRv;
+  const lineValues = [...ivValues, ...rvPoints.filter(inRangeRv).map(point => point.iv)];
   // The scatter cloud provides context. Only use its range before either line is available.
   const [lo, hi] = lineValues.length ? d3.extent(lineValues) : d3.extent(plottedHistory, point => point.iv);
-  const pad = Math.max((hi - lo) * (linesMode ? 0.14 : 0.12), 0.015);
+  // Calculate padding from the visible range so off-scale values cannot expand the lower bound.
+  const scaleLow = lo >= snapshotCeiling ? snapshotCeiling - 0.05 : lo;
+  const scaleHigh = Math.min(hi, snapshotCeiling);
+  const plotHeight = plotBottom - margin.top;
+  const snapshotPadding = Math.max(0.05, 20 / Math.max(150, plotHeight));
+  const pad = Math.max((scaleHigh - scaleLow) * (linesMode ? snapshotPadding : 0.12), 0.015);
   const extraPadding = linesMode ? 0 : 0.05;
   const y = d3
     .scaleLinear(
-      [Math.max(0, lo * (1 - extraPadding) - pad), hi * (1 + extraPadding) + pad],
+      [Math.max(0, scaleLow * (1 - extraPadding) - pad), Math.min(snapshotCeiling, scaleHigh * (1 + extraPadding) + pad)],
       [plotBottom, margin.top],
     );
-  if (linesMode) y.nice(6);
-  const maxTicks = Math.max(2, Math.min(7, Math.floor((W - margin.left - margin.right) / 80)));
-  const expiryTicks = expiries.length <= maxTicks ? expiries
-    : Array.from({ length: maxTicks }, (_, i) =>
-      expiries[Math.round(i * (expiries.length - 1) / (maxTicks - 1))]);
+  const volTickCount = Math.max(3, Math.min(6, Math.floor(plotHeight / 140)));
   const styleAxis = axis => {
     axis.select(".domain").remove();
     axis.selectAll("text").attr("fill", "#898e97").attr("font-size", 11);
   };
-  svg.append("g").attr("class", "vol-ticks")
-    .attr("transform", "translate(44,0)")
-    .call(d3.axisLeft(y).ticks(3).tickFormat(d3.format(".0%")).tickSize(0).tickPadding(7))
+  const volAxis = svg.append("g").attr("class", "vol-ticks")
+    .attr("transform", `translate(${margin.left},0)`)
+    .call(d3.axisLeft(y).ticks(volTickCount, "%")
+      .tickSizeInner(-(W - margin.left - margin.right)).tickSizeOuter(0).tickPadding(12))
     .call(styleAxis);
+  volAxis.selectAll("line").attr("stroke", "#1c1c20");
   svg.append("g").attr("class", "expiry-ticks")
     .attr("transform", `translate(0,${expiryAxisY})`)
-    .call(d3.axisBottom(x).tickValues(expiryTicks)
+    .call(d3.axisBottom(x)
       .tickFormat(expiry => shortDate(new Date(expiry * 1000))).tickSize(0).tickPadding(12))
     .call(styleAxis);
 
@@ -181,7 +202,7 @@ function draw() {
         .attr("cy", (p) => y(p.iv))
         .attr("r", 1.8)
         .attr("fill", "#ffffff")
-        .attr("fill-opacity", 0.16)
+        .attr("fill-opacity", 0.24)
         .select("title").text(describeObservation);
       renderedHistory = props.history;
       historyScaleKey = scaleKey;
@@ -195,6 +216,23 @@ function draw() {
     .y((p) => y(p.iv))
     .curve(d3.curveMonotoneX);
   if (linesMode && props.snapshots.length) {
+    const [minIv, maxIv] = y.domain();
+    const visibleSnapshotPoint = point => point && point.iv >= minIv && point.iv <= maxIv;
+    const [historyLow, historyHigh] = d3.extent(plottedHistory, point => point.iv);
+    const highLabel = props.view === "iv" ? `↑ IV up to ${d3.format(".1%")(historyHigh)} (off scale)`
+      : `↑ Faint snapshots up to ${d3.format(".1%")(historyHigh)}`;
+    const offScaleNotes = [
+      { show: historyHigh > maxIv, y: margin.top - 10, text: highLabel },
+      { show: historyLow < minIv, y: plotBottom + 18, text: `↓ Faint snapshots down to ${d3.format(".1%")(historyLow)}` },
+    ].filter(note => note.show);
+    if (offScaleNotes.length) {
+      svg.append("clipPath").attr("id", snapshotClipId).append("rect")
+        .attr("y", margin.top).attr("width", W).attr("height", plotHeight);
+      svg.append("g").attr("class", "snapshot-off-scale").selectAll("text").data(offScaleNotes).join("text")
+        .attr("x", W - margin.right).attr("y", note => note.y)
+        .attr("text-anchor", "end").attr("fill", "#898e97").attr("font-size", 11)
+        .text(note => note.text);
+    }
     // Draw context first and selected stages on top, with today's close last.
     const ordered = [
       ...props.snapshots.filter(snapshot => !snapshot.highlightLabel),
@@ -204,6 +242,7 @@ function draw() {
     const brightness = snapshot => snapshot.ageIndex === 0 ? 1
       : snapshot.highlightLabel ? 0.4 + 0.38 * (1 - snapshot.ageIndex / oldestAge) : 0.065;
     const curves = svg.append("g").attr("class", "snapshot-curves")
+      .attr("clip-path", offScaleNotes.length ? `url(#${snapshotClipId})` : null)
       .selectAll("g").data(ordered, snapshot => snapshot.ts).join("g")
       .attr("class", snapshot => `snapshot-curve${snapshot.highlightLabel ? " snapshot-highlight" : ""}`)
       .attr("data-timestamp", snapshot => snapshot.ts)
@@ -237,17 +276,18 @@ function draw() {
       .attr("r", 2)
       .attr("fill", "#ffffff");
 
-    const latestPoints = ordered.findLast(snapshot => snapshot.ageIndex === 0)?.points.filter(Boolean) ?? [];
+    const latestPoints = ordered.findLast(snapshot => snapshot.ageIndex === 0)?.points.filter(visibleSnapshotPoint) ?? [];
+    const valueOffset = Math.min(7, x.step() * 0.16);
     svg.append("g").selectAll("text").data(latestPoints).join("text")
       .attr("class", "iv-value")
-      .attr("x", point => x(point.expiry)).attr("y", point => y(point.iv) - 10)
+      .attr("x", point => x(point.expiry) + valueOffset).attr("y", point => y(point.iv) - 16)
       .attr("text-anchor", "middle").attr("fill", "#f5f5f7").attr("font-size", 11)
       .attr("stroke", "#000").attr("stroke-width", 4).attr("paint-order", "stroke")
       .text(point => d3.format(".1%")(point.iv));
 
-    const labels = ordered.filter(snapshot => snapshot.highlightLabel).map(snapshot => {
-      const first = snapshot.points.find(Boolean);
-      return { snapshot, x: x(first.expiry), anchorY: y(first.iv), labelY: y(first.iv) };
+    const labels = ordered.filter(snapshot => snapshot.highlightLabel).flatMap(snapshot => {
+      const first = snapshot.points.find(visibleSnapshotPoint);
+      return first ? [{ snapshot, x: x(first.expiry), anchorY: y(first.iv), labelY: y(first.iv) }] : [];
     }).sort((a, b) => a.anchorY - b.anchorY);
     if (labels.length) {
       const labelLayer = svg.append("g").attr("class", "snapshot-labels");
@@ -297,13 +337,16 @@ function draw() {
     }
   }
   if (props.realized.length) {
+    const describeRv = (p) =>
+      `${periodLabel(p.expiry)} · RV ${(p.iv * 100).toFixed(2)}%\nGarman–Klass · ${p.count}/${p.hours} hourly bars (${(p.coverage * 100).toFixed(2)}%)${p.partial ? "\nEstimated from available bars; missing hours skipped" : ""}\n${stamp(new Date(p.start * 1000))} — ${stamp(new Date(p.end * 1000))}`;
+    const rvLayer = svg.append("g").attr("class", "rv-line");
     const rvLine = d3
       .line()
-      .defined((p) => p.iv != null)
+      .defined(inRangeRv)
       .x((p) => x(p.expiry))
       .y((p) => y(p.iv))
       .curve(d3.curveMonotoneX);
-    svg
+    rvLayer
       .append("path")
       .datum(props.realized)
       .attr("d", rvLine)
@@ -311,7 +354,7 @@ function draw() {
       .attr("stroke", "#000000")
       .attr("stroke-width", 5)
       .attr("stroke-dasharray", "6 5");
-    svg
+    rvLayer
       .append("path")
       .datum(props.realized)
       .attr("d", rvLine)
@@ -319,10 +362,9 @@ function draw() {
       .attr("stroke", "#e8eaed")
       .attr("stroke-width", 1.5)
       .attr("stroke-dasharray", "6 5");
-    svg
-      .append("g")
+    rvLayer
       .selectAll("circle")
-      .data(props.realized.filter((p) => p.iv != null))
+      .data(rvPoints.filter(inRangeRv))
       .join("circle")
       .attr("cx", (p) => x(p.expiry))
       .attr("cy", (p) => y(p.iv))
@@ -331,11 +373,15 @@ function draw() {
       .attr("stroke", "#e8eaed")
       .attr("stroke-width", 1.5)
       .append("title")
-      .text(
-        (p) =>
-          `${periodLabel(p.expiry)} · RV ${(p.iv * 100).toFixed(2)}%\nGarman–Klass · ${p.count}/${p.hours} hourly bars (${(p.coverage * 100).toFixed(2)}%)${p.partial ? "\nEstimated from available bars; missing hours skipped" : ""}\n${stamp(new Date(p.start * 1000))} — ${stamp(new Date(p.end * 1000))}`,
-      );
-
+      .text(describeRv);
+    if (offScaleRv) {
+      const marker = svg.append("g").attr("class", "rv-off-scale");
+      marker.append("text")
+        .attr("x", x(offScaleRv.expiry)).attr("y", margin.top - 10)
+        .attr("text-anchor", "middle").attr("fill", "#a9abb6").attr("font-size", 11)
+        .text(`↑ RV ${d3.format(".1%")(offScaleRv.iv)} (off scale)`);
+      marker.append("title").text(describeRv(offScaleRv));
+    }
   }
   if (!linesMode) {
     const currentByExpiry = new Map(props.current.map((p) => [p.expiry, p]));
@@ -363,8 +409,7 @@ function draw() {
       .attr("fill", "#fff")
       .attr("stroke", "#000000")
       .attr("stroke-width", 2);
-    const latest = props.current.at(-1);
-    current.filter(point => point !== latest)
+    current
       .append("text")
       .attr("class", "iv-value")
       .attr("x", (p) => x(p.expiry))
@@ -382,24 +427,18 @@ function draw() {
         (p) =>
           `${periodLabel(p.expiry)} · Live ${(p.iv * 100).toFixed(2)}%\n${p.count} historical observations · ${p.rank == null ? "No rank" : p.rank.toFixed(1) + " percentile"}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`,
       );
-  }
-  if (!linesMode) {
-    const endpoints = [
-      { point: props.current.at(-1), label: props.view === "forward" ? "Forward vol" : "Live IV", color: "#f5f5f7" },
-      { point: props.realized.findLast(point => Number.isFinite(point.iv)), label: "RV", color: "#a9abb6" },
-    ].filter(({ point }) => point);
-    const ys = priceLabelPositions(endpoints.map(({ point }) => y(point.iv)), margin.top, plotBottom, 15);
-    const labelX = W - margin.right + 10;
-    const labels = svg.append("g").attr("class", "curve-endpoints")
-      .selectAll("g").data(endpoints).join("g");
-    labels.append("path")
-      .attr("d", ({ point }, i) => `M${x(point.expiry) + 4},${y(point.iv)}L${labelX - 4},${ys[i]}`)
-      .attr("fill", "none").attr("stroke", "#666c73").attr("stroke-width", 0.75);
-    labels.append("text")
-      .attr("x", labelX).attr("y", (_, i) => ys[i]).attr("dominant-baseline", "middle")
-      .attr("fill", ({ color }) => color).attr("font-size", 11)
-      .attr("class", ({ label }) => label === "RV" ? null : "iv-value")
-      .text(({ point, label }) => `${label} ${d3.format(".1%")(point.iv)}`);
+    const lastRv = rvPoints.findLast(inRangeRv);
+    if (lastRv) {
+      const rvY = y(lastRv.iv);
+      const pairedIv = currentByExpiry.get(lastRv.expiry);
+      const ivY = pairedIv ? y(pairedIv.iv) : Infinity;
+      const labelY = rvY + 15 <= ivY ? rvY - 10 : Math.max(rvY, ivY) + 15;
+      svg.append("text").attr("class", "rv-value")
+        .attr("x", x(lastRv.expiry)).attr("y", labelY)
+        .attr("text-anchor", "middle").attr("fill", "#a9abb6").attr("font-size", 11)
+        .attr("stroke", "#000000").attr("stroke-width", 4).attr("paint-order", "stroke")
+        .text(`RV ${d3.format(".1%")(lastRv.iv)}`);
+    }
   }
   if (!props.history.length)
     svg

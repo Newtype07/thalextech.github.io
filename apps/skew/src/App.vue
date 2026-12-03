@@ -9,6 +9,9 @@ import {
 } from "vue";
 import SkewChart from "./components/SkewChart.vue";
 import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
+import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
+import { copyRenderedChartToClipboard } from "../../../lib/export-png.js";
+import { TENOR_COLORS, tenorLegendLabel } from "./components/skew-curve.js";
 import { fetchOptionChain, fetchLiveQuotes, fetchSkewHistory } from "./market-data.js";
 import { DELTAS, buildCurrentSkew, buildHistoricalSkew, rankCurrentSkew } from "./skew.js";
 import { getThalexQueueStatus } from "./thalex-rest.js";
@@ -44,6 +47,7 @@ const cooldownSeconds = computed(() => Math.max(
 const fetching = computed(() => loading.value || historyLoading.value);
 const activeHistory = computed(() => historyActivity.value?.active || []);
 const chart = ref(null);
+const copyImage = () => copyRenderedChartToClipboard(callbacks => chart.value.exportPng(callbacks));
 let controller, historyController, statusTimer;
 let currentChain = [];
 const historicalSlices = computed(() => buildHistoricalSkew({
@@ -58,12 +62,9 @@ const currentSeries = computed(() => constantMaturityCurve(
 ));
 const sampledHistory = computed(() => buildSkewTimeSeries({ history: historicalSeries.value, tenors: TENORS,
   asOf: referenceTime.value, view: resolution.value }).series.flatMap(s => s.points.filter(Boolean)));
-const series = computed(() => ({
-  current: rankCurrentSkew(currentSeries.value, sampledHistory.value, "tenorDays"),
-  history: historicalSeries.value,
-}));
+const rankedCurrent = computed(() => rankCurrentSkew(currentSeries.value, sampledHistory.value, "tenorDays"));
 const timeSeries = computed(() => buildSkewTimeSeries({
-  history: historicalSeries.value, current: series.value.current, tenors: TENORS,
+  history: historicalSeries.value, current: rankedCurrent.value, tenors: TENORS,
   asOf: referenceTime.value, view: resolution.value,
 }));
 const indexPoints = computed(() => {
@@ -81,12 +82,6 @@ function toggleTenor(tenor) {
     : TENORS.filter(t => t === tenor || visibleTenors.value.includes(t));
 }
 const deltaLabel = computed(() => `${delta.value}Δ`);
-const snapshotTime = computed(() =>
-  live.value.length ? Math.min(...live.value.map((q) => q.ts)) : null,
-);
-const snapshotEnd = computed(() =>
-  live.value.length ? Math.max(...live.value.map((q) => q.ts)) : null,
-);
 const fmt = (ts) =>
   new Date(ts * 1000).toLocaleString("en-GB", {
     timeZone: "UTC",
@@ -120,7 +115,7 @@ const expiryLabel = (ts) =>
 
 const signed = value => `${value > 0 ? "+" : ""}${(value * 100).toFixed(2)}`;
 const detailRows = computed(() => {
-  const current = new Map(series.value.current.map(p => [p.tenorDays, p]));
+  const current = new Map(rankedCurrent.value.map(p => [p.tenorDays, p]));
   const counts = new Map();
   for (const point of sampledHistory.value)
     counts.set(point.tenorDays, (counts.get(point.tenorDays) || 0) + 1);
@@ -293,36 +288,35 @@ onBeforeUnmount(() => {
 <template>
   <main class="app">
     <header class="topBar">
-      <div class="wordmark">Skew</div>
-      <div class="divider"></div>
-      <div class="controls">
-        <div class="underlyingToggle" role="group" aria-label="Underlying">
+      <div class="toolbar">
+        <div class="toolbarGroup" role="group" aria-label="Underlying">
           <button v-for="coin in ['BTC', 'ETH']" :key="coin" type="button"
-            class="underlyingButton" :class="{ underlyingButtonActive: asset === coin }"
+            class="segment"
             :aria-pressed="asset === coin" @click="asset !== coin && load(coin)">{{ coin }}</button>
         </div>
-        <div class="field">
-          <label for="delta">Delta</label>
-          <StyledSelectMenu id="delta" v-model="delta" label="Absolute delta" :options="DELTAS" />
+        <div class="toolbarActions">
+          <button class="segment" type="button" :title="fetchDetails" @click="load()">{{ fetching ? 'Restart fetch' : 'Refresh' }}</button>
+          <ScreenshotActions toolbar :disabled="!chart || !visibleObservations"
+            :save="() => chart.exportPng()" :copy="copyImage" />
         </div>
-        <div class="field">
-          <label for="resolution">History</label>
-          <StyledSelectMenu id="resolution" v-model="resolution" label="History window" :options="HISTORY_VIEWS" />
-        </div>
-        <button class="saveButton indexButton" :class="{ indexButtonActive: showIndex }" type="button"
-          :aria-pressed="showIndex" @click="showIndex = !showIndex">Index price</button>
-        <button class="saveButton" type="button" @click="load()">{{ fetching ? 'Restart fetch' : 'Refresh' }}</button>
-        <button class="saveButton" type="button" :disabled="!visibleObservations"
-          @click="chart?.exportPng()">Save PNG</button>
       </div>
     </header>
+    <div class="viewToolbar" role="group" aria-label="Skew chart controls">
+      <StyledSelectMenu id="delta" v-model="delta" toolbar label="Delta" :options="DELTAS" />
+      <StyledSelectMenu id="resolution" v-model="resolution" toolbar label="History" :options="HISTORY_VIEWS" />
+      <button class="segment" type="button" :aria-pressed="showIndex" @click="showIndex = !showIndex">Index price</button>
+      <div class="toolbarGroup tenorControls" role="group" aria-label="Visible tenors">
+        <button v-for="tenor in TENORS" :key="tenor" type="button" class="segment"
+          :style="{ '--tenor-color': TENOR_COLORS[tenor] }" :aria-pressed="visibleTenors.includes(tenor)"
+          @click="toggleTenor(tenor)">{{ tenorLegendLabel(tenor) }}</button>
+      </div>
+    </div>
 
     <section class="chartPanel" aria-label="Constant-maturity constant-delta skew" :aria-busy="fetching">
-      <SkewChart ref="chart" :data="timeSeries" :tenors="TENORS" :visible-tenors="visibleTenors"
+      <SkewChart ref="chart" :data="timeSeries" :visible-tenors="visibleTenors"
         :resolution="resolution" :asset="asset" :delta-label="deltaLabel"
         :show-index="showIndex" :index-points="indexPoints"
-        :history="series.history" :snapshot-time="snapshotTime" :snapshot-end="snapshotEnd" :loading="fetching"
-        @toggle-tenor="toggleTenor" />
+        :loading="fetching" />
     </section>
 
     <div class="dataFootnotes">
@@ -366,11 +360,12 @@ onBeforeUnmount(() => {
       <p>The chart shows skew through time, one line per fixed tenor. Red identifies shorter tenors; blue identifies longer tenors.
         History buckets use calendar months/years: 1Y and 6M sample daily, 3M every six hours, 1M every two hours, and 1W hourly.
         Source closes are aligned to UTC; the default is 3 months. Parquet-derived constant-tenor series load before API updates; only the uncovered tail is fetched.
-        Hover to compare tenors at the same UTC timestamp; click a legend entry to show or hide it. The latest live point uses the same tenor color.
+        Hover to compare tenors at the same UTC timestamp. Use the tenor buttons to show or hide each curve.
         Percentiles use equally spaced observations in the selected history window.</p>
       <p>Live marks are collected as a snapshot and update on refresh. Historical points also use closing mark IV.</p>
-      <p>Skew lines use cubic B-spline smoothing for display; hover values and percentiles use the original observations.
-        The Index price button adds faint closing-price dots in the background, using the USD scale on the right.</p>
+      <p>Skew lines use cubic B-spline smoothing between annotations. The highest skew and up to two distinct troughs
+        across visible tenors are marked at their observed values. Hover values and percentiles also use the original observations.
+        Index price adds closing-price dots on their own scale and labels the high and low in USD.</p>
     </details>
   </main>
 </template>
