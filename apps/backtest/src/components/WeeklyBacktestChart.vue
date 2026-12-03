@@ -101,19 +101,9 @@ function draw() {
 
   const cursor = svg.append("g").attr("display", "none").attr("pointer-events", "none");
   const dot = cursor.append("circle").attr("r", 3).attr("fill", "#fff");
-  const tip = cursor.append("g");
-  tip.append("rect").attr("width", small ? 214 : 244).attr("height", 70).attr("rx", 6).attr("fill", "#15171b").attr("stroke", "#30343a");
-  const tipDate = tip.append("text").attr("x", 12).attr("y", 19).attr("fill", "#949aa4").attr("font-size", 11);
-  const tipEquity = tip.append("text").attr("x", 12).attr("y", 39).attr("fill", "#f0f1f3").attr("font-size", 13);
-  const tipPnl = tip.append("text").attr("x", 12).attr("y", 57).attr("fill", "#b2b8c1").attr("font-size", 11);
   function inspect(row) {
-    const cx = x(pointDate(row));
     cursor.attr("display", null).raise();
-    dot.attr("cx", cx).attr("cy", y(row.endingEquityUsd));
-    tip.attr("transform", `translate(${Math.max(0, Math.min(width - (small ? 216 : 246), cx + 14))},${Math.max(top, Math.min(equityBottom - 75, y(row.endingEquityUsd) - 80))})`);
-    tipDate.text(date(pointDate(row)));
-    tipEquity.text(`Cumulative PnL  ${usd(row.endingEquityUsd)}`);
-    tipPnl.text(`${props.granularity === "daily" ? "Daily" : "Cycle"} PnL  ${usd(row.cyclePnlUsd || 0)}`);
+    dot.attr("cx", x(pointDate(row))).attr("cy", y(row.endingEquityUsd));
   }
   svg.append("rect").attr("x", left).attr("y", top).attr("width", right - left).attr("height", equityBottom - top)
     .attr("fill", "transparent").on("pointermove", event => {
