@@ -43,27 +43,11 @@ body {
   background: var(--color-bg);
 }
 
-.viewToolbar {
-  position: relative;
-  z-index: 20;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  min-height: 46px;
-  padding: 4px 16px 8px;
-  gap: 4px 12px;
-  font-size: 13px;
-}
-
-.tenorControls {
-  flex-wrap: wrap;
-  justify-content: center;
+.skewControls .tenorControls {
   gap: 4px;
 }
 
-.viewToolbar .segment { height: 32px; }
-.viewToolbar .segment[aria-pressed="true"] { background: #ffffff10; }
+.skewControls .segment[aria-pressed="true"] { background: #ffffff10; }
 
 .tenorControls .segment::before {
   content: "";
@@ -78,7 +62,7 @@ body {
 .tenorControls .segment[aria-pressed="true"]::before { opacity: 1; }
 
 .chartPanel {
-  height: max(360px, calc(100dvh - 128px));
+  height: max(360px, calc(100dvh - 82px));
   margin: 0 clamp(12px, 2.5vw, 36px);
 }
 

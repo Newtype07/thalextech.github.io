@@ -294,6 +294,16 @@ onBeforeUnmount(() => {
             class="segment"
             :aria-pressed="asset === coin" @click="asset !== coin && load(coin)">{{ coin }}</button>
         </div>
+        <div class="toolbarGroup skewControls" role="group" aria-label="Skew chart controls">
+          <StyledSelectMenu id="delta" v-model="delta" toolbar label="Delta" :options="DELTAS" />
+          <StyledSelectMenu id="resolution" v-model="resolution" toolbar label="History" :options="HISTORY_VIEWS" />
+          <button class="segment" type="button" :aria-pressed="showIndex" @click="showIndex = !showIndex">Index price</button>
+          <div class="toolbarGroup tenorControls" role="group" aria-label="Visible tenors">
+            <button v-for="tenor in TENORS" :key="tenor" type="button" class="segment"
+              :style="{ '--tenor-color': TENOR_COLORS[tenor] }" :aria-pressed="visibleTenors.includes(tenor)"
+              @click="toggleTenor(tenor)">{{ tenorLegendLabel(tenor) }}</button>
+          </div>
+        </div>
         <div class="toolbarActions">
           <button class="segment" type="button" :title="fetchDetails" @click="load()">{{ fetching ? 'Restart fetch' : 'Refresh' }}</button>
           <ScreenshotActions toolbar :disabled="!chart || !visibleObservations"
@@ -301,16 +311,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </header>
-    <div class="viewToolbar" role="group" aria-label="Skew chart controls">
-      <StyledSelectMenu id="delta" v-model="delta" toolbar label="Delta" :options="DELTAS" />
-      <StyledSelectMenu id="resolution" v-model="resolution" toolbar label="History" :options="HISTORY_VIEWS" />
-      <button class="segment" type="button" :aria-pressed="showIndex" @click="showIndex = !showIndex">Index price</button>
-      <div class="toolbarGroup tenorControls" role="group" aria-label="Visible tenors">
-        <button v-for="tenor in TENORS" :key="tenor" type="button" class="segment"
-          :style="{ '--tenor-color': TENOR_COLORS[tenor] }" :aria-pressed="visibleTenors.includes(tenor)"
-          @click="toggleTenor(tenor)">{{ tenorLegendLabel(tenor) }}</button>
-      </div>
-    </div>
 
     <section class="chartPanel" aria-label="Constant-maturity constant-delta skew" :aria-busy="fetching">
       <SkewChart ref="chart" :data="timeSeries" :visible-tenors="visibleTenors"
