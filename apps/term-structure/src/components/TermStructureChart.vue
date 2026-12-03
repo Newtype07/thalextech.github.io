@@ -239,8 +239,9 @@ function draw() {
       ...props.snapshots.filter(snapshot => snapshot.highlightLabel).sort((a, b) => a.ts - b.ts),
     ];
     const oldestAge = Math.max(1, ...props.snapshots.map(snapshot => snapshot.ageIndex));
+    const contextOpacity = props.snapshotResolution === "daily" ? 0.095 : 0.065;
     const brightness = snapshot => snapshot.ageIndex === 0 ? 1
-      : snapshot.highlightLabel ? 0.4 + 0.38 * (1 - snapshot.ageIndex / oldestAge) : 0.065;
+      : snapshot.highlightLabel ? 0.4 + 0.38 * (1 - snapshot.ageIndex / oldestAge) : contextOpacity;
     const curves = svg.append("g").attr("class", "snapshot-curves")
       .attr("clip-path", offScaleNotes.length ? `url(#${snapshotClipId})` : null)
       .selectAll("g").data(ordered, snapshot => snapshot.ts).join("g")

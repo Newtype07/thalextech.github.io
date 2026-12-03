@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildSkewTimeSeries, HISTORY_VIEWS, historyWindow, mergeSkewHistory } from "./skew-timeseries.js";
+import { buildSkewTimeSeries, HISTORY_VIEWS, historyWindow, mergeSkewHistory, zoomHistoryWindow, availableZoomWindow } from "./skew-timeseries.js";
 const HOUR = 3600, end = Date.UTC(2026, 9, 30, 19, 23) / 1000, tenors = [7, 30, 90, 180];
 const point = (ts, tenorDays, skew = -0.04) => ({ ts, tenorDays, skew });
 for (const { value, step } of HISTORY_VIEWS) {
@@ -27,6 +27,36 @@ test("month/year windows use calendar boundaries, including end-of-month and lea
   const leap = Date.UTC(2024, 1, 29, 12) / 1000;
   assert.equal(historyWindow("1y", leap).from, Date.UTC(2023, 1, 28) / 1000);
   assert.equal(historyWindow("1y", end).from, Date.UTC(2025, 9, 30) / 1000);
+});
+test("a brush selects finer closes in its date range while retaining unobserved slots", () => {
+  const overview = historyWindow("1y", end);
+  const from = overview.from + 8 * HOUR, to = from + 4 * HOUR;
+  const window = zoomHistoryWindow([from + 100, to - 100], overview, end);
+  assert.equal(window.step, HOUR);
+  assert.deepEqual(window.timestamps, [from, from + HOUR, from + 2 * HOUR, from + 3 * HOUR, to]);
+  const result = buildSkewTimeSeries({ history: [point(from + HOUR, 7)], tenors, asOf: end, window });
+  assert.deepEqual(result.series[0].points.map(p => p?.ts ?? null), [null, from + HOUR, null, null, null]);
+  assert.equal(result.from, from);
+  assert.equal(result.to, to);
+  const broad = zoomHistoryWindow([overview.from, overview.to], overview, end);
+  assert.equal(broad.step, 6 * HOUR);
+  assert.equal(broad.timestamps.at(-1), overview.to);
+});
+test("the January–February brush requests hourly detail and uses the daily grid while only daily closes are available", () => {
+  const asOf = Date.UTC(2026, 11, 3, 18) / 1000;
+  const from = Date.UTC(2026, 0, 21) / 1000, to = Date.UTC(2026, 1, 28) / 1000;
+  const overview = historyWindow("1y", asOf);
+  const zoom = zoomHistoryWindow([from, to], overview, asOf);
+  assert.equal(zoom.step, HOUR);
+  assert.equal(zoom.timestamps.length, (to - from) / HOUR + 1);
+  const dailyCloses = new Set(overview.timestamps.filter(ts => ts >= from && ts <= to));
+  const available = availableZoomWindow(zoom, overview, dailyCloses);
+  assert.equal(available.step, overview.step);
+  assert.deepEqual(available.timestamps, [...dailyCloses]);
+  assert.equal(available.from, from);
+  assert.equal(available.to, to);
+  dailyCloses.add(from + HOUR);
+  assert.equal(availableZoomWindow(zoom, overview, dailyCloses), zoom);
 });
 test("missing closes stay explicit and sampling never borrows a neighbouring hour", () => {
   const close = historyWindow("6m", end).to;

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { scaleUtc } from "d3";
-import { skewDateTicks, skewExtrema, skewTimeSeriesPath } from "./components/skew-curve.js";
+import { skewDateTicks, skewExtrema, skewExtremeSeries, skewTimeSeriesPath } from "./components/skew-curve.js";
 import { historyWindow } from "./skew-timeseries.js";
 const x = ts => ts * 100, y = skew => skew * 100;
 test("display smoothing rounds interior observations, preserves endpoints and leaves source data untouched", () => {
@@ -11,23 +11,41 @@ test("display smoothing rounds interior observations, preserves endpoints and le
   assert.ok(path.includes("C"));
   assert.ok(!path.includes(",100,0C"), "interior corners are rounded rather than interpolated exactly");
   assert.ok(path.endsWith("200,5"));
+  assert.equal(skewTimeSeriesPath(points, x, y, { smooth: false }), "M0,-3L100,0L200,5");
   assert.deepEqual(points.map(p => p.skew), [-0.03, 0, 0.05]);
 });
 test("outages are not bridged and isolated observations remain visible", () => {
   assert.equal(skewTimeSeriesPath([{ ts: 0, skew: 0 }, null, { ts: 2, skew: -0.05 }], x, y), "M-3,0h6M197,-5h6");
   assert.equal(skewTimeSeriesPath([], x, y), null);
 });
-test("annotations pick distinct troughs across visible tenors and use observed values", () => {
+test("the overlay takes each signed extreme across visible tenors and preserves gaps", () => {
+  const timestamps = [0, 1, 2, 3, 4, 5];
+  const series = [
+    [-0.12, -0.02, 0.06, null, 0, 0.02],
+    [-0.09, 0.04, 0.07, null, 0, -0.03],
+    [null, 0.08, 0.04, null, 0, -0.06],
+  ].map(values => ({ points: values.map((skew, ts) => skew === null ? null : { ts, skew }) }));
+  const values = visible => skewExtremeSeries(timestamps, visible)
+    .map(points => points.map(point => point?.skew ?? null));
+  assert.deepEqual(values(series), [
+    [-0.12, -0.02, null, null, null, -0.06],
+    [null, 0.08, 0.07, null, null, 0.02],
+  ]);
+  assert.deepEqual(values(series.slice(0, 1)), [
+    [-0.12, -0.02, null, null, null, null],
+    [null, null, 0.06, null, null, 0.02],
+  ]);
+});
+test("annotations pick only the window extremes across visible tenors and use observed values", () => {
   const points = [0, -0.2, -0.18, 0.04, -0.11, -0.08].map((skew, ts) => ({ ts, skew, tenorDays: 7 }));
   const otherTenor = { ts: 1, skew: -0.19, tenorDays: 30 };
-  assert.deepEqual(skewExtrema([...points, otherTenor]), { lows: [points[1], points[4]], high: points[3] });
+  assert.deepEqual(skewExtrema([...points, otherTenor]), { low: points[1], high: points[3] });
+  assert.equal(skewExtrema([otherTenor, ...points.slice(2)]).low, otherTenor);
   const live = { ts: 6, skew: -0.22, tenorDays: 7, live: true };
-  assert.deepEqual(skewExtrema([...points, otherTenor, live]).lows, [live, points[1]]);
-  assert.deepEqual(skewExtrema([points[0]]), { lows: [], high: null });
-  const nearbyTroughs = [[0, 0], [1, -0.2], [2, -0.15], [3, -0.19], [40, -0.1], [70, -0.13], [100, 0.03]]
-    .map(([ts, skew]) => ({ ts, skew }));
-  assert.deepEqual(skewExtrema(nearbyTroughs).lows.map(point => point.ts), [1, 70]);
-  const anchoredPath = skewTimeSeriesPath(points, x, y, new Set([points[1], points[3]]));
+  assert.equal(skewExtrema([...points, otherTenor, live]).low, live);
+  assert.deepEqual(skewExtrema([points[0]]), { low: null, high: null });
+  assert.deepEqual(skewExtrema([]), { low: null, high: null });
+  const anchoredPath = skewTimeSeriesPath(points, x, y, { anchors: new Set([points[1], points[3]]) });
   assert.match(anchoredPath, /100,-20M100,-20/);
   assert.match(anchoredPath, /300,4M300,4/);
 });

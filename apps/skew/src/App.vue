@@ -16,18 +16,23 @@ import { fetchOptionChain, fetchLiveQuotes, fetchSkewHistory } from "./market-da
 import { DELTAS, buildCurrentSkew, buildHistoricalSkew, rankCurrentSkew } from "./skew.js";
 import { getThalexQueueStatus } from "./thalex-rest.js";
 import { TENORS, tenorLabel, constantMaturityCurve, constantMaturityHistory } from "./constant-maturity.js";
-import { buildSkewTimeSeries, HISTORY_VIEWS, historyWindow, mergeSkewHistory } from "./skew-timeseries.js";
+import { availableZoomWindow, buildSkewTimeSeries, HISTORY_VIEWS, historyWindow, mergeSkewHistory, zoomHistoryWindow } from "./skew-timeseries.js";
 
 const asset = ref("BTC");
 const delta = ref("25");
 const selectedDelta = computed(() => DELTAS.find(d => d.value === delta.value).delta);
 const resolution = ref("3m");
-const historySpec = computed(() => HISTORY_VIEWS.find(v => v.value === resolution.value));
 const preparedHistory = shallowRef({});
 const visibleTenors = ref([7, 30, 90, 180]);
 const showIndex = ref(false);
+const zoomRange = shallowRef(null);
+const showSkewExtremes = ref(false);
 const indexBars = shallowRef([]);
 const referenceTime = ref(null);
+const overviewWindow = computed(() => historyWindow(resolution.value, referenceTime.value));
+const requestedWindow = computed(() => zoomRange.value
+  ? zoomHistoryWindow(zoomRange.value, overviewWindow.value, referenceTime.value)
+  : overviewWindow.value);
 const live = shallowRef([]),
   history = shallowRef([]);
 const loading = ref(false),
@@ -56,27 +61,36 @@ const historicalSlices = computed(() => buildHistoricalSkew({
 const historicalSeries = computed(() => mergeSkewHistory(
   preparedHistory.value[delta.value] || [], constantMaturityHistory(historicalSlices.value),
 ));
+const chartWindow = computed(() => {
+  const window = requestedWindow.value;
+  if (!zoomRange.value) return window;
+  const timestamps = new Set(indexBars.value.map(bar => bar.ts + 3600));
+  for (const point of historicalSeries.value) timestamps.add(point.ts);
+  return availableZoomWindow(window, overviewWindow.value, timestamps);
+});
 const currentSeries = computed(() => constantMaturityCurve(
   buildCurrentSkew(live.value.map(q => ({ ...q, ts: referenceTime.value })), selectedDelta.value),
   referenceTime.value,
 ));
 const sampledHistory = computed(() => buildSkewTimeSeries({ history: historicalSeries.value, tenors: TENORS,
   asOf: referenceTime.value, view: resolution.value }).series.flatMap(s => s.points.filter(Boolean)));
-const rankHistory = computed(() => sampledHistory.value.filter(point => point.ts % historySpec.value.step === 0));
+const rankHistory = computed(() => sampledHistory.value.filter(point => point.ts % overviewWindow.value.step === 0));
 const rankedCurrent = computed(() => rankCurrentSkew(currentSeries.value, rankHistory.value, "tenorDays"));
 const timeSeries = computed(() => buildSkewTimeSeries({
-  history: historicalSeries.value, current: rankedCurrent.value, tenors: TENORS,
-  asOf: referenceTime.value, view: resolution.value,
+  history: historicalSeries.value, tenors: TENORS,
+  current: referenceTime.value <= chartWindow.value.to || !zoomRange.value ? rankedCurrent.value : [],
+  asOf: referenceTime.value, window: chartWindow.value,
 }));
 const indexPoints = computed(() => {
-  const scheduled = new Set(historyWindow(resolution.value, referenceTime.value).timestamps);
+  const scheduled = new Set(chartWindow.value.timestamps);
   return indexBars.value.filter(bar => scheduled.has(bar.ts + 3600))
     .map(bar => ({ ts: bar.ts + 3600, price: bar.close }));
 });
 const visibleObservations = computed(() => timeSeries.value.series
   .filter(s => visibleTenors.value.includes(s.tenorDays)).reduce((n, s) => n + s.points.filter(Boolean).length, 0));
-const expectedHistoryCount = computed(() => historyWindow(resolution.value, referenceTime.value).timestamps.length * visibleTenors.value.length);
-const loadedHistoryCount = computed(() => sampledHistory.value.filter(p => visibleTenors.value.includes(p.tenorDays)).length);
+const expectedHistoryCount = computed(() => chartWindow.value.timestamps.length * visibleTenors.value.length);
+const loadedHistoryCount = computed(() => timeSeries.value.series
+  .filter(s => visibleTenors.value.includes(s.tenorDays)).reduce((n, s) => n + s.points.filter(p => p && !p.live).length, 0));
 function toggleTenor(tenor) {
   visibleTenors.value = visibleTenors.value.includes(tenor)
     ? visibleTenors.value.filter(t => t !== tenor)
@@ -142,7 +156,8 @@ async function loadHistory(chain, nextAsset, asOf) {
       liveIvs: () => new Map(live.value.map(q => [q.name, q.iv])),
       signal,
       asOf,
-      window: historyWindow(resolution.value, asOf),
+      // Fetch finer target closes while retaining coverage for the overview.
+      window: { ...requestedWindow.value, from: overviewWindow.value.from },
       onActivity: (activity) => {
         if (!active()) return;
         historyActivity.value = activity;
@@ -185,6 +200,7 @@ async function load(nextAsset = asset.value) {
   const currentController = new AbortController();
   controller = currentController;
   const { signal } = currentController;
+  if (switchingAsset) zoomRange.value = null;
   asset.value = nextAsset;
   loading.value = true;
   liveProgress.value = { checked: 0, total: 0 };
@@ -276,7 +292,8 @@ onMounted(() => {
     queueStatus.value = getThalexQueueStatus();
   }, 1000);
 });
-watch([resolution, delta], () => {
+watch([resolution, showIndex], () => { zoomRange.value = null; }, { flush: "sync" });
+watch([resolution, delta, zoomRange], () => {
   if (currentChain.length) void loadHistory(currentChain, asset.value, referenceTime.value);
 });
 onBeforeUnmount(() => {
@@ -299,6 +316,9 @@ onBeforeUnmount(() => {
           <StyledSelectMenu id="delta" v-model="delta" toolbar label="Delta" :options="DELTAS" />
           <StyledSelectMenu id="resolution" v-model="resolution" toolbar label="History" :options="HISTORY_VIEWS" />
           <button class="segment" type="button" :aria-pressed="showIndex" @click="showIndex = !showIndex">Index price</button>
+          <button v-if="zoomRange" class="segment" type="button" @click="zoomRange = null">Reset zoom</button>
+          <button class="segment" type="button" :aria-pressed="showSkewExtremes"
+            @click="showSkewExtremes = !showSkewExtremes">Skew extremes</button>
           <div class="toolbarGroup tenorControls" role="group" aria-label="Visible tenors">
             <button v-for="tenor in TENORS" :key="tenor" type="button" class="segment"
               :style="{ '--tenor-color': TENOR_COLORS[tenor] }" :aria-pressed="visibleTenors.includes(tenor)"
@@ -317,12 +337,15 @@ onBeforeUnmount(() => {
       <SkewChart ref="chart" :data="timeSeries" :visible-tenors="visibleTenors"
         :resolution="resolution" :asset="asset" :delta-label="deltaLabel"
         :show-index="showIndex" :index-points="indexPoints"
+        :zoomed="!!zoomRange" @zoom="zoomRange = $event"
+        :show-skew-extremes="showSkewExtremes"
         :loading="fetching" />
     </section>
 
     <div class="dataFootnotes">
       <p :title="fetchDetails" role="status">{{ fetching ? (cooldownSeconds ? `API cooldown · ${cooldownSeconds}s` : 'Updating data…') : error ? 'Update incomplete' : 'Snapshot loaded' }}
-        · {{ visibleTenors.length }} constant-tenor series · {{ historySpec.sampling }} · {{ loadedHistoryCount }}/{{ expectedHistoryCount }} historical observations</p>
+        · {{ visibleTenors.length }} constant-tenor series · {{ chartWindow.sampling }} · {{ loadedHistoryCount }}/{{ expectedHistoryCount }} historical observations
+        <template v-if="!fetching && chartWindow.step > requestedWindow.step"> · Finer closes unavailable</template></p>
       <p>Call IV − put IV at the same absolute delta · Volatility points · Positive: calls richer · Negative: puts richer</p>
       <p>Constant maturity · Constant {{ deltaLabel }} · Call/put total variance interpolated separately before subtraction.</p>
       <details v-if="sourceNotes.length"><summary>Data notices · {{ sourceNotes.length }}</summary>
@@ -364,9 +387,12 @@ onBeforeUnmount(() => {
         Each window also shows the latest completed hourly close. Use the tenor buttons to show or hide each curve.
         Percentiles use equally spaced observations in the selected history window.</p>
       <p>Live marks are collected as a snapshot and update on refresh. Historical points also use closing mark IV.</p>
-      <p>Skew lines use cubic B-spline smoothing between annotations. The highest skew and up to two distinct troughs
-        across visible tenors are marked at their observed values. Percentiles use the original observations.
-        Index price adds a panel below skew on the same UTC date axis, with the highest and lowest sampled closes labeled in USD.</p>
+      <p>The overview smooths skew lines with cubic B-splines. The zoomed view connects each sampled close with straight segments.
+        The window high and low across visible tenors
+        are marked at their observed values and UTC timestamps. Percentiles use the original observations.
+        Index price adds a panel below skew on the same UTC date axis, with the highest and lowest sampled closes labeled in USD.
+        Drag across the skew panel to zoom both panels and load finer sampled closes where available. Reset zoom returns to the selected history window.
+        Skew extremes traces the lowest negative and highest positive observations across visible tenors at each timestamp.</p>
     </details>
   </main>
 </template>

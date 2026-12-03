@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { asyncBufferFromFile, parquetReadObjects } from "hyparquet";
-import { HISTORY_VIEWS, historyWindow } from "../src/skew-timeseries.js";
+import { historyWindow } from "../src/skew-timeseries.js";
 import { DELTAS, buildHistoricalSkew } from "../src/skew.js";
 import { constantMaturityHistory } from "../src/constant-maturity.js";
 
@@ -12,8 +12,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const source = path.resolve(root, "../backtest/source-data/thalex");
 const files = (await fs.readdir(source)).sort();
 const now = Date.now() / 1000;
-const targets = new Set(HISTORY_VIEWS.flatMap(view => historyWindow(view.value, now).timestamps));
-const cutoff = Math.min(...targets) - 3600;
+const cutoff = historyWindow("1y", now).from - 3600;
 const rawCutoff = Math.floor(now / 3600) * 3600 - 7 * 86400;
 const cutoffMonth = new Date(cutoff * 1000)
   .toISOString()
@@ -61,7 +60,8 @@ for (const asset of ["BTC", "ETH"]) {
     await fs.writeFile(path.join(out, filename), text);
     return filename;
   };
-  const index = new Map(), expiries = new Map(), sampledQuotes = [];
+  const index = new Map(), expiries = new Map();
+  const prepared = new Map(DELTAS.map(({ value }) => [value, []]));
   let marksThrough = null;
   const indexFiles = files.filter((n) =>
     new RegExp(`^${asset}USD_index_1h_\\d{6}\\.parquet$`).test(n),
@@ -99,6 +99,7 @@ for (const asset of ["BTC", "ETH"]) {
   }
   for (const filename of markFiles) {
     console.log(`[${asset}] ${filename}`);
+    const hourlyQuotes = [];
     for (const row of await read(filename, [
       "ts",
       "instrument_name",
@@ -126,7 +127,7 @@ for (const asset of ["BTC", "ETH"]) {
         iv <= 0
       )
         continue;
-      if (targets.has(ts + 3600) && index.has(ts)) sampledQuotes.push({
+      if (index.has(ts)) hourlyQuotes.push({
         ...spec, ts: ts + 3600, iv, spot: index.get(ts)[4],
       });
       if (ts < rawCutoff) continue;
@@ -135,6 +136,11 @@ for (const asset of ["BTC", "ETH"]) {
       if (!instruments.has(name))
         instruments.set(name, { ...spec, name, rows: new Map() });
       instruments.get(name).rows.set(ts, iv);
+    }
+    // Each close is independent. Process one source month at a time to bound memory.
+    for (const { value, delta } of DELTAS) {
+      const points = constantMaturityHistory(buildHistoricalSkew({ quotes: hourlyQuotes, delta, limit: Infinity }));
+      for (const p of points) prepared.get(value).push([p.ts, p.tenorDays, p.callIv, p.putIv, p.nearExpiry, p.farExpiry, p.weight]);
     }
   }
   const indexRows = [...index.values()].sort((a, b) => a[0] - b[0]);
@@ -151,17 +157,14 @@ for (const asset of ["BTC", "ETH"]) {
       marks: marksThrough,
     },
     ivBasis: "close",
-    // Keep the sampled year for the optional price backdrop, plus recent raw
-    // closes for incremental delta calculations. No extra browser API fetch.
-    index: await write("index", { rows: indexRows.filter(row => row[0] >= rawCutoff || targets.has(row[0] + 3600)) }),
+    // Keep hourly closes for both panels so older brush windows can zoom from the archive.
+    index: await write("index", { rows: indexRows }),
     prepared: {},
     expiries: {},
   };
-  for (const { value, delta } of DELTAS) {
-    const points = constantMaturityHistory(buildHistoricalSkew({ quotes: sampledQuotes, delta, limit: Infinity }));
-    manifest.prepared[value] = await write(`prepared-${value}`, { version: 1, rows: points.map(p =>
-      [p.ts, p.tenorDays, p.callIv, p.putIv, p.nearExpiry, p.farExpiry, p.weight]) });
-    console.log(`[${asset}] ${value}Δ: ${points.length} prepared constant-tenor observations`);
+  for (const [value, rows] of prepared) {
+    manifest.prepared[value] = await write(`prepared-${value}`, { version: 1, rows });
+    console.log(`[${asset}] ${value}Δ: ${rows.length} prepared constant-tenor observations`);
   }
   let quoteCount = 0;
   for (const [expiry, instruments] of expiries) {

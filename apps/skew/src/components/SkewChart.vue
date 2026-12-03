@@ -2,23 +2,30 @@
 import * as d3 from "d3";
 import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
-import { skewDateTicks, skewExtrema, skewTimeSeriesPath, TENOR_COLORS, tenorLegendLabel } from "./skew-curve.js";
+import { skewDateTicks, skewExtrema, skewExtremeSeries, skewTimeSeriesPath, TENOR_COLORS, tenorLegendLabel } from "./skew-curve.js";
 const props = defineProps({
   data: { type: Object, required: true },
   visibleTenors: { type: Array, default: () => [] },
   indexPoints: { type: Array, default: () => [] },
   showIndex: Boolean,
+  zoomed: Boolean,
+  showSkewExtremes: Boolean,
   resolution: { type: String, default: "3m" },
   asset: String, deltaLabel: String,
   loading: Boolean,
 });
+const emit = defineEmits(["zoom"]);
 const svgRef = ref(null);
 const clipId = `skew-time-${useId()}`;
 const signed = value => `${d3.format("+.2f")(value * 100)} vol pts`;
 const price = d3.format("$,.0f");
+const percent = d3.format("+.2%");
 const closeDate = d3.utcFormat("%-d %b %Y");
 const closeTime = d3.utcFormat("%-d %b %H:%M UTC");
+const observationStamp = ts => (ts % 86400 === 0 ? closeDate : closeTime)(new Date(ts * 1000));
 let resizeObserver;
+let brushing = false;
+let redrawPending = false;
 
 function drawAnnotations(layer, annotations, width, panelBottom) {
   const extrema = layer.append("g").attr("pointer-events", "none").selectAll("g").data(annotations).join("g")
@@ -42,8 +49,53 @@ function drawAnnotations(layer, annotations, width, panelBottom) {
     });
 }
 
+function drawIndexBrush(svg, x, { top, plotBottom, indexTop, axisY }, indexPoints, indexBand) {
+  const [left, right] = x.range();
+  const summary = svg.append("text").attr("class", "index-brush-summary")
+    .attr("x", left).attr("y", indexTop - 9).attr("fill", "#a9abb6").attr("font-size", 11);
+  const brushLayer = svg.append("g").attr("class", "skew-index-brush");
+  function showCloses(closes) {
+    const first = closes[0], last = closes.at(-1);
+    summary.attr("data-export-omit", null).text(closes.length > 1
+      ? `Index closes ${price(first.price)} → ${price(last.price)} · ${percent(last.price / first.price - 1)}`
+      : first ? `Index close ${price(first.price)} · ${observationStamp(first.ts)}` : "No index closes in selection");
+  }
+  function showWindow() {
+    if (props.zoomed) showCloses(indexPoints);
+    else summary.attr("data-export-omit", "").text("Drag across skew to zoom both charts");
+  }
+  const brush = d3.brushX().extent([[left, top], [right, plotBottom]])
+    .on("start", () => { brushing = true; })
+    .on("brush end", event => {
+      const { selection } = event;
+      indexBand.attr("display", selection ? null : "none");
+      const range = selection?.map(pixel => +x.invert(pixel) / 1000);
+      if (selection) {
+        indexBand.attr("x", selection[0]).attr("width", selection[1] - selection[0]);
+        const [from, to] = range;
+        showCloses(indexPoints.filter(point => point.ts >= from && point.ts <= to));
+      } else showWindow();
+      if (event.type === "end") {
+        brushing = false;
+        if (range) emit("zoom", range);
+        else if (redrawPending) queueMicrotask(draw);
+      }
+    });
+  indexBand.attr("y", indexTop).attr("height", axisY - indexTop);
+  brushLayer.call(brush);
+  brushLayer.select(".selection").attr("fill", "#e8eaed").attr("fill-opacity", 0.10)
+    .attr("stroke", "#a9abb6").attr("stroke-opacity", 0.45);
+  brushLayer.selectAll(".handle").attr("data-export-omit", "");
+  showWindow();
+}
+
 function draw() {
   if (!svgRef.value) return;
+  if (brushing) {
+    redrawPending = true;
+    return;
+  }
+  redrawPending = false;
   const host = svgRef.value.parentElement;
   const W = Math.max(360, host.clientWidth || 1200);
   const H = host.clientHeight || 620;
@@ -64,23 +116,28 @@ function draw() {
   const indexSeries = timestamps.map(ts => pricesByTime.get(ts));
   const indexPoints = indexSeries.filter(Boolean);
   const indexTop = axisY - Math.max(96, (axisY - margin.top) * 0.30);
-  const plotBottom = indexPoints.length ? indexTop - 34 : axisY;
+  const indexVisible = indexPoints.length > 0 || (props.showIndex && props.zoomed);
+  const plotBottom = indexVisible ? indexTop - 34 : axisY;
   if (!points.length) {
     svg.append("text").attr("x", W / 2).attr("y", (margin.top + plotBottom) / 2).attr("text-anchor", "middle")
       .attr("fill", "#777b83").attr("font-size", 15)
       .text(!props.visibleTenors.length ? "Select a tenor" : props.loading ? "Loading skew history…" : "No observations available for this history window.");
   }
-  if (!timestamps.length || (!points.length && !indexPoints.length)) return;
+  if (!timestamps.length || (!points.length && !indexVisible)) return;
   let from = props.data.from, to = props.data.to;
   if (from === to) { from -= 1800; to += 1800; }
   const x = d3.scaleUtc([new Date(from * 1000), new Date(to * 1000)], [margin.left, plotRight]);
   const xPosition = ts => x(new Date(ts * 1000));
   const { interval, format } = skewDateTicks(props.resolution);
   const bottomAxis = svg.append("g").attr("class", "skew-date-ticks").attr("transform", `translate(0,${axisY})`)
-    .call(d3.axisBottom(x).ticks(interval).tickFormat(format).tickSize(0).tickPadding(12));
+    .call(d3.axisBottom(x).ticks(props.zoomed ? Math.max(2, Math.floor((plotRight - margin.left) / 115)) : interval)
+      .tickFormat(props.zoomed ? null : format).tickSize(0).tickPadding(12));
   bottomAxis.select(".domain").remove();
   bottomAxis.selectAll("text").attr("fill", "#898e97").attr("font-size", 11);
 
+  let indexBand;
+  if (indexVisible) indexBand = svg.append("rect").attr("class", "index-brush-band")
+    .attr("fill", "#e8eaed").attr("fill-opacity", 0.10).attr("display", "none");
   if (indexPoints.length) {
     const low = d3.least(indexPoints, point => point.price);
     const high = d3.greatest(indexPoints, point => point.price);
@@ -96,22 +153,23 @@ function draw() {
     const extrema = low.price === high.price ? [high] : [high, low];
     drawAnnotations(indexPanel, extrema.map(point => {
       const label = low.price === high.price ? "Index" : point === high ? "Index high" : "Index low";
-      const date = new Date(point.ts * 1000);
-      const stamp = point.ts % 86400 === 0 ? closeDate(date) : closeTime(date);
       return { kind: "index", x: xPosition(point.ts), y: priceY(point.price), above: point === high,
-        color: "#a9abb6", text: `${label} ${price(point.price)} · ${stamp}` };
+        color: "#a9abb6", text: `${label} ${price(point.price)} · ${observationStamp(point.ts)}` };
     }), W, axisY);
   }
-  if (!points.length) return;
+  if (!points.length) {
+    if (indexBand) drawIndexBrush(svg, x, { top: margin.top, plotBottom, indexTop, axisY }, indexPoints, indexBand);
+    return;
+  }
   const [lo, hi] = d3.extent([0, ...points.map(p => p.skew)]);
   const pad = Math.max((hi - lo) * 0.12, 0.005);
   const y = d3.scaleLinear([lo - pad, hi + pad], [plotBottom, margin.top]);
-  const { lows, high } = skewExtrema(points);
-  const anchors = new Set(high ? [high, ...lows] : []);
+  const { low, high } = skewExtrema(points);
+  const anchors = new Set(high ? [high, low] : []);
   const annotations = Array.from(anchors, point => ({
     kind: "skew", x: xPosition(point.ts), y: y(point.skew), above: point === high,
     color: TENOR_COLORS[point.tenorDays],
-    text: `${point === high ? "High" : "Low"} ${tenorLegendLabel(point.tenorDays)} · ${signed(point.skew)}`,
+    text: `${point === high ? "High" : "Low"} ${tenorLegendLabel(point.tenorDays)} · ${signed(point.skew)} · ${observationStamp(point.ts)}`,
   }));
   svg.append("line").attr("x1", margin.left).attr("x2", plotRight)
     .attr("y1", y(0)).attr("y2", y(0)).attr("stroke", "#292b30");
@@ -139,9 +197,23 @@ function draw() {
     .attr("height", plotBottom - margin.top);
   const curves = svg.append("g").attr("clip-path", `url(#${clipId})`)
     .selectAll("g").data(visible, s => s.tenorDays).join("g").attr("class", "tenor-series");
-  curves.append("path").attr("class", "tenor-line").attr("d", s => skewTimeSeriesPath(s.points, xPosition, y, anchors))
+  curves.append("path").attr("class", "tenor-line")
+    .attr("d", s => skewTimeSeriesPath(s.points, xPosition, y, { anchors, smooth: !props.zoomed }))
     .attr("fill", "none").attr("stroke", s => TENOR_COLORS[s.tenorDays]).attr("stroke-width", 1.65);
+  if (props.showSkewExtremes) {
+    const extremes = skewExtremeSeries(timestamps, visible);
+    const overlay = svg.append("g").attr("class", "skew-extremes-overlay")
+      .attr("clip-path", `url(#${clipId})`).attr("opacity", 0.55).attr("pointer-events", "none");
+    overlay.selectAll("path").data(extremes).join("path")
+      .attr("d", d3.line().defined(Boolean).x(point => xPosition(point.ts)).y(point => y(point.skew)))
+      .attr("fill", "none").attr("stroke", "#e8eaed").attr("stroke-width", 1.1).attr("stroke-dasharray", "4 4");
+    overlay.selectAll("circle")
+      .data(extremes.flatMap(series => series.filter((point, i) => point && !series[i - 1] && !series[i + 1])))
+      .join("circle").attr("cx", point => xPosition(point.ts)).attr("cy", point => y(point.skew))
+      .attr("r", 1.5).attr("fill", "#e8eaed");
+  }
   drawAnnotations(svg, annotations, W, plotBottom);
+  if (indexBand) drawIndexBrush(svg, x, { top: margin.top, plotBottom, indexTop, axisY }, indexPoints, indexBand);
 }
 onMounted(() => {
   draw();
@@ -153,7 +225,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
 });
-watch(() => [props.data, props.resolution, props.visibleTenors, props.asset, props.deltaLabel, props.loading, props.showIndex, props.indexPoints], draw);
+watch(() => [props.data, props.resolution, props.visibleTenors, props.asset, props.deltaLabel, props.loading, props.showIndex, props.indexPoints, props.showSkewExtremes, props.zoomed], draw);
 defineExpose({ exportPng: (options = {}) => exportChartToPng({
   element: svgRef.value,
   filename: `${props.asset}-${props.deltaLabel.replace("Δ", "delta")}-skew-history-${props.resolution}.png`,
@@ -165,6 +237,6 @@ defineExpose({ exportPng: (options = {}) => exportChartToPng({
 </script>
 <template>
   <div class="chart-scroll">
-    <svg ref="svgRef" role="img" :aria-label="`${asset} ${deltaLabel} call-minus-put skew over time, with red-to-blue lines for each constant tenor${showIndex ? ' and an index-price panel below, sharing the date axis' : ''}`"></svg>
+    <svg ref="svgRef" role="img" :aria-label="`${asset} ${deltaLabel} call-minus-put skew over time, with red-to-blue lines for each constant tenor${showSkewExtremes ? ', dashed lines for the lowest negative and highest positive skew' : ''}${showIndex ? ' and an index-price panel below, sharing the date axis' : ''}`"></svg>
   </div>
 </template>

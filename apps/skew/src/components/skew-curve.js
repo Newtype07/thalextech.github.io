@@ -1,4 +1,4 @@
-import { curveBasis, greatest, line, utcDay, utcFormat, utcMonday, utcMonth } from "d3";
+import { curveBasis, curveLinear, greatest, least, line, utcDay, utcFormat, utcMonday, utcMonth } from "d3";
 
 // Colors are stable by tenor, independent of visible series or history window.
 export const TENOR_COLORS = {
@@ -18,40 +18,37 @@ const dateTicks = {
 };
 export const skewDateTicks = resolution => dateTicks[resolution] ?? dateTicks["3m"];
 
-export function skewExtrema(points) {
-  const lowestByTime = new Map();
-  for (const point of points) {
-    const lowest = lowestByTime.get(point.ts);
-    if (!lowest || point.skew < lowest.skew) lowestByTime.set(point.ts, point);
+export function skewExtremeSeries(timestamps, visible) {
+  const lows = [], highs = [];
+  for (const i of timestamps.keys()) {
+    let low = null, high = null;
+    for (const series of visible) {
+      const point = series.points[i];
+      if (!point) continue;
+      if (point.skew < (low?.skew ?? 0)) low = point;
+      if (point.skew > (high?.skew ?? 0)) high = point;
+    }
+    lows.push(low);
+    highs.push(high);
   }
-  const byTime = [...lowestByTime.values()].sort((a, b) => a.ts - b.ts);
-  const high = greatest(points, point => point.skew);
-  if (!byTime.some(point => point.skew < high?.skew)) return { lows: [], high: null };
-
-  // Compare one low per timestamp so multiple tenors or adjacent observations
-  // from the same trough do not take both annotations.
-  const troughs = byTime.filter((point, index) => {
-    const before = byTime[index - 1]?.skew ?? Infinity;
-    const after = byTime[index + 1]?.skew ?? Infinity;
-    return point.skew < high.skew && point.skew <= before && point.skew < after;
-  }).sort((a, b) => a.skew - b.skew);
-  const [deepest] = troughs;
-  const separation = (byTime.at(-1).ts - byTime[0].ts) * 0.03;
-  const second = troughs.find(point => Math.abs(point.ts - deepest.ts) > separation);
-  const lows = second ? [deepest, second] : troughs.slice(0, 1);
-  return { lows, high };
+  return [lows, highs];
 }
 
-export function skewTimeSeriesPath(points, x, y, anchors) {
-  // A cubic B-spline rounds short-lived corners within each uninterrupted run.
-  // This is display smoothing only: source values, tooltips and ranks stay raw.
-  const path = line().x(p => x(p.ts)).y(p => y(p.skew)).curve(curveBasis);
+export function skewExtrema(points) {
+  const low = least(points, point => point.skew);
+  const high = greatest(points, point => point.skew);
+  return low?.skew === high?.skew ? { low: null, high: null } : { low, high };
+}
+
+export function skewTimeSeriesPath(points, x, y, { anchors, smooth = true } = {}) {
+  const path = line().x(p => x(p.ts)).y(p => y(p.skew)).curve(smooth ? curveBasis : curveLinear);
   const paths = [];
   let run = [];
   for (const point of [...points, null]) {
     if (point) run.push(point);
     else if (run.length) {
       if (run.length === 1) paths.push(`M${x(run[0].ts) - 3},${y(run[0].skew)}h6`);
+      else if (!smooth || !anchors?.size) paths.push(path(run));
       else {
         // Join the smoothed segments at annotated observations so the line
         // passes through the exact value shown by each marker.

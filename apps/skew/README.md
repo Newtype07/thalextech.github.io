@@ -41,11 +41,11 @@ Total-variance interpolation reference: [QuantLib BlackVarianceCurve implementat
 | 1 week | Hourly UTC closes | 169 |
 
 Months and years use calendar boundaries with end-of-month and leap-year clamping. Each window uses its regular UTC sampling grid and adds the latest completed hourly close when it falls after the last regular close. A fresh live mark may add a later endpoint. Percentiles use the regular grid.
-Skew annotations and calculations use the original observations. Cubic B-spline curves smooth the lines between annotations. Gaps in the source data stay visible. Shorter tenors start red, intermediate tenors transition through rose and purple, and the longest tenor is blue. Colors remain stable when a tenor is hidden or the history window changes.
+Skew annotations and calculations use the original observations. The overview smooths skew lines with cubic B-splines. The zoomed view connects each sampled close with straight segments. Gaps in the source data stay visible. Shorter tenors start red, intermediate tenors transition through rose and purple, and the longest tenor is blue. Colors remain stable when a tenor is hidden or the history window changes.
 
 The chart defaults to visible 1w / 1m / 3m / 6m lines. Use the toolbar to toggle any of the six tenors. A live value extends its tenor's line in the same color.
 
-The **Index price** toggle adds a price panel below skew on the same UTC date axis. It labels the highest and lowest sampled closes in USD and shows when they occurred. The panel defaults off, reuses loaded index closes, and appears in PNG exports when enabled.
+The **Index price** toggle adds a price panel below skew on the same UTC date axis. Drag across the skew plot to zoom both panels. Selections up to six weeks use hourly closes, and wider selections use a coarser grid when appropriate. Reset zoom restores the original window. The index panel labels its sampled extrema and appears in PNG exports when enabled.
 
 Live marks use one batched option WebSocket snapshot, with REST filling missing names. Historical points use closing mark IV. Live delta and maturity calculations share the refresh reference time. Refresh collects a fresh snapshot. Switching delta or history windows reuses stored observations and fetches missing inputs.
 
@@ -53,7 +53,7 @@ PNG exports include the chart title, date axis, visible tenor lines and annotati
 
 ## Historical expiry universe and backfill
 
-Fixed-tenor history includes contracts that were alive at a historical timestamp but are expired today. The version-3 `thalex-skew-history` cache prepares a full calendar year directly from the canonical backtest Parquet files. Build time uses the union of the five sampling grids, computes all three delta surfaces using the same domain functions as runtime, and writes compact constant-tenor series. The browser decodes those small series before loading recent raw inputs; it does not download or recalculate a year of hourly strike ladders.
+Fixed-tenor history includes contracts that were alive at a historical timestamp but are expired today. The version-3 `thalex-skew-history` cache prepares hourly index closes and constant-tenor skew for the full calendar year from the canonical backtest Parquet files. All three delta series use the same domain functions as runtime. The browser reads the prepared series before loading recent raw option inputs.
 
 Only one recent week of raw option inputs is packaged for incremental supplementation. The build prunes obsolete content-hashed files in its generated output. Prepared history and API-derived observations merge by exact timestamp and tenor, with successful API additions replacing matching keys without dropping older history. Estimates and source conventions do not differ between the build and runtime models.
 
