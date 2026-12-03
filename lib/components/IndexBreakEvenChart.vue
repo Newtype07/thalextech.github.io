@@ -427,7 +427,7 @@ function render() {
       }
     });
   const levelEndX = level => Number.isFinite(level?.expiryTs)
-    ? x(new Date(level.expiryTs * 1000))
+    ? Math.min(innerWidth, x(new Date(level.expiryTs * 1000)))
     : innerWidth;
   const levelOpacity = level => Number.isFinite(level?.opacity) ? level.opacity : 0.7;
   // Levels may supply a dated path; other consumers retain horizontal lines.
@@ -647,7 +647,7 @@ function render() {
         )
         .map((label) => ({
           ...label,
-          x1: Number.isFinite(label.expiryTs) ? x(new Date(label.expiryTs * 1000)) : innerWidth,
+          x1: levelEndX(label),
           x2: label.outside ? currentLabelX - 4 : rightX + 2,
           y1: label.anchorY,
           y2: label.y + (levels.length ? 0 : PRICE_LABEL_BASELINE_OFFSET),

@@ -45,8 +45,8 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       return "blob:chart-export";
     });
     t.mock.method(Date, "now", () => history.observations.at(-1).ts * 1000);
-    const nextExpiry = history.legs[0].expiry + 21 * 86400;
-    const nextPairs = [80000, 81000, 81500, 82000, 84000].flatMap(strike => history.legs.map(leg => ({
+    const nextExpiry = history.legs[0].expiry + 90 * 86400;
+    const nextPairs = [80000, 80950, 81000, 81500, 82000, 84000].flatMap(strike => history.legs.map(leg => ({
       ...leg, strike, expiry: nextExpiry, name: `${leg.name}-next-${strike}`,
     })));
     t.mock.method(globalThis, "fetch", async input => {
@@ -330,7 +330,7 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
 
     [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Break-even").click();
     await settle();
-    assert.match(window.document.querySelector(".periodPicker .pillValue").textContent, /^Auto · 4\d(?:\.\d)?d$/,
+    assert.match(window.document.querySelector(".periodPicker .pillValue").textContent, /^Auto · 18\d(?:\.\d)?d$/,
       "longer maturities retain the maturity-based automatic window");
 
     [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Theta cone").click();
@@ -345,6 +345,31 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       assert.equal(price.hasAttribute("fill"), false);
       assert.equal(arrow.getAttribute("fill"), arrow.textContent.includes("↓") ? "#ca6660" : "#3aaa7a");
     }
+
+    await selectMaturity("first");
+    window.document.querySelector("#option-strike").click();
+    await settle();
+    [...window.document.querySelectorAll("#option-strike-menu button")]
+      .find(node => node.textContent.trim() === "80,950").click();
+    await settle();
+    const projection = () => window.document.querySelector('path[stroke-dasharray="6,4"]');
+    const chartBoundary = (history.observations.at(-1).ts + 30 * 86400) * 1000;
+    assert.equal(+projection().__data__.at(-1).date, chartBoundary);
+    const bands = [...window.document.querySelectorAll(".rangeBands path")].map(node => node.__data__);
+    assert.equal(bands.length, 2, "both maturity cones remain visible");
+    assert.equal(+bands.find(band => band.expiryTs === nextExpiry).points.at(-1).date, chartBoundary);
+    assert.equal(+bands.find(band => band.expiryTs !== nextExpiry).points.at(-1).date, history.legs[0].expiry * 1000);
+    assert.equal(window.document.querySelectorAll('.priceLabels text[aria-label*="after holding for 30 days"]').length, 2);
+
+    [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Break-even").click();
+    await settle();
+    assert.equal(window.document.querySelector(".periodPicker .pillValue").textContent, "Auto · 60d");
+    assert.equal(+projection().__data__.at(-1).date, chartBoundary);
+    const rightEdge = Number(window.document.querySelector("clipPath rect").getAttribute("width"));
+    const levelEnds = [...window.document.querySelectorAll(".breakEvenLevels g path:first-child")]
+      .map(node => Number(node.getAttribute("d").split("H").at(-1)));
+    assert.equal(levelEnds.length, 4, "both maturities retain both break-even levels");
+    assert.equal(levelEnds.filter(x => x === rightEdge).length, 2, "later break-even levels stop at the right edge");
   } finally {
     app?.unmount();
     await window.happyDOM.close();

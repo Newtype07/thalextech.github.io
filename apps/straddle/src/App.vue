@@ -40,6 +40,7 @@ const DEFAULT_HISTORY_POINT_LIMIT = 1500;
 const MIN_HISTORY_POINT_LIMIT = 100;
 const MAX_HISTORY_POINT_LIMIT = 10000;
 const MIN_AUTO_SPOT_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
+const ALL_MATURITIES_FORWARD_SECONDS = 30 * 24 * 60 * 60;
 const HISTORY_POINT_DEBOUNCE_MS = 350;
 const DEFAULT_CIRCLE_SIZE = 4;
 const MIN_CIRCLE_SIZE = 2;
@@ -262,15 +263,6 @@ const availableStraddles = computed(() =>
 const allMaturityStraddles = computed(() =>
   availableStraddles.value.filter(straddle => straddle.strike === selectedStrike.value),
 );
-const breakEvenHorizonTs = computed(() => isAllMaturities.value
-  ? Math.max(...availableStraddles.value.map(straddle => straddle.expiryTs))
-  : selectedMaturityTs.value,
-);
-
-
-
-// Use the longest listed maturity for the all-maturities horizon so changing
-// strike doesn't change the time scale. Cones retain the exact automatic span.
 const breakEvenTimeWindow = computed(() => {
   if (ui.mode !== "breakeven") return null;
   const interval = historyInterval.value;
@@ -278,17 +270,17 @@ const breakEvenTimeWindow = computed(() => {
   const entryTs = rows.reduce((latest, row) =>
     Number.isFinite(row?.ts) && Number.isFinite(row?.index_price_close)
       ? Math.max(latest, row.ts) : latest, 0) || Math.floor(Date.now() / 1000 / interval) * interval;
-  const expiryTs = breakEvenHorizonTs.value;
-  const timeToExpiry = expiryTs - entryTs;
-  if (!Number.isFinite(timeToExpiry) || timeToExpiry <= 0) return null;
+  const to = isAllMaturities.value ? entryTs + ALL_MATURITIES_FORWARD_SECONDS : selectedMaturityTs.value;
+  const forwardSpan = to - entryTs;
+  if (!Number.isFinite(forwardSpan) || forwardSpan <= 0) return null;
 
-  const automaticSpan = Math.max(MIN_AUTO_SPOT_LOOKBACK_SECONDS, 2 * timeToExpiry);
+  const automaticSpan = Math.max(MIN_AUTO_SPOT_LOOKBACK_SECONDS, 2 * forwardSpan);
   const targetSpan = isConeMode.value ? automaticSpan : breakEvenManualLookback.value ?? automaticSpan;
   const intervals = isConeMode.value ? Math.ceil(targetSpan / interval) : Math.round(targetSpan / interval);
   const pointCount = Math.min(breakEvenPointLimit.value, Math.max(2, intervals + 1));
   return {
     from: entryTs - (isConeMode.value ? targetSpan : interval * (pointCount - 1)),
-    to: expiryTs,
+    to,
     pointCount,
   };
 });
@@ -483,7 +475,7 @@ const breakEvenActualData = computed(() =>
 const breakEvenProjectedData = computed(() => {
   const actual = breakEvenActualData.value;
   if (!actual.length) return [];
-  const targetTs = breakEvenHorizonTs.value;
+  const targetTs = breakEvenTimeWindow.value?.to;
   if (!Number.isFinite(targetTs)) return [];
   const lastActual = actual[actual.length - 1];
   const targetDate = new Date(targetTs * 1000);
@@ -504,6 +496,8 @@ const thetaCones = computed(() => {
   const actual = breakEvenActualData.value;
   const latest = actual[actual.length - 1];
   if (!latest) return [];
+  const entryTs = latest.date.getTime() / 1000;
+  const chartEnd = breakEvenTimeWindow.value?.to;
   const entries = isAllMaturities.value
     ? allMaturityStraddles.value.map(straddle => ({
         ...straddle,
@@ -516,13 +510,17 @@ const thetaCones = computed(() => {
         premium: breakEvenMetrics.value?.straddleMark }];
   return entries.flatMap(entry => {
     const buildCone = isInitiallyHedgedCone.value ? buildInitiallyHedgedThetaCone : buildThetaCone;
+    const visibleEnd = Math.min(entry.expiryTs, chartEnd ?? entry.expiryTs);
+    const visibleDuration = visibleEnd - entryTs;
     const cone = buildCone({
       spot: latest.value, strike: entry.strike, premium: entry.premium,
-      entryTs: latest.date.getTime() / 1000, expiryTs: entry.expiryTs,
-      holdingPeriods: ui.showDayMarkers
-        ? coneMarkerOffsets(entry.expiryTs - latest.date.getTime() / 1000) : [],
+      entryTs, expiryTs: entry.expiryTs,
+      holdingPeriods: [visibleDuration, ...(ui.showDayMarkers ? coneMarkerOffsets(visibleDuration) : [])],
     });
-    return cone ? [{ ...cone, id: String(entry.expiryTs), expiryTs: entry.expiryTs }] : [];
+    return cone ? [{
+      ...cone, id: String(entry.expiryTs), expiryTs: entry.expiryTs,
+      points: cone.points.filter(point => point.date.getTime() <= visibleEnd * 1000),
+    }] : [];
   });
 });
 
@@ -531,7 +529,8 @@ const coneDayMarkers = computed(() => {
   const cone = thetaCones.value.reduce((longest, candidate) =>
     candidate.expiryTs > longest.expiryTs ? candidate : longest);
   const entry = cone.points[0];
-  const duration = cone.expiryTs - entry.date.getTime() / 1000;
+  const terminal = cone.points[cone.points.length - 1];
+  const duration = (terminal.date.getTime() - entry.date.getTime()) / 1000;
   const markers = coneMarkerOffsets(duration).flatMap(seconds => {
     const point = cone.points.find(candidate =>
       candidate.date.getTime() === entry.date.getTime() + seconds * 1000);
@@ -540,7 +539,6 @@ const coneDayMarkers = computed(() => {
       referenceValue: breakEvenCurrentIndex.value, label: coneMarkerLabel(seconds),
     }] : [];
   });
-  const terminal = cone.points[cone.points.length - 1];
   return [...markers, {
     id: "hold-expiry", date: terminal.date, low: terminal.low, high: terminal.high,
     referenceValue: breakEvenCurrentIndex.value, label: coneExpiryMarkerLabel(duration),
@@ -551,15 +549,17 @@ const chartBreakEvenLevels = computed(() => {
   if (!isConeMode.value) return allMaturityBreakEvenLevels.value;
   return thetaCones.value.flatMap(cone => {
     const terminal = cone.points[cone.points.length - 1];
+    const expiry = new Date(cone.expiryTs * 1000);
+    const labelBasis = terminal.date < expiry ? "Break-even after holding for 30 days" : "Expiry break-even";
     return ["low", "high"].map(side => ({
       id: `be-${side}-${cone.expiryTs}`,
       expiryTs: cone.expiryTs,
       value: terminal[side],
-      ...breakEvenEndpointLabel(maturityFormatter.format(terminal.date), side, terminal[side]),
+      ...breakEvenEndpointLabel(maturityFormatter.format(expiry), side, terminal[side]),
       opacity: 0.8,
       tooltip: isInitiallyHedgedCone.value
-        ? "Expiry break-even including a fixed hedge of the initial delta. The curve includes both straddle and hedge P&L, at constant implied volatility and before fees."
-        : "Expiry break-even. The curve shows earlier holding-period break-evens at constant implied volatility, before fees.",
+        ? `${labelBasis}, including a fixed hedge of the initial delta. Assumes constant implied volatility and excludes fees.`
+        : `${labelBasis}. Assumes constant implied volatility and excludes fees.`,
       points: cone.points.map(point => ({ date: point.date, value: point[side] })),
     }));
   });
