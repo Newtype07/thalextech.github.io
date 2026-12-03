@@ -43,7 +43,7 @@ const chartState = {
   mainGroup: null,
   xAxisGroup: null,
   spotLabel: null,
-  priceExtremes: null,
+  dataExtremes: null,
   pointsGroup: null,
   selectionLine: null,
   selectionLabel: null,
@@ -231,6 +231,8 @@ const axisStyle = (axisG) => {
 const formatDate = d3.utcFormat("%d %b %y %H:%M");
 const formatIndex = d3.format(",.2f");
 const formatIndexAxis = d3.format(",.0f");
+const formatThousands = d3.format(".1f");
+const formatIndexExtremum = value => value >= 1000 ? `${formatThousands(value / 1000)}K` : formatIndexAxis(value);
 const formatVol = d3.format(".1%");
 
 const applySelectionStyles = () => {
@@ -525,8 +527,8 @@ const ensureChartElements = () => {
     chartState.spotLabel = appendText(chartState.mainGroup, "spotLabel")
       .attr("dominant-baseline", "middle")
       .attr("pointer-events", "none");
-    chartState.priceExtremes = chartState.mainGroup.append("g")
-      .attr("class", "price-extremes")
+    chartState.dataExtremes = chartState.mainGroup.append("g")
+      .attr("class", "data-extremes")
       .attr("pointer-events", "none");
   }
 
@@ -593,7 +595,7 @@ function render() {
       .join("circle");
     chartState.legendGroup.attr("display", "none");
     chartState.spotLabel.text("");
-    chartState.priceExtremes.selectAll("text").remove();
+    chartState.dataExtremes.selectAll("text").remove();
     chartState.legendVisible = false;
     hideTooltip();
     return;
@@ -610,16 +612,19 @@ function render() {
 
   const pricePoints = data.filter(point =>
     point.date instanceof Date && Number.isFinite(point.index_price_close));
-  const ivValues = data.map(point => point.iv_close).filter(Number.isFinite);
   const price = point => point.index_price_close;
+  const iv = point => point.iv_close;
   const high = d3.greatest(pricePoints, price);
   const low = d3.least(pricePoints, price);
+  const volPoints = pricePoints.filter(point => Number.isFinite(iv(point)));
+  const maxVol = d3.greatest(volPoints, iv);
+  const minVol = d3.least(volPoints, iv);
   const xDomain = d3.extent(pricePoints, point => point.date);
   const yDomain = [low?.index_price_close, high?.index_price_close];
-  const [extentMin, extentMax] = d3.extent(ivValues);
+  const extentMin = minVol?.iv_close, extentMax = maxVol?.iv_close;
 
   const x = d3.scaleUtc().domain(xDomain).range([0, innerWidth]);
-  const labelOffset = getPointRadius() + 10;
+  const labelOffset = getPointRadius() + 13;
   const y = d3
     .scaleLinear()
     .domain(yDomain)
@@ -660,19 +665,45 @@ function render() {
     .attr("y", latest ? y(latest.index_price_close) : null)
     .text(latest ? `Spot ${formatIndexAxis(latest.index_price_close)}` : "");
 
-  const extrema = !high ? [] : price(high) === price(low)
-    ? [{ label: "High/Low", point: high, direction: -1 }]
-    : [{ label: "High", point: high, direction: -1 }, { label: "Low", point: low, direction: 1 }];
-  const pointX = ({ point }) => x(point.date);
-  chartState.priceExtremes.selectAll("text")
-    .data(extrema, datum => datum.label)
+  const extrema = new Map();
+  const addExtreme = (point, text, direction) => {
+    const existing = extrema.get(point);
+    if (existing) existing.text += ` · ${text}`;
+    else extrema.set(point, { point, text, direction });
+  };
+  if (high) {
+    if (price(high) === price(low)) addExtreme(high, `High/Low ${formatIndexExtremum(price(high))}`, -1);
+    else {
+      addExtreme(high, `High ${formatIndexExtremum(price(high))}`, -1);
+      addExtreme(low, `Low ${formatIndexExtremum(price(low))}`, 1);
+    }
+  }
+  if (maxVol) {
+    if (extentMin === extentMax) addExtreme(maxVol, `Min/max vol ${formatVol(extentMax)}`, -1);
+    else {
+      addExtreme(maxVol, `Max vol ${formatVol(extentMax)}`, -1);
+      addExtreme(minVol, `Min vol ${formatVol(extentMin)}`, 1);
+    }
+  }
+  const placed = [];
+  chartState.dataExtremes.selectAll("text")
+    .data([...extrema.values()], ({ point }) => point.date.getTime())
     .join("text")
     .call(node => applyTextStyle(node, "spotLabel"))
-    .attr("x", pointX)
-    .attr("y", ({ point, direction }) => y(price(point)) + direction * labelOffset)
-    .attr("text-anchor", datum => pointX(datum) < 70 ? "start" : pointX(datum) > innerWidth - 70 ? "end" : "middle")
     .attr("dominant-baseline", "middle")
-    .text(({ label, point }) => `${label} ${formatIndexAxis(price(point))}`);
+    .attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke")
+    .text(datum => datum.text)
+    .each(function({ point, text, direction }) {
+      const width = this.getComputedTextLength?.() || text.length * PNL_LABEL_FONT_SIZE * 0.55;
+      const left = Math.max(0, Math.min(innerWidth - width, x(point.date) - width / 2));
+      const center = y(price(point));
+      const preferred = center + direction * labelOffset;
+      const overlaps = placed.some(label => Math.abs(label.y - preferred) < PNL_LABEL_FONT_SIZE + 3 &&
+        left < label.right + 4 && left + width + 4 > label.left);
+      const labelY = overlaps ? center - direction * labelOffset : preferred;
+      d3.select(this).attr("x", left).attr("y", labelY);
+      placed.push({ left, right: left + width, y: labelY });
+    });
 
   updateSelectionLine();
 

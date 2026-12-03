@@ -62,7 +62,8 @@ const currentSeries = computed(() => constantMaturityCurve(
 ));
 const sampledHistory = computed(() => buildSkewTimeSeries({ history: historicalSeries.value, tenors: TENORS,
   asOf: referenceTime.value, view: resolution.value }).series.flatMap(s => s.points.filter(Boolean)));
-const rankedCurrent = computed(() => rankCurrentSkew(currentSeries.value, sampledHistory.value, "tenorDays"));
+const rankHistory = computed(() => sampledHistory.value.filter(point => point.ts % historySpec.value.step === 0));
+const rankedCurrent = computed(() => rankCurrentSkew(currentSeries.value, rankHistory.value, "tenorDays"));
 const timeSeries = computed(() => buildSkewTimeSeries({
   history: historicalSeries.value, current: rankedCurrent.value, tenors: TENORS,
   asOf: referenceTime.value, view: resolution.value,
@@ -117,7 +118,7 @@ const signed = value => `${value > 0 ? "+" : ""}${(value * 100).toFixed(2)}`;
 const detailRows = computed(() => {
   const current = new Map(rankedCurrent.value.map(p => [p.tenorDays, p]));
   const counts = new Map();
-  for (const point of sampledHistory.value)
+  for (const point of rankHistory.value)
     counts.set(point.tenorDays, (counts.get(point.tenorDays) || 0) + 1);
   return TENORS.map(tenorDays => current.get(tenorDays) || { tenorDays, count: counts.get(tenorDays) || 0 });
 });
@@ -360,12 +361,12 @@ onBeforeUnmount(() => {
       <p>The chart shows skew through time, one line per fixed tenor. Red identifies shorter tenors; blue identifies longer tenors.
         History buckets use calendar months/years: 1Y and 6M sample daily, 3M every six hours, 1M every two hours, and 1W hourly.
         Source closes are aligned to UTC; the default is 3 months. Parquet-derived constant-tenor series load before API updates; only the uncovered tail is fetched.
-        Hover to compare tenors at the same UTC timestamp. Use the tenor buttons to show or hide each curve.
+        Each window also shows the latest completed hourly close. Use the tenor buttons to show or hide each curve.
         Percentiles use equally spaced observations in the selected history window.</p>
       <p>Live marks are collected as a snapshot and update on refresh. Historical points also use closing mark IV.</p>
       <p>Skew lines use cubic B-spline smoothing between annotations. The highest skew and up to two distinct troughs
-        across visible tenors are marked at their observed values. Hover values and percentiles also use the original observations.
-        Index price adds closing-price dots on their own scale and labels the high and low in USD.</p>
+        across visible tenors are marked at their observed values. Percentiles use the original observations.
+        Index price adds a panel below skew on the same UTC date axis, with the highest and lowest sampled closes labeled in USD.</p>
     </details>
   </main>
 </template>

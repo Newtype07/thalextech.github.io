@@ -150,9 +150,29 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       assert.equal(exportBlobs.length, count + 1, "Save PNG exports one image");
       return new window.DOMParser().parseFromString(await exportBlobs.at(-1).text(), "image/svg+xml").documentElement;
     };
-    assert.equal((await exportSvg()).getAttribute("viewBox"), "0 0 1316 620", "the full-width scatter exports without an instrument title");
+    const fullScatterExport = await exportSvg();
+    assert.equal(fullScatterExport.getAttribute("viewBox"), "0 0 1316 620", "the full-width scatter exports without an instrument title");
     const points = [...window.document.querySelectorAll("circle.main-point")];
     assert.equal(points.length, history.observations.length);
+    const extremaLabels = [...window.document.querySelectorAll(".data-extremes text")];
+    const annotations = extremaLabels.map(label => label.textContent);
+    const chartData = points.map(dot => dot.__data__);
+    const prices = chartData.map(point => point.index_price_close);
+    const volatilities = chartData.map(point => point.iv_close).filter(Number.isFinite);
+    assert.ok(annotations.some(text => text.includes(`High ${(Math.max(...prices) / 1000).toFixed(1)}K`)));
+    assert.ok(annotations.some(text => text.includes(`Low ${(Math.min(...prices) / 1000).toFixed(1)}K`)));
+    for (const [prefix, iv] of [["Max vol", Math.max(...volatilities)], ["Min vol", Math.min(...volatilities)]]) {
+      const label = extremaLabels.find(node => node.textContent.includes(prefix));
+      assert.ok(label.textContent.includes(`${(iv * 100).toFixed(1)}%`));
+      assert.equal(label.__data__.point.iv_close, iv, "IV labels attach to the observed extrema");
+    }
+    assert.deepEqual([...fullScatterExport.querySelectorAll(".data-extremes text")].map(label => label.textContent), annotations);
+    for (const label of extremaLabels) {
+      const point = points.find(dot => dot.__data__ === label.__data__.point);
+      assert.ok(point);
+      const centerGap = Math.abs(Number(label.getAttribute("y")) - Number(point.getAttribute("cy")));
+      assert.ok(centerGap - Number(point.getAttribute("r")) >= 12.99, "extrema labels clear the dot by 13 pixels");
+    }
     assert.equal(window.document.querySelector(".pnlPane"), null);
     const select = async point => {
       point.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true }));

@@ -8,6 +8,7 @@ import {
   HOUR,
 } from "./market-data.js";
 import { emptyArchive } from "./history-cache.js";
+import { historyWindow } from "./skew-timeseries.js";
 const chain = [
   {
     name: "BTC-TEST-C",
@@ -544,6 +545,32 @@ test("daily backfill uses native daily candles, joins exact closes, and does not
   assert.equal(calls.length, 2, "a revisit reuses completed daily additions");
 });
 
+test("daily windows fetch the latest completed intraday close with hourly index and marks", async t => {
+  const midnight = Date.UTC(2026, 11, 3) / 1000;
+  const end = midnight + 14 * HOUR;
+  const archive = emptyArchive();
+  archive.sourceThrough = { index: midnight, marks: midnight };
+  archive.index.set(midnight - HOUR, [midnight - HOUR, 100, 100, 100, 100]);
+  const active = [{ ...chain[0], expiry: end + 86400 }];
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input); calls.push(url);
+    const isIndex = url.pathname.endsWith("index_price_historical_data");
+    const ts = end - HOUR;
+    const rows = [isIndex ? [ts, 102, 102, 102, 102] : bar(ts, 0.6)];
+    return { ok: true, json: async () => ({ result: { [isIndex ? "index" : "mark"]: rows } }) };
+  });
+  const options = { archive, asOf: end + 1200, window: historyWindow("6m", end + 1200) };
+  const result = await fetchHistoricalQuotes(active, "BTC", options);
+  assert.equal(result.indexBars.at(-1).ts + HOUR, end);
+  assert.equal(result.quotes.at(-1).ts, end);
+  assert.equal(result.quotes.at(-1).spot, 102);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(url => url.searchParams.get("resolution") === "1h" && Number(url.searchParams.get("to")) === end));
+  await fetchHistoricalQuotes(active, "BTC", options);
+  assert.equal(calls.length, 2, "the completed intraday close is reused on revisit");
+});
+
 test("fully prepared historical windows make no history API requests when the Parquet boundary covers all target closes", async t => {
   const end = Math.floor(Date.now() / 1000 / HOUR) * HOUR;
   const archive = emptyArchive(); archive.sourceThrough = { index: end, marks: end };
@@ -564,12 +591,13 @@ test("empty daily checks never suppress an hourly retry of the same close", asyn
   assert.equal(planHistoryRequests([ts], new Map([[ts, 0.5]]), checked, HOUR).length, 0, "successful closes are shared across resolutions");
 });
 
-test("adaptive skew backfill publishes only completed hours, uses a small strike subset, and reuses it on revisit", async t => {
+test("adaptive skew backfill publishes daily and latest hourly closes from a small reusable strike subset", async t => {
   const { fetchSkewHistory } = await import("./market-data.js");
   const { buildHistoricalSkew } = await import("./skew.js");
   const { constantMaturityHistory } = await import("./constant-maturity.js");
-  const end = Math.floor(Date.now() / 1000 / HOUR) * HOUR;
-  const hours = [end - 3 * HOUR, end - 2 * HOUR, end - HOUR];
+  const midnight = Date.UTC(2026, 11, 3) / 1000;
+  const end = midnight + 14 * HOUR;
+  const hours = [midnight - 86400 - HOUR, midnight - HOUR, end - HOUR];
   const active = [10, 50].flatMap(days => [60, 70, 80, 90, 95, 100, 105, 110, 120, 130, 150].flatMap(strike => ["C", "P"].map(side => ({
     name: `${days}-${strike}-${side}`, expiry: end + days * 86400, strike, side,
   }))));
@@ -583,17 +611,19 @@ test("adaptive skew backfill publishes only completed hours, uses a small strike
     const instrument = active.find(i => i.name === url.searchParams.get("instrument_name"));
     assert.ok(instrument);
     const mark = [];
-    for (let ts = Number(url.searchParams.get("from")); ts < Number(url.searchParams.get("to")); ts += HOUR)
+    const period = url.searchParams.get("resolution") === "1d" ? 86400 : HOUR;
+    for (let ts = Number(url.searchParams.get("from")); ts < Number(url.searchParams.get("to")); ts += period)
       mark.push(bar(ts, instrument.side === "C" ? .5 : .6));
     return { ok: true, json: async () => ({ result: { mark } }) };
   });
   const settings = { archive, asOf: end, delta: .25, tenors: [30],
     liveIvs: () => new Map(active.map(i => [i.name, i.side === "C" ? .5 : .6])),
-    window: { from: end - 7 * 86400, step: HOUR, timestamps: hours.map(h => h + HOUR) },
+    window: historyWindow("6m", end),
     onUpdate: data => updates.push(data),
   };
   const result = await fetchSkewHistory(active, "BTC", settings);
-  assert.equal(calls.length, 8, "only four input strikes per expiry, not all 44 contracts");
+  assert.equal(calls.length, 16, "only four input strikes per expiry per resolution, out of 44 contracts");
+  assert.equal(calls.filter(url => url.searchParams.get("resolution") === "1h").length, 8);
   assert.ok(updates[0].preparedHistory["25"].length);
   assert.ok(updates.some(data => data.quotes.length > 0));
   for (const data of updates) {
@@ -603,7 +633,7 @@ test("adaptive skew backfill publishes only completed hours, uses a small strike
     assert.ok(points.every(p => Math.abs(p.skew + .1) < 1e-12));
   }
   assert.deepEqual(result.failures, []);
-  assert.equal(new Set(result.quotes.map(q => q.ts)).size, 3);
+  assert.deepEqual([...new Set(result.quotes.map(q => q.ts))].sort((a, b) => a - b), hours.map(ts => ts + HOUR));
   await fetchSkewHistory(active, "BTC", settings);
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 16);
 });

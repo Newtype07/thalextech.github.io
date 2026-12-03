@@ -6,7 +6,7 @@ const HOUR = 3600, DAY = 86400;
 // Seed IVs only choose where to start looking; they never become observations.
 // Confirmed empty inputs expand the search. Failed requests remain unresolved.
 export function planSkewHistory({ chain, cache, spots, hours, delta, tenors = TENORS,
-  period = HOUR, now = Date.now(), seedIvs = new Map() }) {
+  periodForHour = () => HOUR, now = Date.now(), seedIvs = new Map() }) {
   const byExpiry = new Map();
   const seeds = new Map();
   const requests = new Map(), readyHours = new Set(), needed = new Map();
@@ -28,7 +28,7 @@ export function planSkewHistory({ chain, cache, spots, hours, delta, tenors = TE
   const fallbackIv = seedValues[Math.floor(seedValues.length / 2)] || 0.5;
   for (const list of byExpiry.values()) list.sort((a, b) => a.strike - b.strike);
   const checkedEmpty = (instrument, ts) => (cache.checked.get(instrument.name) || []).some(r =>
-    (r.period ?? HOUR) === period && ts >= r.from && ts <= r.to && (r.expires == null || r.expires > now));
+    (r.period ?? HOUR) === periodForHour(ts) && ts >= r.from && ts <= r.to && (r.expires == null || r.expires > now));
 
   for (const ts of [...hours].sort((a, b) => b - a)) {
     const spot = spots.get(ts), close = ts + HOUR;

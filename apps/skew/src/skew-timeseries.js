@@ -11,8 +11,9 @@ export function historyWindow(view, asOf) {
   const spec = HISTORY_VIEWS.find(item => item.value === view);
   if (!spec) throw new Error(`Unknown history view: ${view}`);
   if (!Number.isFinite(asOf)) return { ...spec, timestamps: [], from: null, to: null };
-  const to = Math.floor(asOf / spec.step) * spec.step;
-  const date = new Date(to * 1000), day = date.getUTCDate();
+  const to = Math.floor(asOf / HOUR) * HOUR;
+  const regularClose = Math.floor(to / spec.step) * spec.step;
+  const date = new Date(regularClose * 1000), day = date.getUTCDate();
   if (spec.months) {
     date.setUTCDate(1);
     date.setUTCMonth(date.getUTCMonth() - spec.months);
@@ -20,7 +21,8 @@ export function historyWindow(view, asOf) {
     date.setUTCDate(Math.min(day, lastDay));
   } else date.setUTCDate(day - spec.days);
   const from = date.getTime() / 1000;
-  const timestamps = Array.from({ length: Math.round((to - from) / spec.step) + 1 }, (_, i) => from + i * spec.step);
+  const timestamps = Array.from({ length: Math.round((regularClose - from) / spec.step) + 1 }, (_, i) => from + i * spec.step);
+  if (to > regularClose) timestamps.push(to);
   return { ...spec, timestamps, from, to };
 }
 

@@ -10,6 +10,7 @@ import { planSkewHistory } from "./skew-history-plan.js";
 import { TENORS } from "./constant-maturity.js";
 export const HISTORY_LIMIT = 2000;
 export const HOUR = 3600;
+const DAY = 24 * HOUR;
 
 // Domain-specific entry point: the REST/cache adapter owns I/O, while the pure
 // planner selects the actual delta and maturity inputs required by the chart.
@@ -146,7 +147,7 @@ export async function fetchLiveQuotes(
 // API responses can be shorter than count. Page backwards until the requested window is covered.
 async function historyRows(endpoint, field, params, signal) {
   const rows = new Map();
-  const period = params.resolution === "1d" ? 86400 : HOUR;
+  const period = params.resolution === "1d" ? DAY : HOUR;
   let to = params.to;
   while (to >= params.from) {
     const result = await request(
@@ -217,8 +218,14 @@ export async function fetchHistoricalQuotes(
   const end = Math.floor(asOf / HOUR) * HOUR;
   const to = end - 1,
     from = samplingWindow ? samplingWindow.from - HOUR : end - HISTORY_LIMIT * HOUR;
-  const period = samplingWindow?.step >= 86400 ? 86400 : HOUR;
   const targetHours = samplingWindow?.timestamps.map(ts => ts - HOUR);
+  const daily = samplingWindow?.step >= DAY;
+  // The latest close can be intraday even when the regular grid is daily.
+  const periodForHour = ts => daily && (ts + HOUR) % DAY === 0 ? DAY : HOUR;
+  const periods = daily ? [HOUR, DAY] : [HOUR];
+  const planRanges = (hours, known, checked) => periods.flatMap(period =>
+    planHistoryRequests([...hours].filter(ts => periodForHour(ts) === period), known, checked, period)
+      .map(range => ({ ...range, period })));
   // Index closes are delta inputs; skew needs no longer RV window.
   const indexFrom = from;
   const ready = cache => {
@@ -280,7 +287,6 @@ export async function fetchHistoricalQuotes(
     indexFrom,
     cache.sourceThrough?.index ?? fallbackFrom,
   );
-  const params = { resolution: period === 86400 ? "1d" : "1h" };
   let apiIndexRows = 0,
     apiMarkRows = 0,
     completedChecks = 0,
@@ -302,15 +308,16 @@ export async function fetchHistoricalQuotes(
   });
   reportActivity("index");
   const indexRanges = targetHours
-    ? planHistoryRequests(targetHours.filter(ts => ts >= indexUpdateFrom), cache.index, cache.checkedIndex, period)
+    ? planRanges(targetHours.filter(ts => ts >= indexUpdateFrom), cache.index, cache.checkedIndex)
     : missingHourRanges(indexUpdateFrom, to, cache.index, cache.checkedIndex);
   for (const range of indexRanges) {
+    const { period = HOUR } = range;
     activeChecks.set("index", { name: `${asset}USD index`, ...range });
     reportActivity("index");
     const rows = await historyRows(
       "index_price_historical_data",
       "index",
-      { ...params, from: range.from, to: range.to, index_name: `${asset}USD` },
+      { resolution: period === DAY ? "1d" : "1h", from: range.from, to: range.to, index_name: `${asset}USD` },
       signal,
     );
     for (const row of rows) {
@@ -348,10 +355,12 @@ export async function fetchHistoricalQuotes(
   let rateLimitWarning = null;
   let done = 0;
   reportActivity("marks");
-  const failedNames = new Set();
+  const failedRanges = new Set();
+  const requestKey = (instrument, period) => `${period}:${instrument.name}`;
   const loadMarkRange = async range => {
-    const { instrument, from, to } = range;
-    activeChecks.set(instrument.name, { name: instrument.name, from, to });
+    const { instrument, from, to, period = HOUR } = range;
+    const key = requestKey(instrument, period);
+    activeChecks.set(key, { name: instrument.name, from, to });
     reportActivity("marks");
     try {
       if (!cache.marks.has(instrument.name))
@@ -363,7 +372,7 @@ export async function fetchHistoricalQuotes(
       const rows = await historyRows(
         "mark_price_historical_data",
         "mark",
-        { ...params, from, to, instrument_name: instrument.name },
+        { resolution: period === DAY ? "1d" : "1h", from, to, instrument_name: instrument.name },
         signal,
       );
       for (const row of rows) {
@@ -380,9 +389,9 @@ export async function fetchHistoricalQuotes(
       // Failed ranges remain retryable on refresh.
       if (error.isRateLimit) rateLimitWarning = error.message;
       failures.push(`${instrument.name}: ${error.message}`);
-      failedNames.add(instrument.name);
+      failedRanges.add(key);
     } finally {
-      activeChecks.delete(instrument.name);
+      activeChecks.delete(key);
       completedChecks++;
       if (!signal?.aborted) reportActivity("marks");
     }
@@ -396,7 +405,7 @@ export async function fetchHistoricalQuotes(
   if (planInputs) {
     const hours = (targetHours || [...spots.keys()]).filter(ts => ts >= updateFrom && ts <= to && spots.has(ts));
     const refreshSelection = () => {
-      const selection = planInputs({ chain, cache, spots, hours, period });
+      const selection = planInputs({ chain, cache, spots, hours, periodForHour });
       for (const ts of selection.readyHours) ready(cache).add(ts);
       totalExpiries = selection.needed.size;
       completedExpiries = totalExpiries - new Set(selection.requests.map(p => p.instrument.expiry)).size;
@@ -406,8 +415,9 @@ export async function fetchHistoricalQuotes(
     while (true) {
       signal?.throwIfAborted();
       const selection = refreshSelection();
-      const requests = selection.requests.filter(p => !failedNames.has(p.instrument.name)).flatMap(({ instrument, hours }) =>
-        planHistoryRequests(hours, cache.marks.get(instrument.name)?.rows || new Map(), cache.checked.get(instrument.name) || [], period)
+      const requests = selection.requests.flatMap(({ instrument, hours }) =>
+        planRanges(hours, cache.marks.get(instrument.name)?.rows || new Map(), cache.checked.get(instrument.name) || [])
+          .filter(range => !failedRanges.has(requestKey(instrument, range.period)))
           .map(range => ({ instrument, ...range })));
       if (!requests.length) break;
       let completed = 0;
@@ -436,7 +446,7 @@ export async function fetchHistoricalQuotes(
         const requests = plan.flatMap(({ instrument, hours }) => {
           const stored = cache.marks.get(instrument.name);
           const checked = cache.checked.get(instrument.name) || [];
-          if (targetHours) return planHistoryRequests(hours, stored?.rows || new Map(), checked, period)
+          if (targetHours) return planRanges(hours, stored?.rows || new Map(), checked)
             .map(range => ({ instrument, ...range }));
           const missing = [...hours].filter(
             (ts) =>

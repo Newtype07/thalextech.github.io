@@ -12,39 +12,43 @@ const props = defineProps({
   asset: String, deltaLabel: String,
   loading: Boolean,
 });
-const svgRef = ref(null), tooltipVisible = ref(false), tooltipText = ref(""), tooltipStyle = ref({});
+const svgRef = ref(null);
 const clipId = `skew-time-${useId()}`;
-const stamp = d3.utcFormat("%d %b %Y %H:%M UTC");
 const signed = value => `${d3.format("+.2f")(value * 100)} vol pts`;
-let hideTimer, resizeObserver;
-function keepTooltip() { clearTimeout(hideTimer); }
-function hideTooltip(immediate = false) {
-  clearTimeout(hideTimer);
-  if (immediate) tooltipVisible.value = false;
-  else hideTimer = setTimeout(() => { tooltipVisible.value = false; }, 100);
+const price = d3.format("$,.0f");
+const closeDate = d3.utcFormat("%-d %b %Y");
+const closeTime = d3.utcFormat("%-d %b %H:%M UTC");
+let resizeObserver;
+
+function drawAnnotations(layer, annotations, width, panelBottom) {
+  const extrema = layer.append("g").attr("pointer-events", "none").selectAll("g").data(annotations).join("g")
+    .attr("class", item => `${item.kind}-extreme`);
+  extrema.append("circle").attr("cx", item => item.x).attr("cy", item => item.y)
+    .attr("r", 3).attr("fill", item => item.color).attr("stroke", "#000").attr("stroke-width", 1);
+  const placed = [];
+  extrema.append("text").attr("fill", item => item.kind === "index" ? "#a9abb6" : "#e8eaed")
+    .attr("font-size", 11).attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke")
+    .text(item => item.text).each(function(item) {
+      const labelWidth = this.getComputedTextLength();
+      const left = Math.max(8, Math.min(width - 8 - labelWidth, item.x - labelWidth / 2));
+      const baseline = item.y + (item.above ? -13 : 19);
+      const direction = item.above ? -1 : 1;
+      const candidates = [0, direction * 15, -direction * 15, direction * 30, -direction * 30];
+      const labelY = candidates.map(offset => baseline + offset).find(candidate =>
+        candidate > 12 && candidate < panelBottom + 8 && placed.every(other =>
+          Math.abs(other.y - candidate) >= 15 || left + labelWidth + 6 <= other.left || other.right + 6 <= left)) ?? baseline;
+      d3.select(this).attr("x", left).attr("y", labelY);
+      placed.push({ left, right: left + labelWidth, y: labelY });
+    });
 }
-function showTooltip(event, text) {
-  clearTimeout(hideTimer);
-  const bounds = event.currentTarget.getBoundingClientRect();
-  const width = Math.min(440, window.innerWidth - 24);
-  const clientX = Number.isFinite(event.clientX) ? event.clientX : bounds.left + bounds.width / 2;
-  const clientY = Number.isFinite(event.clientY) ? event.clientY : bounds.bottom;
-  tooltipStyle.value = {
-    width: `${width}px`,
-    left: `${Math.max(12, Math.min(clientX + 16, window.innerWidth - width - 12))}px`,
-    top: `${Math.max(12, Math.min(clientY + 16, window.innerHeight - 280))}px`,
-    maxHeight: `${Math.max(100, window.innerHeight - 32)}px`,
-  };
-  tooltipText.value = text; tooltipVisible.value = true;
-}
+
 function draw() {
   if (!svgRef.value) return;
   const host = svgRef.value.parentElement;
   const W = Math.max(360, host.clientWidth || 1200);
   const H = host.clientHeight || 620;
   const margin = { top: 42, right: 24, bottom: 44, left: 24 };
-  const plotRight = W - margin.right, plotBottom = H - margin.bottom;
-  hideTooltip(true);
+  const plotRight = W - margin.right, axisY = H - margin.bottom;
   const svg = d3.select(svgRef.value);
   svg.selectAll("*").remove();
   svg.attr("viewBox", `0 0 ${W} ${H}`).style("min-width", `${W}px`)
@@ -53,16 +57,52 @@ function draw() {
 
   const visible = props.data.series.filter(s => props.visibleTenors.includes(s.tenorDays));
   const points = visible.flatMap(s => s.points.filter(Boolean));
-  if (!points.length || !props.data.timestamps.length) {
-    svg.append("text").attr("x", W / 2).attr("y", H / 2).attr("text-anchor", "middle")
+  const { timestamps } = props.data;
+  const pricesByTime = new Map(props.showIndex ? props.indexPoints
+    .filter(point => Number.isFinite(point.price) && point.price > 0)
+    .map(point => [point.ts, point]) : []);
+  const indexSeries = timestamps.map(ts => pricesByTime.get(ts));
+  const indexPoints = indexSeries.filter(Boolean);
+  const indexTop = axisY - Math.max(96, (axisY - margin.top) * 0.30);
+  const plotBottom = indexPoints.length ? indexTop - 34 : axisY;
+  if (!points.length) {
+    svg.append("text").attr("x", W / 2).attr("y", (margin.top + plotBottom) / 2).attr("text-anchor", "middle")
       .attr("fill", "#777b83").attr("font-size", 15)
       .text(!props.visibleTenors.length ? "Select a tenor" : props.loading ? "Loading skew history…" : "No observations available for this history window.");
-    return;
   }
+  if (!timestamps.length || (!points.length && !indexPoints.length)) return;
   let from = props.data.from, to = props.data.to;
   if (from === to) { from -= 1800; to += 1800; }
   const x = d3.scaleUtc([new Date(from * 1000), new Date(to * 1000)], [margin.left, plotRight]);
   const xPosition = ts => x(new Date(ts * 1000));
+  const { interval, format } = skewDateTicks(props.resolution);
+  const bottomAxis = svg.append("g").attr("class", "skew-date-ticks").attr("transform", `translate(0,${axisY})`)
+    .call(d3.axisBottom(x).ticks(interval).tickFormat(format).tickSize(0).tickPadding(12));
+  bottomAxis.select(".domain").remove();
+  bottomAxis.selectAll("text").attr("fill", "#898e97").attr("font-size", 11);
+
+  if (indexPoints.length) {
+    const low = d3.least(indexPoints, point => point.price);
+    const high = d3.greatest(indexPoints, point => point.price);
+    const pad = Math.max((high.price - low.price) * 0.08, high.price * 0.005);
+    const priceY = d3.scaleLinear([low.price - pad, high.price + pad], [axisY - 16, indexTop + 12]);
+    const indexPanel = svg.append("g").attr("class", "index-panel");
+    indexPanel.append("path").attr("class", "index-price-line").datum(indexSeries)
+      .attr("d", d3.line().defined(Boolean).x(point => xPosition(point.ts)).y(point => priceY(point.price)))
+      .attr("fill", "none").attr("stroke", "#898e97").attr("stroke-width", 1.15);
+    indexPanel.append("g").selectAll("circle")
+      .data(indexSeries.filter((point, i) => point && !indexSeries[i - 1] && !indexSeries[i + 1])).join("circle")
+      .attr("cx", point => xPosition(point.ts)).attr("cy", point => priceY(point.price)).attr("r", 1.5).attr("fill", "#898e97");
+    const extrema = low.price === high.price ? [high] : [high, low];
+    drawAnnotations(indexPanel, extrema.map(point => {
+      const label = low.price === high.price ? "Index" : point === high ? "Index high" : "Index low";
+      const date = new Date(point.ts * 1000);
+      const stamp = point.ts % 86400 === 0 ? closeDate(date) : closeTime(date);
+      return { kind: "index", x: xPosition(point.ts), y: priceY(point.price), above: point === high,
+        color: "#a9abb6", text: `${label} ${price(point.price)} · ${stamp}` };
+    }), W, axisY);
+  }
+  if (!points.length) return;
   const [lo, hi] = d3.extent([0, ...points.map(p => p.skew)]);
   const pad = Math.max((hi - lo) * 0.12, 0.005);
   const y = d3.scaleLinear([lo - pad, hi + pad], [plotBottom, margin.top]);
@@ -73,32 +113,8 @@ function draw() {
     color: TENOR_COLORS[point.tenorDays],
     text: `${point === high ? "High" : "Low"} ${tenorLegendLabel(point.tenorDays)} · ${signed(point.skew)}`,
   }));
-  // Price has its own scale and stays behind the skew curves, without another line.
-  const indexPoints = props.indexPoints.filter(p => p.ts >= from && p.ts <= to && Number.isFinite(p.price) && p.price > 0);
-  const indexByTime = new Map(indexPoints.map(p => [p.ts, p.price]));
-  if (props.showIndex && indexPoints.length) {
-    const lowPoint = d3.least(indexPoints, p => p.price);
-    const highPoint = d3.greatest(indexPoints, p => p.price);
-    const priceLow = lowPoint.price, priceHigh = highPoint.price;
-    const pricePad = Math.max((priceHigh - priceLow) * 0.12, priceHigh * 0.005);
-    const priceY = d3.scaleLinear([priceLow - pricePad, priceHigh + pricePad], [plotBottom, margin.top]);
-    svg.append("g").attr("class", "index-scatter").attr("pointer-events", "none")
-      .selectAll("circle").data(indexPoints).join("circle")
-      .attr("cx", p => xPosition(p.ts)).attr("cy", p => priceY(p.price))
-      .attr("r", 2).attr("fill", "#b2bac9").attr("fill-opacity", 0.3);
-    for (const point of priceLow === priceHigh ? [highPoint] : [highPoint, lowPoint]) {
-      const label = priceLow === priceHigh ? "Index" : point === highPoint ? "Index high" : "Index low";
-      annotations.push({ kind: "index", x: xPosition(point.ts), y: priceY(point.price),
-        above: point === highPoint, color: "#8993a3", text: `${label} ${d3.format("$,.0f")(point.price)}` });
-    }
-  }
   svg.append("line").attr("x1", margin.left).attr("x2", plotRight)
     .attr("y1", y(0)).attr("y2", y(0)).attr("stroke", "#292b30");
-  const { interval, format } = skewDateTicks(props.resolution);
-  const bottomAxis = svg.append("g").attr("class", "skew-date-ticks").attr("transform", `translate(0,${plotBottom})`)
-    .call(d3.axisBottom(x).ticks(interval).tickFormat(format).tickSize(0).tickPadding(12));
-  bottomAxis.select(".domain").remove();
-  bottomAxis.selectAll("text").attr("fill", "#898e97").attr("font-size", 11);
 
   // Distinguish an unfinished recent backfill from an actual source-data hole.
   // Show the cached curves immediately; do not draw a fabricated bridge to live.
@@ -110,7 +126,7 @@ function draw() {
       while (start > 0 && visible.some(s => !s.points[start - 1])) start--;
       const left = xPosition(props.data.timestamps[Math.max(0, start - 1)]);
       svg.append("rect").attr("data-export-omit", "").attr("x", left).attr("y", margin.top)
-        .attr("width", Math.max(0, W - margin.right - left)).attr("height", H - margin.top - margin.bottom)
+        .attr("width", Math.max(0, plotRight - left)).attr("height", plotBottom - margin.top)
         .attr("fill", "#adb7ca").attr("fill-opacity", 0.045).attr("pointer-events", "none");
       svg.append("text").attr("data-export-omit", "").attr("x", W - margin.right - 12).attr("y", margin.top + 18)
         .attr("text-anchor", "end").attr("fill", "#b3bac7").attr("font-size", 11)
@@ -120,68 +136,12 @@ function draw() {
   // Clip every series to the plotting region, including live endpoints.
   svg.append("defs").append("clipPath").attr("id", clipId).append("rect")
     .attr("x", margin.left - 4).attr("y", margin.top).attr("width", W - margin.left - margin.right + 8)
-    .attr("height", H - margin.top - margin.bottom);
+    .attr("height", plotBottom - margin.top);
   const curves = svg.append("g").attr("clip-path", `url(#${clipId})`)
     .selectAll("g").data(visible, s => s.tenorDays).join("g").attr("class", "tenor-series");
   curves.append("path").attr("class", "tenor-line").attr("d", s => skewTimeSeriesPath(s.points, xPosition, y, anchors))
     .attr("fill", "none").attr("stroke", s => TENOR_COLORS[s.tenorDays]).attr("stroke-width", 1.65);
-  const extrema = svg.append("g").attr("pointer-events", "none").selectAll("g").data(annotations).join("g")
-    .attr("class", item => `${item.kind}-extreme`);
-  extrema.append("circle").attr("cx", item => item.x).attr("cy", item => item.y)
-    .attr("r", 3).attr("fill", item => item.color).attr("stroke", "#000").attr("stroke-width", 1);
-  const placed = [];
-  extrema.append("text").attr("fill", item => item.kind === "index" ? "#8993a3" : "#e8eaed")
-    .attr("font-size", 11).attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke")
-    .text(item => item.text).each(function(item) {
-      const width = this.getComputedTextLength();
-      const left = Math.max(8, Math.min(W - 8 - width, item.x - width / 2));
-      const baseline = item.y + (item.above ? -10 : 16);
-      const direction = item.above ? -1 : 1;
-      const candidates = [0, direction * 15, -direction * 15, direction * 30, -direction * 30];
-      const labelY = candidates.map(offset => baseline + offset).find(candidate =>
-        candidate > 12 && candidate < plotBottom + 8 && placed.every(other =>
-          Math.abs(other.y - candidate) >= 15 || left + width + 6 <= other.left || other.right + 6 <= left)) ?? baseline;
-      d3.select(this).attr("x", left).attr("y", labelY);
-      placed.push({ left, right: left + width, y: labelY });
-    });
-
-  const crosshair = svg.append("g").attr("data-export-omit", "").attr("display", "none").attr("pointer-events", "none");
-  crosshair.append("line").attr("y1", margin.top).attr("y2", H - margin.bottom)
-    .attr("stroke", "#858a95").attr("stroke-dasharray", "3 5").attr("stroke-opacity", 0.65);
-  const inspect = (event, index) => {
-    const ts = props.data.timestamps[index];
-    const rows = visible.map(s => ({ tenorDays: s.tenorDays, point: s.points[index] }));
-    crosshair.attr("display", null).select("line").attr("x1", xPosition(ts)).attr("x2", xPosition(ts));
-    crosshair.selectAll("circle").data(rows.filter(row => row.point)).join("circle")
-      .attr("cx", xPosition(ts)).attr("cy", row => y(row.point.skew)).attr("r", 3)
-      .attr("fill", row => TENOR_COLORS[row.tenorDays]).attr("stroke", "#0a0b0e").attr("stroke-width", 1);
-    showTooltip(event, [stamp(new Date(ts * 1000)),
-      ...rows.map(row => `${tenorLegendLabel(row.tenorDays)} · ${row.point ? signed(row.point.skew) : "Unavailable"}`),
-      ...(props.showIndex ? [`${props.asset} index · ${indexByTime.has(ts) ? `$${d3.format(",.2f")(indexByTime.get(ts))}` : "Unavailable"}`] : []),
-      rows.some(row => row.point?.live) ? "Latest: live marks" : "Closing mark IV · Constant delta / maturity",
-      "Observed values · Lines visually smoothed",
-    ].join("\n"));
-  };
-  let inspectedIndex = props.data.timestamps.length - 1;
-  svg.append("rect").attr("data-export-omit", "").attr("fill", "transparent")
-    .attr("x", margin.left).attr("y", margin.top).attr("width", W - margin.left - margin.right)
-    .attr("height", H - margin.top - margin.bottom).attr("tabindex", 0)
-    .attr("aria-label", "Inspect skew over time. Use left and right arrows to move between timestamps.")
-    .on("pointermove", event => {
-      const [px] = d3.pointer(event, svgRef.value);
-      inspectedIndex = d3.bisectCenter(props.data.timestamps, x.invert(px).getTime() / 1000);
-      inspect(event, inspectedIndex);
-    })
-    .on("pointerleave blur", () => { crosshair.attr("display", "none"); hideTooltip(); })
-    .on("focus", event => inspect(event, inspectedIndex))
-    .on("keydown", event => {
-      if (event.key === "Escape") { crosshair.attr("display", "none"); hideTooltip(true); }
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        event.preventDefault();
-        inspectedIndex = Math.max(0, Math.min(props.data.timestamps.length - 1, inspectedIndex + (event.key === "ArrowRight" ? 1 : -1)));
-        inspect(event, inspectedIndex);
-      }
-    });
+  drawAnnotations(svg, annotations, W, plotBottom);
 }
 onMounted(() => {
   draw();
@@ -191,7 +151,6 @@ onMounted(() => {
   }
 });
 onBeforeUnmount(() => {
-  clearTimeout(hideTimer);
   resizeObserver?.disconnect();
 });
 watch(() => [props.data, props.resolution, props.visibleTenors, props.asset, props.deltaLabel, props.loading, props.showIndex, props.indexPoints], draw);
@@ -206,19 +165,6 @@ defineExpose({ exportPng: (options = {}) => exportChartToPng({
 </script>
 <template>
   <div class="chart-scroll">
-    <svg ref="svgRef" role="img" :aria-label="`${asset} ${deltaLabel} call-minus-put skew over time, with red-to-blue lines for each constant tenor${showIndex ? ' and background index-price dots on a separate USD scale' : ''}`"></svg>
+    <svg ref="svgRef" role="img" :aria-label="`${asset} ${deltaLabel} call-minus-put skew over time, with red-to-blue lines for each constant tenor${showIndex ? ' and an index-price panel below, sharing the date axis' : ''}`"></svg>
   </div>
-  <Teleport to="body">
-    <div v-if="tooltipVisible" class="source-tooltip" role="tooltip" :style="tooltipStyle"
-      @mouseenter="keepTooltip" @mouseleave="hideTooltip()">{{ tooltipText }}</div>
-  </Teleport>
 </template>
-<style scoped>
-.source-tooltip {
-  position: fixed; z-index: 1000; overflow-y: auto; box-sizing: border-box;
-  padding: 16px 18px; border: 1px solid #414751; border-radius: 8px;
-  background: #15181d; color: #f0f2f5; box-shadow: 0 10px 32px rgba(0,0,0,.5);
-  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
-  font-size: 13px; line-height: 1.7; white-space: pre-line;
-}
-</style>

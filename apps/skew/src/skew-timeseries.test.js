@@ -7,7 +7,9 @@ for (const { value, step } of HISTORY_VIEWS) {
   test(`${value} uses a bounded UTC schedule and one chronological line per tenor`, () => {
     const window = historyWindow(value, end);
     assert.ok(window.timestamps.length <= 373 && window.timestamps.length >= 160);
-    assert.equal(window.to % step, 0);
+    assert.equal(window.to, Math.floor(end / HOUR) * HOUR);
+    assert.ok(window.timestamps.slice(0, -1).every(ts => ts % step === 0));
+    assert.equal(new Set(window.timestamps).size, window.timestamps.length);
     const history = window.timestamps.flatMap(ts => tenors.map(t => point(ts, t)));
     const result = buildSkewTimeSeries({ history, tenors, asOf: end, view: value });
     assert.equal(result.timestamps.length, window.timestamps.length);
@@ -28,11 +30,12 @@ test("month/year windows use calendar boundaries, including end-of-month and lea
 });
 test("missing closes stay explicit and sampling never borrows a neighbouring hour", () => {
   const close = historyWindow("6m", end).to;
-  const history = [point(close, 7, 0), point(close - HOUR, 30), point(close - 24 * HOUR, 30), point(close, 90, NaN)];
+  const midnight = Math.floor(close / 86400) * 86400;
+  const history = [point(close, 7, 0), point(close - HOUR, 30), point(midnight, 30), point(close, 90, NaN)];
   const result = buildSkewTimeSeries({ history, tenors, asOf: end, view: "6m" });
   assert.equal(result.series[0].points.at(-1).skew, 0);
   assert.equal(result.series[1].points.at(-1), null);
-  assert.equal(result.series[1].points.at(-2).ts, close - 24 * HOUR);
+  assert.equal(result.series[1].points.at(-2).ts, midnight);
   assert.ok(result.series[2].points.every(p => p === null));
 });
 test("live marks append without changing cached history or duplicating an exact-close endpoint", () => {
