@@ -98,33 +98,27 @@ test("sparse history renders selected stages, separates labels and preserves mis
     const largeAxis = [...root.querySelectorAll(".vol-ticks .tick")];
     const largeTicks = largeAxis.map(tick => Number.parseFloat(tick.textContent));
     assert.ok(largeTicks.length >= 4, `large snapshot charts show enough ticks, got ${largeTicks.join(", ")}`);
-    assert.ok(largeTicks[0] <= 50 && largeTicks.at(-1) === 100, "historical IV uses a 100% ceiling for the spike");
-    assert.equal(largeAxis.at(-1).getAttribute("transform"), "translate(0,48.5)", "100% aligns with the top edge");
+    assert.ok(largeTicks.at(-1) > 100, "historical IV above 100% extends the axis");
     const latestDots = [...curves().at(-1).querySelectorAll("circle")];
-    const [highY, lowY] = latestDots.map(dot => Number(dot.getAttribute("cy")));
-    assert.ok(lowY - highY > 0.4 * (1000 - 44 - 42 - 48), "the highlighted curve still has room to breathe");
+    const spikePath = curves()[0].querySelector("path").getAttribute("d");
+    assert.ok(Number(spikePath.match(/^M[^,]+,([\d.]+)/)[1]) > 48, "the 112.5% point is inside the plot");
     assert.ok([...root.querySelectorAll(".iv-value")].every((label, index) => {
       const dot = latestDots[index];
       return Number(label.getAttribute("x")) > Number(dot.getAttribute("cx")) &&
         Number(dot.getAttribute("cy")) - Number(label.getAttribute("y")) >= 15;
     }), "snapshot values sit slightly right of and above their dots");
-    const clip = root.querySelector("clipPath");
-    assert.equal(root.querySelector(".snapshot-curves").getAttribute("clip-path"), `url(#${clip.id})`);
-    assert.equal(root.querySelector(".snapshot-off-scale text").textContent, "↑ IV up to 112.5% (off scale)");
+    assert.equal(root.querySelector(".snapshot-off-scale"), null);
     assert.ok(largeAxis.every(tick => Number(tick.querySelector("line").getAttribute("x2")) > 0),
       "horizontal guides align with the volatility ticks");
     state.snapshots = [{ ...state.snapshots[1], points: [
       { expiry: expiries[0], iv: 1.05 }, { expiry: expiries[2], iv: 0.5 },
     ] }];
     await nextTick();
-    assert.deepEqual([...root.querySelectorAll(".iv-value")].map(label => label.textContent), ["50.0%"],
-      "above-ceiling IV values use the off-scale note instead of point labels");
-    assert.equal(root.querySelector(".snapshot-off-scale text").textContent, "↑ IV up to 105.0% (off scale)");
+    assert.deepEqual([...root.querySelectorAll(".iv-value")].map(label => label.textContent), ["105.0%", "50.0%"]);
     state.snapshots = [{ ...state.snapshots[0], points: [{ expiry: expiries[0], iv: 1.05 }] }];
     await nextTick();
-    assert.equal(labels().length, 0, "a fully off-scale stage has no label tethered outside the plot");
-    assert.equal([...root.querySelectorAll(".vol-ticks .tick")].at(-1).textContent, "100%",
-      "wholly off-scale history still has a valid axis");
+    assert.equal(root.querySelector(".iv-value").textContent, "105.0%",
+      "a snapshot entirely above 100% still renders its value");
     delete host.clientWidth;
     delete host.clientHeight;
     state.view = "forward";

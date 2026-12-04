@@ -36,11 +36,10 @@ defineExpose({
 });
 
 const exactPercent = d3.format(".2%");
-const pointPercent = d3.format(".1%");
 const historicalRanges = CONE_FAN_BANDS.filter(({ low }) => [5, 10, 25].includes(low));
 const views = [
-  { key: "implied", current: "currentIv", label: "Implied volatility" },
-  { key: "realized", current: "currentRealized", label: "Realized volatility" },
+  { key: "implied", current: "currentIv", rank: "impliedRank", label: "Implied volatility" },
+  { key: "realized", current: "currentRealized", rank: "realizedRank", label: "Realized volatility" },
 ];
 const panels = computed(() => views.map(view => ({
   ...view,
@@ -48,6 +47,7 @@ const panels = computed(() => views.map(view => ({
     tenor: point.tenorDays,
     sample: point[view.key],
     current: point[view.current]?.iv,
+    rank: point[view.rank],
   })),
 })));
 const panel = computed(() => panels.value.find(panel => panel.key === props.view));
@@ -91,7 +91,7 @@ function bandPath(points, { lower, upper }) {
     .y1(({ sample }) => y(sample[upper]))(points);
 }
 function describe(point) {
-  const { sample, tenor, current } = point;
+  const { sample, tenor, current, rank } = point;
   const latest = Number.isFinite(current) ? exactPercent(current) : "Unavailable";
   const historical = sample.count
     ? [
@@ -101,7 +101,8 @@ function describe(point) {
       `Average ${exactPercent(sample.average)}`,
     ].join(". ") + "."
     : "Historical range unavailable.";
-  return `${tenor}D · Latest ${latest}. ${historical} ${sample.count} of ${sample.expectedCount} samples.`;
+  const percentile = Number.isFinite(rank) ? ` Historical percentile ${rank.toFixed(1)}.` : "";
+  return `${tenor}D · Latest ${latest}.${percentile} ${historical} ${sample.count} of ${sample.expectedCount} samples.`;
 }
 </script>
 
@@ -133,9 +134,9 @@ function describe(point) {
             <rect class="coneHitArea" x="-9" y="40" width="18" :height="layout.bottom - 34" fill="transparent" />
             <template v-if="Number.isFinite(point.current)">
               <circle :cy="layout.y(point.current)" r="2.8" fill="#f5f5f7" />
-              <text class="coneValue" :y="layout.y(point.current) - 11" text-anchor="middle" fill="#f5f5f7"
-                :font-size="layout.compact ? 10 : 11" stroke="#000" stroke-width="2.5" paint-order="stroke"
-                pointer-events="none">{{ pointPercent(point.current) }}</text>
+              <text v-if="Number.isFinite(point.rank)" class="coneRank" :y="layout.y(point.current) - 12"
+                text-anchor="middle" fill="#dedee0" :font-size="layout.compact ? 10 : 11"
+                pointer-events="none">P{{ Math.round(point.rank) }}</text>
             </template>
           </g>
         </template>

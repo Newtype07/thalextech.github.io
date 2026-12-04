@@ -61,6 +61,12 @@ body {
 }
 .tenorControls .segment[aria-pressed="true"]::before { opacity: 1; }
 
+.zoomControls {
+  display: flex;
+  justify-content: center;
+  padding-block: 4px;
+}
+
 .chartPanel {
   height: max(360px, calc(100dvh - 82px));
   margin: 0 clamp(12px, 2.5vw, 36px);

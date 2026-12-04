@@ -45,6 +45,18 @@ body {
 
 .segment[aria-selected="true"] { color: #f0f1f3; }
 .toolbar .toolbarGroup[role="tablist"] { border-inline-start: 1px solid var(--color-border-subtle); padding-inline-start: 12px; }
+@media (max-width: 640px) {
+  .toolbar.spotVolToolbar {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0 8px;
+    height: auto;
+    padding-block: 6px;
+    overflow: visible;
+  }
+  .spotVolToolbar .toolbarGroup[role="tablist"] { overflow-x: auto; scrollbar-width: thin; }
+  .spotVolToolbar .toolbarActions { grid-column: 1 / -1; }
+}
 .viewToolbar {
   position: relative;
   z-index: 20;
@@ -57,6 +69,9 @@ body {
   padding: 4px 16px 8px;
   font-size: 13px;
 }
+.app:has(> #panel-spot-vol),
+#panel-spot-vol { display: flex; flex-direction: column; }
+#panel-spot-vol { flex: 1; }
 .chartPanel { height: max(440px, calc(100dvh - 128px)); }
 .dataStatus { margin: 0 34px 12px; color: var(--color-text-muted); font-size: 12px; }
 

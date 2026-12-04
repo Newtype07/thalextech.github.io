@@ -40,7 +40,7 @@ async function compiler(directory) {
   };
 }
 
-test("shared performance UI reuses paths, inspects and exports; the released app exposes curve, cone and IV–RV tabs", async (t) => {
+test("shared performance UI reuses paths, inspects and exports; the released app exposes curve, Spot-Vol, cone and IV–RV tabs", async (t) => {
   const directory = await mkdtemp(
     fileURLToPath(new URL("../.simulation-test-", import.meta.url)),
   );
@@ -728,6 +728,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     const expiry = now + 86400;
     const day = Math.floor(Date.now() / 86400000) * 86400;
     let releaseWings, releaseHistory, usableTickers = 0, chainRequests = 0, coneRequests = 0, ivRvRequests = 0;
+    const lastBar = Math.floor(Date.now() / 3600000) * 3600 - 3600;
     const wingsPending = new Promise(resolve => { releaseWings = resolve; });
     const historyPending = new Promise(resolve => { releaseHistory = resolve; });
     t.mock.method(globalThis, "fetch", async (input) => {
@@ -767,7 +768,21 @@ test("shared performance UI reuses paths, inspects and exports; the released app
         }
         if (url.pathname.endsWith("manifest.json")) return { ok: true, json: async () => ({
           schema: "thalex-term-history", version: 1, asset: coin, resolution: 3600,
-          timestampBasis: "bar-start", ivBasis: "close", index: "index-empty.json", expiries: {}, cone: "cone-test.json",
+          timestampBasis: "bar-start", ivBasis: "close", index: "index-test.json",
+          expiries: { [expiry]: "expiry-test.json" }, cone: "cone-test.json",
+        }) };
+        if (url.pathname.endsWith("index-test.json")) return { ok: true, json: async () => ({
+          rows: [
+            [lastBar - 3600, 90000, 92000, 90000, 90500],
+            [lastBar, 90500, 92000, 90000, 91500],
+          ],
+        }) };
+        if (url.pathname.endsWith("expiry-test.json")) return { ok: true, json: async () => ({
+          expiry,
+          instruments: [90000, 92000].map(strike => ({
+            name: `BTC-TEST-${strike}-call`, strike, side: "C",
+            rows: [[lastBar - 3600, 0.51], [lastBar, 0.63]],
+          })),
         }) };
         if (url.pathname.endsWith("cone-test.json")) {
           coneRequests++;
@@ -804,7 +819,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     for (let i = 0; i < 400 && usableTickers < 4; i++) await settle();
     await settle();
     assert.equal(usableTickers, 4, "both ATM brackets are already loaded on the curve tab");
-    assert.equal(root().querySelectorAll(".topBar [role=tab]").length, 3);
+    assert.equal(root().querySelectorAll(".topBar [role=tab]").length, 4);
     const toolbar = root().querySelector(".topBar .toolbar");
     const viewControls = root().querySelector("#term-view-controls");
     assert.deepEqual([...toolbar.children].slice(0, 2).map(group => group.getAttribute("aria-label")),
@@ -832,6 +847,20 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     assert.ok(root().querySelector('.topBar button[aria-label="Copy image to clipboard"]'));
     assert.ok(button("Restart fetch"), "live quotes and history continue loading in the curve view");
     assert.equal(chainRequests, 1, "rendering the curve does not restart market loading");
+    button("Spot-Vol").click();
+    await settle();
+    assert.equal(root().querySelector('.topBar button[aria-label="Save PNG"]')?.disabled, false);
+    assert.equal(root().querySelector('.topBar button[aria-label="Copy image to clipboard"]')?.disabled, false);
+    const spotDots = () => [...root().querySelectorAll("#panel-spot-vol svg circle")];
+    const [first, latest] = spotDots();
+    assert.equal(spotDots().length, 2, "cached IV and spot closes work before the history fetch finishes");
+    assert.ok(Number(first.getAttribute("cx")) < Number(latest.getAttribute("cx")), "spot price increases to the right");
+    assert.ok(Number(first.getAttribute("cy")) > Number(latest.getAttribute("cy")), "implied volatility increases upwards");
+    assert.match(latest.textContent, /\$91,500\.00 spot · 63\.0% IV/);
+    assert.equal(root().querySelectorAll("#panel-spot-vol .spotVolAxes").length, 1);
+    const maturity = root().querySelector("#panel-spot-vol .spotVolSeries");
+    assert.ok(maturity.contains(first) && maturity.contains(latest));
+    assert.equal(chainRequests, 1, "Spot-Vol reuses term-structure history");
     button("Volatility cone").click();
     await settle();
     assert.equal(button("Volatility cone").getAttribute("aria-selected"), "true");
@@ -882,15 +911,17 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     const rvChart = coneChart();
     assert.deepEqual([...rvChart.querySelectorAll(".tick")].map(tick => tick.textContent).filter(tick => tick.endsWith("%")), ivVolTicks);
     assert.match(rvChart.textContent, /365D/);
-    assert.deepEqual([...rvChart.querySelectorAll(".coneValue")].map(label => label.textContent), ["40.0%", "61.0%"]);
-    assert.match(rvChart.querySelector(".coneObservation").getAttribute("aria-label"), /Latest 40\.00%/);
+    assert.equal(rvChart.querySelector(".coneValue"), null);
+    assert.deepEqual([...rvChart.querySelectorAll(".coneRank")].map(label => label.textContent), ["P50", "P50"]);
+    assert.match(rvChart.querySelector(".coneObservation").getAttribute("aria-label"), /Latest 40\.00%\. Historical percentile 50\.0/);
     assert.ok(rvChart.querySelector('.coneObservation[aria-label^="365D · Latest 61.00%"]'),
       "the longer RV observation is still plotted");
     toolbar.querySelector('button[aria-label="Save PNG"]').click();
     const rvSvg = await blobs.at(-1).text();
     assert.match(rvSvg, /BTC · RV volatility cone · 1 year/);
     assert.match(rvSvg, /Realized volatility/);
-    assert.match(rvSvg, /class="coneValue"[^>]*>61\.0%/);
+    assert.doesNotMatch(rvSvg, /class="coneValue"/);
+    assert.match(rvSvg, /class="coneRank"[^>]*>P50/);
     assert.doesNotMatch(rvSvg, /Implied volatility/);
     assert.equal(coneRequests, 1, "switching cone tabs reuses the loaded sample");
     const selectToolbarOption = async (id, value) => {

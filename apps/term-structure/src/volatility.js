@@ -186,9 +186,9 @@ export function buildHistoricalSeries({ history, slice = "atm", limit = 2000, ex
   for (const quotes of groups.values()) {
     const point = interpolateSlice(quotes, slice);
     if (!point) continue;
-    const { expiry, ts } = quotes[0];
+    const { expiry, ts, spot } = quotes[0];
     if (!byExpiry.has(expiry)) byExpiry.set(expiry, []);
-    byExpiry.get(expiry).push({ expiry, ts, ...point });
+    byExpiry.get(expiry).push({ expiry, ts, spot, ...point });
   }
   return [...byExpiry.values()].flatMap((rows) =>
     rows.sort((a, b) => a.ts - b.ts).slice(-limit),

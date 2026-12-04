@@ -325,7 +325,6 @@ onBeforeUnmount(() => {
           <StyledSelectMenu id="delta" v-model="delta" toolbar label="Delta" :options="DELTAS" />
           <StyledSelectMenu id="resolution" v-model="resolution" toolbar label="History" :options="HISTORY_VIEWS" />
           <button class="segment" type="button" :aria-pressed="showIndex" @click="showIndex = !showIndex">Index price</button>
-          <button v-if="zoomRange" class="segment" type="button" @click="zoomRange = null">Reset zoom</button>
           <button class="segment" type="button" :aria-pressed="showSkewExtremes"
             @click="showSkewExtremes = !showSkewExtremes">Skew extremes</button>
           <div class="toolbarGroup tenorControls" role="group" aria-label="Visible tenors">
@@ -341,6 +340,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </header>
+
+    <div v-if="zoomRange" class="zoomControls">
+      <button class="segment" type="button" @click="zoomRange = null">Reset zoom</button>
+    </div>
 
     <section class="chartPanel" aria-label="Constant-maturity constant-delta skew" :aria-busy="fetching">
       <SkewChart ref="chart" :data="timeSeries" :visible-tenors="visibleTenors"

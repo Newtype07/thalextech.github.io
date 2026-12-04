@@ -123,7 +123,6 @@ function draw() {
   const x = d3
     .scalePoint(expiries, [margin.left, W - margin.right])
     .padding(0.48);
-  const snapshotCeiling = linesMode && props.view === "iv" ? 1 : Infinity;
   const highlightedPoints = linesMode && props.view === "forward" ? props.snapshots
     .filter(snapshot => snapshot.highlightLabel || snapshot.ageIndex === 0)
     .flatMap(snapshot => snapshot.points.filter(Boolean)) : [];
@@ -145,16 +144,13 @@ function draw() {
   const lineValues = [...ivValues, ...rvPoints.filter(inRangeRv).map(point => point.iv)];
   // The scatter cloud provides context. Only use its range before either line is available.
   const [lo, hi] = lineValues.length ? d3.extent(lineValues) : d3.extent(plottedHistory, point => point.iv);
-  // Calculate padding from the visible range so off-scale values cannot expand the lower bound.
-  const scaleLow = lo >= snapshotCeiling ? snapshotCeiling - 0.05 : lo;
-  const scaleHigh = Math.min(hi, snapshotCeiling);
   const plotHeight = plotBottom - margin.top;
   const snapshotPadding = Math.max(0.05, 20 / Math.max(150, plotHeight));
-  const pad = Math.max((scaleHigh - scaleLow) * (linesMode ? snapshotPadding : 0.12), 0.015);
+  const pad = Math.max((hi - lo) * (linesMode ? snapshotPadding : 0.12), 0.015);
   const extraPadding = linesMode ? 0 : 0.05;
   const y = d3
     .scaleLinear(
-      [Math.max(0, scaleLow * (1 - extraPadding) - pad), Math.min(snapshotCeiling, scaleHigh * (1 + extraPadding) + pad)],
+      [Math.max(0, lo * (1 - extraPadding) - pad), hi * (1 + extraPadding) + pad],
       [plotBottom, margin.top],
     );
   const volTickCount = Math.max(3, Math.min(6, Math.floor(plotHeight / 140)));
@@ -219,10 +215,8 @@ function draw() {
     const [minIv, maxIv] = y.domain();
     const visibleSnapshotPoint = point => point && point.iv >= minIv && point.iv <= maxIv;
     const [historyLow, historyHigh] = d3.extent(plottedHistory, point => point.iv);
-    const highLabel = props.view === "iv" ? `↑ IV up to ${d3.format(".1%")(historyHigh)} (off scale)`
-      : `↑ Faint snapshots up to ${d3.format(".1%")(historyHigh)}`;
     const offScaleNotes = [
-      { show: historyHigh > maxIv, y: margin.top - 10, text: highLabel },
+      { show: historyHigh > maxIv, y: margin.top - 10, text: `↑ Faint snapshots up to ${d3.format(".1%")(historyHigh)}` },
       { show: historyLow < minIv, y: plotBottom + 18, text: `↓ Faint snapshots down to ${d3.format(".1%")(historyLow)}` },
     ].filter(note => note.show);
     if (offScaleNotes.length) {

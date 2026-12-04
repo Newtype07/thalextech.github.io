@@ -8,6 +8,7 @@ import {
   watch,
 } from "vue";
 import TermStructureChart from "./components/TermStructureChart.vue";
+import SpotVolChart from "./components/SpotVolChart.vue";
 import IvRvPanel from "./components/IvRvPanel.vue";
 import VolatilityConePanel from "./components/VolatilityConePanel.vue";
 import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
@@ -316,13 +317,13 @@ onBeforeUnmount(() => {
 <template>
   <main class="app">
     <header class="topBar">
-      <div class="toolbar">
+      <div class="toolbar" :class="{ spotVolToolbar: activeTab === 'spot-vol' }">
         <div class="toolbarGroup" role="group" aria-label="Underlying">
           <button v-for="coin in ['BTC', 'ETH']" :key="coin" type="button" class="segment"
             :aria-pressed="asset === coin" @click="asset !== coin && load(coin)">{{ coin }}</button>
         </div>
         <div class="toolbarGroup" role="tablist" aria-label="Volatility workspace">
-          <button v-for="tab in [{ value: 'curve', label: 'Term structure' }, { value: 'cone', label: 'Volatility cone' }, { value: 'iv-rv', label: 'IV − RV' }]"
+          <button v-for="tab in [{ value: 'curve', label: 'Term structure' }, { value: 'spot-vol', label: 'Spot-Vol' }, { value: 'cone', label: 'Volatility cone' }, { value: 'iv-rv', label: 'IV − RV' }]"
             :id="`tab-${tab.value}`" :key="tab.value" type="button" role="tab" class="segment"
             :aria-selected="activeTab === tab.value" :aria-controls="`panel-${tab.value}`"
             @click="activeTab = tab.value">{{ tab.label }}</button>
@@ -356,6 +357,8 @@ onBeforeUnmount(() => {
             title="Show duration-matched realized volatility from hourly OHLC">RV</button>
         </template>
       </template>
+      <StyledSelectMenu v-else-if="activeTab === 'spot-vol'" id="spot-vol-slice" v-model="slice"
+        toolbar label="Slice" :options="SLICES" />
     </div>
 
     <div id="panel-curve" v-show="activeTab === 'curve'" role="tabpanel" aria-labelledby="tab-curve">
@@ -376,6 +379,11 @@ onBeforeUnmount(() => {
           :realized="chartStyle === 'scatter' && showRealized ? realized : []"
         />
       </section>
+    </div>
+    <div v-if="activeTab === 'spot-vol'" id="panel-spot-vol" role="tabpanel" aria-labelledby="tab-spot-vol">
+      <p v-if="error" class="dataStatus" role="alert">{{ error }}</p>
+      <SpotVolChart :key="asset" :asset="asset" :history="historicalSeries" :expiries="expiries"
+        :as-of="referenceTime" :slice-label="slice === 'atm' ? 'ATM' : sliceLabel" :loading="fetching" />
     </div>
     <div v-if="coneVisited" id="panel-cone" v-show="activeTab === 'cone'" role="tabpanel" aria-labelledby="tab-cone">
       <VolatilityConePanel :asset="asset" :current="coneCurrent" :as-of="referenceTime" :active="activeTab === 'cone'" />
