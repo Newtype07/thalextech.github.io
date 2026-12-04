@@ -6,7 +6,7 @@ import { skewDateTicks, skewExtrema, skewExtremeSeries, skewTimeSeriesPath, TENO
 const props = defineProps({
   data: { type: Object, required: true },
   visibleTenors: { type: Array, default: () => [] },
-  indexPoints: { type: Array, default: () => [] },
+  indexSeries: { type: Array, default: () => [] },
   showIndex: Boolean,
   zoomed: Boolean,
   showSkewExtremes: Boolean,
@@ -26,15 +26,27 @@ const observationStamp = ts => (ts % 86400 === 0 ? closeDate : closeTime)(new Da
 let resizeObserver;
 let brushing = false;
 let redrawPending = false;
+const indexPins = new Set();
+const nearestIndexPoint = d3.bisector(point => point.ts).center;
 
-function drawAnnotations(layer, annotations, width, panelBottom) {
-  const extrema = layer.append("g").attr("pointer-events", "none").selectAll("g").data(annotations).join("g")
-    .attr("class", item => `${item.kind}-extreme`);
+function drawAnnotations(layer, annotations, width, panelBottom, removePin) {
+  const extrema = layer.append("g").selectAll("g").data(annotations).join("g")
+    .attr("class", item => item.pin ? "index-pin" : `${item.kind}-extreme`)
+    .attr("pointer-events", item => item.pin ? null : "none");
+  extrema.filter(item => item.pin)
+    .attr("role", "button").attr("tabindex", 0).attr("cursor", "pointer")
+    .attr("aria-label", item => `Remove index label ${item.text}`)
+    .on("click", (_, item) => removePin(item.ts))
+    .on("keydown", (event, item) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      removePin(item.ts);
+    });
   extrema.append("circle").attr("cx", item => item.x).attr("cy", item => item.y)
-    .attr("r", 3).attr("fill", item => item.color).attr("stroke", "#000").attr("stroke-width", 1);
+    .attr("r", item => item.pin ? 2.5 : 3).attr("fill", item => item.color).attr("stroke", "#000").attr("stroke-width", 1);
   const placed = [];
-  extrema.append("text").attr("fill", item => item.kind === "index" ? "#a9abb6" : "#e8eaed")
-    .attr("font-size", 11).attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke")
+  extrema.append("text").attr("fill", item => item.kind === "index" ? item.color : "#e8eaed")
+    .attr("font-size", item => item.pin ? 10 : 11).attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke")
     .text(item => item.text).each(function(item) {
       const labelWidth = this.getComputedTextLength();
       const left = Math.max(8, Math.min(width - 8 - labelWidth, item.x - labelWidth / 2));
@@ -42,11 +54,58 @@ function drawAnnotations(layer, annotations, width, panelBottom) {
       const direction = item.above ? -1 : 1;
       const candidates = [0, direction * 15, -direction * 15, direction * 30, -direction * 30];
       const labelY = candidates.map(offset => baseline + offset).find(candidate =>
-        candidate > 12 && candidate < panelBottom + 8 && placed.every(other =>
+        candidate > (item.labelTop ?? 12) && candidate < panelBottom + 8 && placed.every(other =>
           Math.abs(other.y - candidate) >= 15 || left + labelWidth + 6 <= other.left || other.right + 6 <= left)) ?? baseline;
       d3.select(this).attr("x", left).attr("y", labelY);
       placed.push({ left, right: left + labelWidth, y: labelY });
     });
+}
+
+function drawIndexPins(panel, pricePath, isolated, points, x, xPosition, priceY, { width, top, bottom }, extrema) {
+  const layer = panel.append("g").attr("class", "index-annotations");
+  const highlight = panel.append("circle").attr("class", "index-pin-preview")
+    .attr("data-export-omit", "").attr("r", 3).attr("fill", "#a9abb6")
+    .attr("pointer-events", "none").attr("display", "none");
+  const coordinates = point => ({ x: xPosition(point.ts), y: priceY(point.price) });
+  const annotation = point => ({
+    ...coordinates(point), kind: "index", ts: point.ts,
+    text: `${price(point.price)} · ${observationStamp(point.ts)}`,
+  });
+  function render() {
+    layer.selectAll("*").remove();
+    const pinned = points.filter(point => indexPins.has(point.ts)).map(point => ({
+      ...annotation(point), pin: true, color: "#90949e",
+      above: priceY(point.price) > top + 24, labelTop: top + 4,
+    }));
+    drawAnnotations(layer, [...extrema.filter(item => !indexPins.has(item.ts)), ...pinned], width, bottom, togglePin);
+  }
+  function togglePin(ts) {
+    if (!indexPins.delete(ts)) indexPins.add(ts);
+    highlight.attr("display", "none");
+    render();
+  }
+  function getPoint(event) {
+    const [pixel] = d3.pointer(event, panel.node());
+    return points[nearestIndexPoint(points, +x.invert(pixel) / 1000)];
+  }
+  function attachInteraction(selection, pointForEvent) {
+    selection.attr("data-export-omit", "").attr("cursor", "pointer")
+      .on("pointermove", (event, datum) => {
+        const point = pointForEvent(event, datum);
+        const { x, y } = coordinates(point);
+        highlight.attr("cx", x).attr("cy", y).attr("display", indexPins.has(point.ts) ? "none" : null);
+      })
+      .on("pointerleave", () => highlight.attr("display", "none"))
+      .on("click", (event, datum) => togglePin(pointForEvent(event, datum).ts));
+  }
+  const hitPath = panel.insert("path", ".index-annotations").attr("d", pricePath.attr("d"))
+    .attr("fill", "none").attr("stroke", "transparent").attr("stroke-width", 18);
+  const hitPoints = panel.insert("g", ".index-annotations").selectAll("circle").data(isolated).join("circle")
+    .attr("cx", point => xPosition(point.ts)).attr("cy", point => priceY(point.price))
+    .attr("r", 9).attr("fill", "transparent");
+  attachInteraction(hitPath, getPoint);
+  attachInteraction(hitPoints, (_, point) => point);
+  render();
 }
 
 function drawIndexBrush(svg, x, { top, plotBottom, indexTop, axisY }, indexPoints, indexBand) {
@@ -110,10 +169,7 @@ function draw() {
   const visible = props.data.series.filter(s => props.visibleTenors.includes(s.tenorDays));
   const points = visible.flatMap(s => s.points.filter(Boolean));
   const { timestamps } = props.data;
-  const pricesByTime = new Map(props.showIndex ? props.indexPoints
-    .filter(point => Number.isFinite(point.price) && point.price > 0)
-    .map(point => [point.ts, point]) : []);
-  const indexSeries = timestamps.map(ts => pricesByTime.get(ts));
+  const indexSeries = props.indexSeries;
   const indexPoints = indexSeries.filter(Boolean);
   const indexTop = axisY - Math.max(96, (axisY - margin.top) * 0.30);
   const indexVisible = indexPoints.length > 0 || (props.showIndex && props.zoomed);
@@ -144,18 +200,21 @@ function draw() {
     const pad = Math.max((high.price - low.price) * 0.08, high.price * 0.005);
     const priceY = d3.scaleLinear([low.price - pad, high.price + pad], [axisY - 16, indexTop + 12]);
     const indexPanel = svg.append("g").attr("class", "index-panel");
-    indexPanel.append("path").attr("class", "index-price-line").datum(indexSeries)
+    const pricePath = indexPanel.append("path").attr("class", "index-price-line").datum(indexSeries)
       .attr("d", d3.line().defined(Boolean).x(point => xPosition(point.ts)).y(point => priceY(point.price)))
       .attr("fill", "none").attr("stroke", "#898e97").attr("stroke-width", 1.15);
+    const isolated = indexSeries.filter((point, i) => point && !indexSeries[i - 1] && !indexSeries[i + 1]);
     indexPanel.append("g").selectAll("circle")
-      .data(indexSeries.filter((point, i) => point && !indexSeries[i - 1] && !indexSeries[i + 1])).join("circle")
+      .data(isolated).join("circle")
       .attr("cx", point => xPosition(point.ts)).attr("cy", point => priceY(point.price)).attr("r", 1.5).attr("fill", "#898e97");
     const extrema = low.price === high.price ? [high] : [high, low];
-    drawAnnotations(indexPanel, extrema.map(point => {
+    const annotations = extrema.map(point => {
       const label = low.price === high.price ? "Index" : point === high ? "Index high" : "Index low";
-      return { kind: "index", x: xPosition(point.ts), y: priceY(point.price), above: point === high,
+      return { kind: "index", ts: point.ts, x: xPosition(point.ts), y: priceY(point.price), above: point === high,
         color: "#a9abb6", text: `${label} ${price(point.price)} · ${observationStamp(point.ts)}` };
-    }), W, axisY);
+    });
+    drawIndexPins(indexPanel, pricePath, isolated, indexPoints, x, xPosition, priceY,
+      { width: W, top: indexTop, bottom: axisY }, annotations);
   }
   if (!points.length) {
     if (indexBand) drawIndexBrush(svg, x, { top: margin.top, plotBottom, indexTop, axisY }, indexPoints, indexBand);
@@ -225,7 +284,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
 });
-watch(() => [props.data, props.resolution, props.visibleTenors, props.asset, props.deltaLabel, props.loading, props.showIndex, props.indexPoints, props.showSkewExtremes, props.zoomed], draw);
+watch(() => [props.data, props.resolution, props.visibleTenors, props.asset, props.deltaLabel, props.loading, props.showIndex, props.indexSeries, props.showSkewExtremes, props.zoomed], draw);
+watch(() => props.asset, () => indexPins.clear(), { flush: "sync" });
 defineExpose({ exportPng: (options = {}) => exportChartToPng({
   element: svgRef.value,
   filename: `${props.asset}-${props.deltaLabel.replace("Δ", "delta")}-skew-history-${props.resolution}.png`,
@@ -237,6 +297,6 @@ defineExpose({ exportPng: (options = {}) => exportChartToPng({
 </script>
 <template>
   <div class="chart-scroll">
-    <svg ref="svgRef" role="img" :aria-label="`${asset} ${deltaLabel} call-minus-put skew over time, with red-to-blue lines for each constant tenor${showSkewExtremes ? ', dashed lines for the lowest negative and highest positive skew' : ''}${showIndex ? ' and an index-price panel below, sharing the date axis' : ''}`"></svg>
+    <svg ref="svgRef" :role="showIndex ? 'group' : 'img'" :aria-label="`${asset} ${deltaLabel} call-minus-put skew over time, with red-to-blue lines for each constant tenor${showSkewExtremes ? ', dashed lines for the lowest negative and highest positive skew' : ''}${showIndex ? ' and an index-price panel below, sharing the date axis. Click the index line to pin a price label.' : ''}`"></svg>
   </div>
 </template>

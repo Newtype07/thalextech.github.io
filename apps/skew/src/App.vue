@@ -16,7 +16,7 @@ import { fetchOptionChain, fetchLiveQuotes, fetchSkewHistory } from "./market-da
 import { DELTAS, buildCurrentSkew, buildHistoricalSkew, rankCurrentSkew } from "./skew.js";
 import { getThalexQueueStatus } from "./thalex-rest.js";
 import { TENORS, tenorLabel, constantMaturityCurve, constantMaturityHistory } from "./constant-maturity.js";
-import { availableZoomWindow, buildSkewTimeSeries, HISTORY_VIEWS, historyWindow, mergeSkewHistory, zoomHistoryWindow } from "./skew-timeseries.js";
+import { availableSamplingWindow, buildSkewTimeSeries, HISTORY_VIEWS, historyWindow, indexPriceWindow, mergeSkewHistory, zoomHistoryWindow } from "./skew-timeseries.js";
 
 const asset = ref("BTC");
 const delta = ref("25");
@@ -66,7 +66,7 @@ const chartWindow = computed(() => {
   if (!zoomRange.value) return window;
   const timestamps = new Set(indexBars.value.map(bar => bar.ts + 3600));
   for (const point of historicalSeries.value) timestamps.add(point.ts);
-  return availableZoomWindow(window, overviewWindow.value, timestamps);
+  return availableSamplingWindow(window, overviewWindow.value, timestamps);
 });
 const currentSeries = computed(() => constantMaturityCurve(
   buildCurrentSkew(live.value.map(q => ({ ...q, ts: referenceTime.value })), selectedDelta.value),
@@ -81,11 +81,17 @@ const timeSeries = computed(() => buildSkewTimeSeries({
   current: referenceTime.value <= chartWindow.value.to || !zoomRange.value ? rankedCurrent.value : [],
   asOf: referenceTime.value, window: chartWindow.value,
 }));
-const indexPoints = computed(() => {
-  const scheduled = new Set(chartWindow.value.timestamps);
-  return indexBars.value.filter(bar => scheduled.has(bar.ts + 3600))
-    .map(bar => ({ ts: bar.ts + 3600, price: bar.close }));
+const indexCloses = computed(() => new Map(indexBars.value
+  .filter(bar => Number.isFinite(bar.close) && bar.close > 0)
+  .map(bar => [bar.ts + 3600, { ts: bar.ts + 3600, price: bar.close }])));
+const indexWindow = computed(() => {
+  const scheduled = indexPriceWindow(chartWindow.value);
+  if (scheduled === chartWindow.value) return scheduled;
+  return availableSamplingWindow(scheduled, chartWindow.value, indexCloses.value);
 });
+const indexSeries = computed(() => showIndex.value
+  ? indexWindow.value.timestamps.map(ts => indexCloses.value.get(ts))
+  : []);
 const visibleObservations = computed(() => timeSeries.value.series
   .filter(s => visibleTenors.value.includes(s.tenorDays)).reduce((n, s) => n + s.points.filter(Boolean).length, 0));
 const expectedHistoryCount = computed(() => chartWindow.value.timestamps.length * visibleTenors.value.length);
@@ -150,6 +156,8 @@ async function loadHistory(chain, nextAsset, asOf) {
   historyLoading.value = true;
   historyWarnings.value = [];
   historyActivity.value = null;
+  const window = requestedWindow.value;
+  const indexWindow = indexPriceWindow(window);
   try {
     const past = await fetchSkewHistory(chain, nextAsset, {
       delta: selectedDelta.value,
@@ -157,7 +165,8 @@ async function loadHistory(chain, nextAsset, asOf) {
       signal,
       asOf,
       // Fetch finer target closes while retaining coverage for the overview.
-      window: { ...requestedWindow.value, from: overviewWindow.value.from },
+      window: { ...window, from: overviewWindow.value.from },
+      indexTimestamps: indexWindow === window ? undefined : indexWindow.timestamps,
       onActivity: (activity) => {
         if (!active()) return;
         historyActivity.value = activity;
@@ -336,7 +345,7 @@ onBeforeUnmount(() => {
     <section class="chartPanel" aria-label="Constant-maturity constant-delta skew" :aria-busy="fetching">
       <SkewChart ref="chart" :data="timeSeries" :visible-tenors="visibleTenors"
         :resolution="resolution" :asset="asset" :delta-label="deltaLabel"
-        :show-index="showIndex" :index-points="indexPoints"
+        :show-index="showIndex" :index-series="indexSeries"
         :zoomed="!!zoomRange" @zoom="zoomRange = $event"
         :show-skew-extremes="showSkewExtremes"
         :loading="fetching" />
@@ -345,6 +354,7 @@ onBeforeUnmount(() => {
     <div class="dataFootnotes">
       <p :title="fetchDetails" role="status">{{ fetching ? (cooldownSeconds ? `API cooldown · ${cooldownSeconds}s` : 'Updating data…') : error ? 'Update incomplete' : 'Snapshot loaded' }}
         · {{ visibleTenors.length }} constant-tenor series · {{ chartWindow.sampling }} · {{ loadedHistoryCount }}/{{ expectedHistoryCount }} historical observations
+        <template v-if="showIndex && indexWindow.step !== chartWindow.step"> · Index {{ indexWindow.sampling.toLowerCase() }}</template>
         <template v-if="!fetching && chartWindow.step > requestedWindow.step"> · Finer closes unavailable</template></p>
       <p>Call IV − put IV at the same absolute delta · Volatility points · Positive: calls richer · Negative: puts richer</p>
       <p>Constant maturity · Constant {{ deltaLabel }} · Call/put total variance interpolated separately before subtraction.</p>
@@ -391,6 +401,8 @@ onBeforeUnmount(() => {
         The window high and low across visible tenors
         are marked at their observed values and UTC timestamps. Percentiles use the original observations.
         Index price adds a panel below skew on the same UTC date axis, with the highest and lowest sampled closes labeled in USD.
+        The one-year index overview uses six-hourly closes and includes the latest completed hourly close.
+        Click the index line to pin a price and time label. Click the point or label again to remove it. Pinned labels appear in chart exports.
         Drag across the skew panel to zoom both panels and load finer sampled closes where available. Reset zoom returns to the selected history window.
         Skew extremes traces the lowest negative and highest positive observations across visible tenors at each timestamp.</p>
     </details>

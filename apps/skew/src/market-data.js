@@ -211,6 +211,7 @@ export async function fetchHistoricalQuotes(
     archive,
     discoverInstruments = archive == null,
     window: samplingWindow,
+    indexTimestamps,
     planInputs,
     selectionKey,
   } = {},
@@ -307,9 +308,11 @@ export async function fetchHistoricalQuotes(
     coverage: { cachedIndexRows, cachedMarkRows, apiIndexRows, apiMarkRows },
   });
   reportActivity("index");
-  const indexRanges = targetHours
-    ? planRanges(targetHours.filter(ts => ts >= indexUpdateFrom), cache.index, cache.checkedIndex)
-    : missingHourRanges(indexUpdateFrom, to, cache.index, cache.checkedIndex);
+  const indexRanges = indexTimestamps
+    ? planHistoryRequests(indexTimestamps.map(ts => ts - HOUR).filter(ts => ts >= indexUpdateFrom), cache.index, cache.checkedIndex)
+    : targetHours
+      ? planRanges(targetHours.filter(ts => ts >= indexUpdateFrom), cache.index, cache.checkedIndex)
+      : missingHourRanges(indexUpdateFrom, to, cache.index, cache.checkedIndex);
   for (const range of indexRanges) {
     const { period = HOUR } = range;
     activeChecks.set("index", { name: `${asset}USD index`, ...range });

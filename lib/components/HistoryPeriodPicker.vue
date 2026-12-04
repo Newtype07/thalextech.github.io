@@ -8,6 +8,7 @@ const props = defineProps({
   maxPoints: { type: Number, required: true },
   intervalSeconds: { type: Number, required: true },
   endTs: { type: Number, required: true },
+  previewResolution: { type: Function, default: null },
 });
 const emit = defineEmits(["update:modelValue", "use-auto"]);
 
@@ -31,6 +32,8 @@ const formatSpan = (count) => {
     : `${numberFormat.format(hours / 24)}d`;
 };
 const formatDate = ts => dateFormat.format(new Date(ts * 1000));
+const draftResolution = computed(() => draftPoints.value === null
+  ? null : props.previewResolution?.(spanSeconds(draftPoints.value)));
 const startDate = computed(() => formatDate(props.endTs - spanSeconds(points.value)));
 const endDate = computed(() => formatDate(props.endTs));
 const presets = computed(() => [
@@ -110,7 +113,7 @@ onUnmounted(() => document.removeEventListener("pointerdown", handleOutsidePoint
         >{{ label }}</button>
       </div>
       <div class="lookback" :style="sliderStyle">
-        <div class="periodSpan">{{ formatSpan(points) }}</div>
+        <div class="periodSpan">{{ formatSpan(points) }}<template v-if="draftResolution"> · {{ draftResolution }} candles</template></div>
         <div class="periodSlider">
           <input
             type="range"
@@ -118,7 +121,7 @@ onUnmounted(() => document.removeEventListener("pointerdown", handleOutsidePoint
             :max="sliderMax"
             :value="sliderOffset"
             aria-label="History start"
-            :aria-valuetext="`${startDate} UTC, ${formatSpan(points)} lookback`"
+            :aria-valuetext="`${startDate} UTC, ${formatSpan(points)} lookback${draftResolution ? `, ${draftResolution} candles` : ''}`"
             @input="draftPoints = maxPoints - $event.target.valueAsNumber"
             @change="commit(maxPoints - $event.target.valueAsNumber)"
           />

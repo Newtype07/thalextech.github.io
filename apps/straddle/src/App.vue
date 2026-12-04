@@ -15,7 +15,7 @@ import StyledSelectMenu from "./components/StyledSelectMenu.vue";
 import HistoryPeriodPicker from "../../../lib/components/HistoryPeriodPicker.vue";
 import CopyChartButton from "../../../lib/components/CopyChartButton.vue";
 import { indexStrokeForDensity } from "../../../lib/components/indexStrokeForDensity.js";
-import { fetchIndexHistoryInChunks } from "../../../lib/indexHistory.js";
+import { automaticResolutionFor, fetchStraddleIndexHistory, fetchStraddleMarkHistory } from "./straddle-history.js";
 import OptionPnlChart from "./components/OptionPnlChart.vue";
 import PnlAttribution from "./components/PnlAttribution.vue";
 import { buildStraddlePnlHistory } from "./pnl-history.js";
@@ -34,14 +34,14 @@ const RESOLUTION_CONFIG = {
   300: { label: "5m", resolution: "5m", interval_seconds: 5 * 60 },
   900: { label: "15m", resolution: "15m", interval_seconds: 15 * 60 },
   3600: { label: "1h", resolution: "1h", interval_seconds: 60 * 60 },
+  14400: { label: "4h", resolution: "4h", interval_seconds: 4 * 60 * 60 },
   86400: { label: "1d", resolution: "1d", interval_seconds: 24 * 60 * 60 },
 };
-const DEFAULT_HISTORY_POINT_LIMIT = 1500;
-const MIN_HISTORY_POINT_LIMIT = 100;
 const MAX_HISTORY_POINT_LIMIT = 10000;
+const DEFAULT_PNL_LOOKBACK_SECONDS = (1500 - 1) * 3600;
+const MAX_PERIOD_PICKER_SECONDS = 730 * 24 * 60 * 60;
 const MIN_AUTO_SPOT_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 const ALL_MATURITIES_FORWARD_SECONDS = 30 * 24 * 60 * 60;
-const HISTORY_POINT_DEBOUNCE_MS = 350;
 const DEFAULT_CIRCLE_SIZE = 4;
 const MIN_CIRCLE_SIZE = 2;
 const MAX_CIRCLE_SIZE = 12;
@@ -64,14 +64,13 @@ const UNDERLYING_OPTIONS = [
 ];
 
 const ui = reactive({
-  resolutionKey: "3600",
+  resolutionChoice: "auto",
   optionMaturity: "",
   optionStrike: "",
   mode: "breakeven",
   coneMode: false,
   hedgeInitialDelta: false,
   showDayMarkers: true,
-  maxPoints: DEFAULT_HISTORY_POINT_LIMIT,
   circleSize: DEFAULT_CIRCLE_SIZE,
   loading: false,
   error: "",
@@ -109,7 +108,6 @@ const isInitializing = ref(true);
 let prefetchedIndexForInitialLoad = null;
 let loadRequestId = 0;
 let pendingStrikeRetry = null;
-let maxPointsDebounceTimer = null;
 
 const maturityFormatter = new Intl.DateTimeFormat("en-US", {
   month: "short",
@@ -130,28 +128,55 @@ const formatChartPrice = value => Math.abs(value) >= 1000
   : strikeFormatter.format(value);
 
 
-const requestedMaxPoints = computed(() => {
-  const value = Math.floor(Number(ui.maxPoints));
-  if (!Number.isFinite(value)) return DEFAULT_HISTORY_POINT_LIMIT;
-  return Math.max(
-    MIN_HISTORY_POINT_LIMIT,
-    Math.min(MAX_HISTORY_POINT_LIMIT, value),
-  );
-});
-const manualMaxPointsToFetch = ref(DEFAULT_HISTORY_POINT_LIMIT);
+const pnlLookback = ref(DEFAULT_PNL_LOOKBACK_SECONDS);
 const breakEvenManualLookback = ref(null);
-const historyInterval = computed(() => RESOLUTION_CONFIG[ui.resolutionKey].interval_seconds);
-const breakEvenPointLimit = computed(() =>
-  Math.max(MAX_HISTORY_POINT_LIMIT, Math.ceil(MIN_AUTO_SPOT_LOOKBACK_SECONDS / historyInterval.value) + 1),
+const requestedLookback = computed(() => {
+  if (ui.mode === "straddle") return pnlLookback.value;
+  const forwardSpan = isAllMaturities.value
+    ? ALL_MATURITIES_FORWARD_SECONDS
+    : selectedMaturityTs.value - Date.now() / 1000;
+  const automatic = Math.max(MIN_AUTO_SPOT_LOOKBACK_SECONDS, 2 * forwardSpan);
+  return isConeMode.value ? automatic : breakEvenManualLookback.value ?? automatic;
+});
+const historyPointLimit = interval => ui.mode === "breakeven"
+  ? Math.max(MAX_HISTORY_POINT_LIMIT, Math.ceil(MIN_AUTO_SPOT_LOOKBACK_SECONDS / interval) + 1)
+  : MAX_HISTORY_POINT_LIMIT;
+const supportedResolutions = computed(() => Object.entries(RESOLUTION_CONFIG).filter(([, config]) =>
+  Math.round(requestedLookback.value / config.interval_seconds) + 1 <= historyPointLimit(config.interval_seconds),
+));
+const resolutionSelection = computed({
+  get: () => supportedResolutions.value.some(([key]) => key === ui.resolutionChoice) ? ui.resolutionChoice : "auto",
+  set: value => { ui.resolutionChoice = value; },
+});
+const resolutionKey = computed(() => {
+  if (resolutionSelection.value !== "auto") return resolutionSelection.value;
+  return automaticResolutionFor(requestedLookback.value);
+});
+const resolutionOptions = computed(() => [
+  { value: "auto", label: resolutionSelection.value === "auto" ? `Auto · ${RESOLUTION_CONFIG[resolutionKey.value].label}` : "Auto" },
+  ...supportedResolutions.value.map(([value, { label }]) => ({ value, label })),
+]);
+const historyInterval = computed(() => RESOLUTION_CONFIG[resolutionKey.value].interval_seconds);
+const periodPointCount = computed(() => Math.max(2, Math.round(requestedLookback.value / historyInterval.value) + 1));
+const periodPointLimit = computed(() =>
+  Math.max(periodPointCount.value + 1, Math.ceil(MAX_PERIOD_PICKER_SECONDS / historyInterval.value) + 1),
 );
-const maxPointsToFetch = computed(() => breakEvenTimeWindow.value?.pointCount ?? manualMaxPointsToFetch.value);
+const maxPointsToFetch = computed(() => breakEvenTimeWindow.value?.pointCount
+  ?? Math.min(MAX_HISTORY_POINT_LIMIT, periodPointCount.value));
 
 function updatePeriod(pointCount) {
+  const span = (pointCount - 1) * historyInterval.value;
   if (ui.mode === "breakeven") {
-    breakEvenManualLookback.value = (pointCount - 1) * historyInterval.value;
+    breakEvenManualLookback.value = span;
   } else {
-    ui.maxPoints = pointCount;
+    pnlLookback.value = span;
   }
+  ui.resolutionChoice = "auto";
+}
+
+function useAutoPeriod() {
+  breakEvenManualLookback.value = null;
+  ui.resolutionChoice = "auto";
 }
 
 const chartCircleSize = computed(() => {
@@ -227,12 +252,12 @@ const getLatestIndexClose = (rows) => {
 
 const getTimestampRange = () => {
   const now = Math.floor(Date.now() / 1000);
-  const resolutionConfig = RESOLUTION_CONFIG[ui.resolutionKey];
+  const resolutionConfig = RESOLUTION_CONFIG[resolutionKey.value];
   const resolution = resolutionConfig?.resolution;
   const seconds =
-    resolutionConfig?.interval_seconds ?? Number(ui.resolutionKey) ?? 0;
+    resolutionConfig?.interval_seconds ?? Number(resolutionKey.value) ?? 0;
   const safeSeconds = Number.isFinite(seconds) && seconds > 0 ? seconds : 3600;
-  const to = now - (now % safeSeconds);
+  const to = now - (now % safeSeconds) - (resolution === "4h" ? 3600 : 0);
   return {
     resolution,
     from: to - safeSeconds * (maxPointsToFetch.value - 1),
@@ -266,7 +291,7 @@ const allMaturityStraddles = computed(() =>
 const breakEvenTimeWindow = computed(() => {
   if (ui.mode !== "breakeven") return null;
   const interval = historyInterval.value;
-  const rows = data.index[ui.resolutionKey] || [];
+  const rows = data.index[resolutionKey.value] || [];
   const entryTs = rows.reduce((latest, row) =>
     Number.isFinite(row?.ts) && Number.isFinite(row?.index_price_close)
       ? Math.max(latest, row.ts) : latest, 0) || Math.floor(Date.now() / 1000 / interval) * interval;
@@ -277,7 +302,7 @@ const breakEvenTimeWindow = computed(() => {
   const automaticSpan = Math.max(MIN_AUTO_SPOT_LOOKBACK_SECONDS, 2 * forwardSpan);
   const targetSpan = isConeMode.value ? automaticSpan : breakEvenManualLookback.value ?? automaticSpan;
   const intervals = isConeMode.value ? Math.ceil(targetSpan / interval) : Math.round(targetSpan / interval);
-  const pointCount = Math.min(breakEvenPointLimit.value, Math.max(2, intervals + 1));
+  const pointCount = Math.min(historyPointLimit(interval), Math.max(2, intervals + 1));
   return {
     from: entryTs - (isConeMode.value ? targetSpan : interval * (pointCount - 1)),
     to,
@@ -384,7 +409,7 @@ const allMaturityBreakEvenLevels = computed(() => {
   if (!isAllMaturities.value) return [];
   const marks = allMaturityMarks.value;
   const straddles = allMaturityStraddles.value;
-  const spot = getLatestIndexClose(data.index[ui.resolutionKey] || []);
+  const spot = getLatestIndexClose(data.index[resolutionKey.value] || []);
 
   const entries = [];
   for (const s of straddles) {
@@ -447,8 +472,8 @@ const latestMarkClose = (rows) => latestMarkValue(rows, ["mark_price_close"]);
 const breakEvenMetrics = computed(() => {
   const strike = selectedStrike.value;
   if (!Number.isFinite(strike)) return null;
-  const callClose = latestMarkClose(data.callMark[ui.resolutionKey] || []);
-  const putClose = latestMarkClose(data.putMark[ui.resolutionKey] || []);
+  const callClose = latestMarkClose(data.callMark[resolutionKey.value] || []);
+  const putClose = latestMarkClose(data.putMark[resolutionKey.value] || []);
   if (!Number.isFinite(callClose) || !Number.isFinite(putClose)) return null;
   const straddleMark = callClose + putClose;
   return {
@@ -459,7 +484,7 @@ const breakEvenMetrics = computed(() => {
 });
 
 const breakEvenActualData = computed(() =>
-  (data.index[ui.resolutionKey] || [])
+  (data.index[resolutionKey.value] || [])
     .filter((row) => Number.isFinite(row?.ts) && Number.isFinite(row?.index_price_close))
     .sort((a, b) => a.ts - b.ts)
     .slice(-maxPointsToFetch.value)
@@ -576,9 +601,9 @@ const canSavePng = computed(() =>
 
 
 const mainSeries = computed(() => {
-  const index = data.index[ui.resolutionKey] || [];
-  const callMark = data.callMark[ui.resolutionKey] || [];
-  const putMark = data.putMark[ui.resolutionKey] || [];
+  const index = data.index[resolutionKey.value] || [];
+  const callMark = data.callMark[resolutionKey.value] || [];
+  const putMark = data.putMark[resolutionKey.value] || [];
   const callByTs = new Map();
   const putByTs = new Map();
   let callMinTs = null;
@@ -647,20 +672,17 @@ const straddlePnlHistory = computed(() => {
   const from = pnlRange.value?.from ?? series[0]?.ts;
   const to = pnlRange.value?.to ?? series.at(-1)?.ts;
   return buildStraddlePnlHistory({
-    index: (data.index[ui.resolutionKey] || []).filter(row => row.ts >= from && row.ts <= to),
-    callMark: data.callMark[ui.resolutionKey] || [],
-    putMark: data.putMark[ui.resolutionKey] || [],
+    index: (data.index[resolutionKey.value] || []).filter(row => row.ts >= from && row.ts <= to),
+    callMark: data.callMark[resolutionKey.value] || [],
+    putMark: data.putMark[resolutionKey.value] || [],
     callInstrument: selectedCallInstrument.value,
     putInstrument: selectedPutInstrument.value,
-    intervalSeconds: RESOLUTION_CONFIG[ui.resolutionKey].interval_seconds,
+    intervalSeconds: RESOLUTION_CONFIG[resolutionKey.value].interval_seconds,
   });
 });
 
 const fetchChartIndexHistory = (params, requestId) =>
-  ui.mode === "breakeven"
-    ? fetchIndexHistoryInChunks(params, page =>
-      requestId === loadRequestId ? fetchIndexHistory(page) : [])
-    : fetchIndexHistory(params);
+  fetchStraddleIndexHistory(params, () => requestId === loadRequestId);
 
 async function loadAllMaturities() {
   const requestId = ++loadRequestId;
@@ -688,7 +710,7 @@ async function loadAllMaturities() {
     const straddles = allMaturityStraddles.value;
 
     if (!straddles.length) {
-      data.index[ui.resolutionKey] = index;
+      data.index[resolutionKey.value] = index;
       allMaturityMarks.value = {};
       return;
     }
@@ -712,7 +734,7 @@ async function loadAllMaturities() {
       const close = rows.find(row => row.ts === snapshot.ts)?.mark_price_close;
       if (Number.isFinite(close)) marks[names[i]] = close;
     });
-    data.index[ui.resolutionKey] = index;
+    data.index[resolutionKey.value] = index;
     allMaturityMarks.value = marks;
   } catch (e) {
     if (requestId !== loadRequestId) return;
@@ -734,7 +756,7 @@ async function load({ callInstrument, putInstrument, allowStrikeFallback }) {
   const { resolution, from, to } = getTimestampRange();
   const canUsePrefetchedIndex =
     prefetchedIndexForInitialLoad &&
-    prefetchedIndexForInitialLoad.resolutionKey === ui.resolutionKey &&
+    prefetchedIndexForInitialLoad.resolutionKey === resolutionKey.value &&
     prefetchedIndexForInitialLoad.maxPoints === maxPointsToFetch.value;
   const prefetchedIndex = canUsePrefetchedIndex
     ? prefetchedIndexForInitialLoad.rows
@@ -752,13 +774,14 @@ async function load({ callInstrument, putInstrument, allowStrikeFallback }) {
     const loadMark = async (instrument_name) => {
       if (!instrument_name) return [];
       try {
-        return await fetchMarkHistory({
+        const parameters = {
           instrument_name,
           resolution,
           from,
           to,
           count: Math.min(maxPointsToFetch.value, MAX_HISTORY_POINT_LIMIT),
-        });
+        };
+        return await fetchStraddleMarkHistory(parameters, () => requestId === loadRequestId, ui.mode === "straddle");
       } catch (error) {
         if (allowStrikeFallback && error instanceof InvalidHistoryResponseError) return [];
         throw error;
@@ -791,9 +814,9 @@ async function load({ callInstrument, putInstrument, allowStrikeFallback }) {
       return;
     }
 
-    data.index[ui.resolutionKey] = mainIndex || [];
-    data.callMark[ui.resolutionKey] = callMark || [];
-    data.putMark[ui.resolutionKey] = putMark || [];
+    data.index[resolutionKey.value] = mainIndex || [];
+    data.callMark[resolutionKey.value] = callMark || [];
+    data.putMark[resolutionKey.value] = putMark || [];
   } catch (e) {
     if (requestId !== loadRequestId) return;
     ui.error = e instanceof Error ? e.message : String(e);
@@ -822,7 +845,7 @@ function renderChartPng(callbacks = {}) {
   const base = isAllMaturities.value
     ? `straddle-${selectedStrike.value}-all-maturities`
     : optionInstrumentName.value || "straddle";
-  const filenameBase = ui.resolutionKey ? `${base}-${ui.resolutionKey}` : base;
+  const filenameBase = resolutionKey.value ? `${base}-${resolutionKey.value}` : base;
   const options = { ...callbacks, filename: `${filenameBase}.png` };
   if (ui.mode !== "straddle") options.title = chartExportTitle.value;
   if (ui.mode === "straddle" && pnlRange.value) {
@@ -856,7 +879,7 @@ const rebuildOptionInstruments = () => {
 const selectDefaultStrike = (spot) => {
   const indexPrice = Number.isFinite(spot?.index_price_close)
     ? spot.index_price_close
-    : getLatestIndexClose(data.index[ui.resolutionKey]);
+    : getLatestIndexClose(data.index[resolutionKey.value]);
   if (!Number.isFinite(indexPrice)) {
     ui.optionStrike = getMiddleStrikeValue(optionStrikes.value);
     return;
@@ -884,21 +907,22 @@ const switchUnderlying = async (next) => {
   isInitializing.value = true;
   try {
     rebuildOptionInstruments();
+    const prefetchedResolutionKey = resolutionKey.value;
     const { resolution, from, to } = getTimestampRange();
     const pointCount = maxPointsToFetch.value;
     const [prefetchedIndex, spot] = await Promise.all([
-      fetchIndexHistory({
+      fetchChartIndexHistory({
         index_name: next,
         resolution,
         from,
         to,
         count: pointCount,
-      }),
+      }, loadRequestId),
       fetchLatestIndexPrice(next).catch(() => null),
     ]);
-    data.index[ui.resolutionKey] = prefetchedIndex || [];
+    data.index[prefetchedResolutionKey] = prefetchedIndex || [];
     prefetchedIndexForInitialLoad = {
-      resolutionKey: ui.resolutionKey,
+      resolutionKey: prefetchedResolutionKey,
       maxPoints: pointCount,
       rows: prefetchedIndex || [],
     };
@@ -942,17 +966,18 @@ onMounted(async () => {
   document.addEventListener("pointerdown", handleDocumentPointerDown);
   ui.loading = true;
   try {
+    const prefetchedResolutionKey = resolutionKey.value;
     const { resolution, from, to } = getTimestampRange();
     const pointCount = maxPointsToFetch.value;
     const [fetchedInstruments, prefetchedIndex, spot] = await Promise.all([
       fetchInstruments(),
-      fetchIndexHistory({
+      fetchChartIndexHistory({
         index_name: underlying.value,
         resolution,
         from,
         to,
         count: pointCount,
-      }),
+      }, loadRequestId),
       fetchLatestIndexPrice(underlying.value).catch(() => null),
     ]);
 
@@ -976,9 +1001,9 @@ onMounted(async () => {
       ui.optionMaturity = String(closestExpiry);
     }
 
-    data.index[ui.resolutionKey] = prefetchedIndex || [];
+    data.index[prefetchedResolutionKey] = prefetchedIndex || [];
     prefetchedIndexForInitialLoad = {
-      resolutionKey: ui.resolutionKey,
+      resolutionKey: prefetchedResolutionKey,
       maxPoints: pointCount,
       rows: prefetchedIndex || [],
     };
@@ -992,16 +1017,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener("pointerdown", handleDocumentPointerDown);
-  if (maxPointsDebounceTimer) clearTimeout(maxPointsDebounceTimer);
 });
 
-watch(requestedMaxPoints, (pointLimit) => {
-  if (maxPointsDebounceTimer) clearTimeout(maxPointsDebounceTimer);
-  maxPointsDebounceTimer = setTimeout(() => {
-    manualMaxPointsToFetch.value = pointLimit;
-    maxPointsDebounceTimer = null;
-  }, HISTORY_POINT_DEBOUNCE_MS);
-});
 
 watch(
   optionMaturities,
@@ -1043,7 +1060,7 @@ watch(
 watch(
   () => [
     ui.mode,
-    ui.resolutionKey,
+    resolutionKey.value,
     ui.optionMaturity,
     ui.optionStrike,
     maxPointsToFetch.value,
@@ -1076,21 +1093,10 @@ watch(
   { immediate: false },
 );
 
-watch(
-  () => ui.optionMaturity,
-  (newMaturity, oldMaturity) => {
-    if (newMaturity === ALL_MATURITIES_VALUE && oldMaturity !== ALL_MATURITIES_VALUE) {
-      ui.resolutionKey = "86400";
-    }
-  },
-);
 
 watch(
   () => ui.mode,
   (mode) => {
-    if (mode === "straddle") {
-      ui.resolutionKey = "3600";
-    }
     if (mode === "straddle" && ui.optionMaturity === ALL_MATURITIES_VALUE) {
       const nowSeconds = Math.floor(Date.now() / 1000);
       const oneWeekAhead = nowSeconds + 7 * 24 * 60 * 60;
@@ -1143,10 +1149,10 @@ watch(
         />
         <StyledSelectMenu
           id="resolution"
-          v-model="ui.resolutionKey"
+          v-model="resolutionSelection"
           toolbar
           label="Resolution"
-          :options="Object.entries(RESOLUTION_CONFIG).map(([value, config]) => ({ value, label: config.label }))"
+          :options="resolutionOptions"
         />
 
         <div class="toolbarGroup" role="group" aria-label="Chart mode">
@@ -1164,14 +1170,15 @@ watch(
         <div class="toolbarActions">
           <HistoryPeriodPicker
             v-if="!isConeMode"
-            :model-value="ui.mode === 'breakeven' ? maxPointsToFetch : requestedMaxPoints"
+            :model-value="periodPointCount"
             :automatic="ui.mode === 'breakeven' ? breakEvenManualLookback === null : null"
-            :min-points="ui.mode === 'breakeven' ? 2 : MIN_HISTORY_POINT_LIMIT"
-            :max-points="ui.mode === 'breakeven' ? breakEvenPointLimit : MAX_HISTORY_POINT_LIMIT"
+            :min-points="2"
+            :max-points="periodPointLimit"
             :interval-seconds="historyInterval"
             :end-ts="getTimestampRange().to"
+            :preview-resolution="span => RESOLUTION_CONFIG[automaticResolutionFor(span)].label"
             @update:model-value="updatePeriod"
-            @use-auto="breakEvenManualLookback = null"
+            @use-auto="useAutoPeriod"
           />
           <button
             v-if="isConeMode || ui.mode === 'straddle'"

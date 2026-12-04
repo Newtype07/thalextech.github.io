@@ -545,6 +545,29 @@ test("daily backfill uses native daily candles, joins exact closes, and does not
   assert.equal(calls.length, 2, "a revisit reuses completed daily additions");
 });
 
+test("the denser index schedule backfills hourly index bars without requesting intraday option marks", async t => {
+  const start = Date.UTC(2026, 11, 3) / 1000;
+  const end = start + 24 * HOUR;
+  const archive = emptyArchive();
+  archive.sourceThrough = { index: start, marks: start };
+  const active = [{ ...chain[0], listedAt: start, expiry: end + 24 * HOUR }];
+  const indexTimestamps = [6, 12, 18, 24].map(offset => start + offset * HOUR);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    const isIndex = url.pathname.endsWith("index_price_historical_data");
+    calls.push([isIndex, url.searchParams.get("resolution")]);
+    const rows = isIndex ? indexTimestamps.map(ts => [ts - HOUR, 100, 102, 98, 101]) : [bar(start, 0.5)];
+    return { ok: true, json: async () => ({ result: { [isIndex ? "index" : "mark"]: rows } }) };
+  });
+  const result = await fetchHistoricalQuotes(active, "BTC", {
+    archive, asOf: end, window: { from: start, step: 24 * HOUR, timestamps: [end] }, indexTimestamps,
+  });
+  assert.deepEqual(calls, [[true, "1h"], [false, "1d"]]);
+  assert.deepEqual(result.indexBars.map(bar => bar.ts + HOUR), indexTimestamps);
+  assert.deepEqual(result.quotes.map(quote => quote.ts), [end]);
+});
+
 test("daily windows fetch the latest completed intraday close with hourly index and marks", async t => {
   const midnight = Date.UTC(2026, 11, 3) / 1000;
   const end = midnight + 14 * HOUR;

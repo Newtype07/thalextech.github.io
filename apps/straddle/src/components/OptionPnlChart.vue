@@ -2,7 +2,7 @@
 import * as d3 from "d3";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
-import { PNL_AXIS_FONT_SIZE, PNL_LABEL_FONT_SIZE, PNL_PLOT_TOP, PNL_PLOT_BOTTOM_INSET, pnlChartHeight } from "../pnl-chart-layout.js";
+import { PNL_AXIS_FONT_SIZE, PNL_PLOT_TOP, PNL_PLOT_BOTTOM_INSET, pnlChartHeight } from "../pnl-chart-layout.js";
 import { sparseUtcAxis } from "../../../../lib/components/sparseUtcAxis.js";
 
 const props = defineProps({
@@ -24,14 +24,13 @@ const SVG_FONT_FAMILY =
 
 const layout = {
   mainWidth: 1316,
-  margin: { top: 80, right: 104, bottom: PNL_PLOT_BOTTOM_INSET, left: 34 },
+  margin: { top: 80, right: 34, bottom: PNL_PLOT_BOTTOM_INSET, left: 64 },
 };
 const MAIN_TOP_INSET = PNL_PLOT_TOP - layout.margin.top;
 const LEGEND_TOP = 22;
 
 const TEXT_STYLES = {
   axisText: { fill: "#70767d", size: `${PNL_AXIS_FONT_SIZE}px` },
-  spotLabel: { fill: "#e3e4e7", size: `${PNL_LABEL_FONT_SIZE}px` },
   legendTitle: { fill: "#70767d", size: `${PNL_AXIS_FONT_SIZE}px` },
   legendLabel: { fill: "#70767d", size: `${PNL_AXIS_FONT_SIZE}px` },
   noData: { fill: "#70767d", size: "12px" },
@@ -42,8 +41,7 @@ const chartState = {
   background: null,
   mainGroup: null,
   xAxisGroup: null,
-  spotLabel: null,
-  dataExtremes: null,
+  yAxisGroup: null,
   pointsGroup: null,
   selectionLine: null,
   selectionLabel: null,
@@ -230,9 +228,6 @@ const axisStyle = (axisG) => {
 
 const formatDate = d3.utcFormat("%d %b %y %H:%M");
 const formatIndex = d3.format(",.2f");
-const formatIndexAxis = d3.format(",.0f");
-const formatThousands = d3.format(".1f");
-const formatIndexExtremum = value => value >= 1000 ? `${formatThousands(value / 1000)}K` : formatIndexAxis(value);
 const formatVol = d3.format(".1%");
 
 const applySelectionStyles = () => {
@@ -503,6 +498,7 @@ const ensureChartElements = () => {
   if (!chartState.mainGroup) {
     chartState.mainGroup = svg.append("g");
     chartState.xAxisGroup = chartState.mainGroup.append("g");
+    chartState.yAxisGroup = chartState.mainGroup.append("g").attr("class", "index-price-axis");
     chartState.selectionLine = chartState.mainGroup
       .append("line")
       .attr("stroke", "#fff")
@@ -524,12 +520,6 @@ const ensureChartElements = () => {
       .attr("display", "none")
       .attr("pointer-events", "none");
     chartState.pointsGroup = chartState.mainGroup.append("g");
-    chartState.spotLabel = appendText(chartState.mainGroup, "spotLabel")
-      .attr("dominant-baseline", "middle")
-      .attr("pointer-events", "none");
-    chartState.dataExtremes = chartState.mainGroup.append("g")
-      .attr("class", "data-extremes")
-      .attr("pointer-events", "none");
   }
 
   return svg;
@@ -571,7 +561,7 @@ function render() {
   const width = bounds.width || (props.compact ? 640 : layout.mainWidth);
   const availableHeight = window.matchMedia("(min-width: 960px)").matches ? bounds.height : 0;
   const narrow = width < 560;
-  const margin = narrow ? { ...layout.margin, left: 18, right: 88 } : layout.margin;
+  const margin = narrow ? { ...layout.margin, right: 24 } : layout.margin;
   const height = pnlChartHeight(width, availableHeight);
   const innerWidth = Math.max(1, width - margin.left - margin.right);
   const innerHeight = height - margin.top - margin.bottom;
@@ -594,8 +584,8 @@ function render() {
       .data([])
       .join("circle");
     chartState.legendGroup.attr("display", "none");
-    chartState.spotLabel.text("");
-    chartState.dataExtremes.selectAll("text").remove();
+    chartState.xAxisGroup.selectAll("*").remove();
+    chartState.yAxisGroup.selectAll("*").remove();
     chartState.legendVisible = false;
     hideTooltip();
     return;
@@ -612,24 +602,17 @@ function render() {
 
   const pricePoints = data.filter(point =>
     point.date instanceof Date && Number.isFinite(point.index_price_close));
-  const price = point => point.index_price_close;
-  const iv = point => point.iv_close;
-  const high = d3.greatest(pricePoints, price);
-  const low = d3.least(pricePoints, price);
-  const volPoints = pricePoints.filter(point => Number.isFinite(iv(point)));
-  const maxVol = d3.greatest(volPoints, iv);
-  const minVol = d3.least(volPoints, iv);
   const xDomain = d3.extent(pricePoints, point => point.date);
-  const yDomain = [low?.index_price_close, high?.index_price_close];
-  const extentMin = minVol?.iv_close, extentMax = maxVol?.iv_close;
+  const yDomain = d3.extent(pricePoints, point => point.index_price_close);
+  const [extentMin, extentMax] = d3.extent(pricePoints, point => Number.isFinite(point.iv_close) ? point.iv_close : undefined);
 
   const x = d3.scaleUtc().domain(xDomain).range([0, innerWidth]);
-  const labelOffset = getPointRadius() + 13;
+  const pointInset = getPointRadius() + 5;
   const y = d3
     .scaleLinear()
     .domain(yDomain)
-    .nice()
-    .range([innerHeight - labelOffset, MAIN_TOP_INSET + labelOffset]);
+    .nice(4)
+    .range([innerHeight - pointInset, MAIN_TOP_INSET + pointInset]);
   chartState.currentXScale = x;
   chartState.currentYScale = y;
   const hasValidExtent =
@@ -659,51 +642,9 @@ function render() {
     .call(sparseUtcAxis(d3.axisBottom(x), innerWidth))
     .call(axisStyle);
 
-  const latest = pricePoints.at(-1);
-  chartState.spotLabel
-    .attr("x", innerWidth + 10)
-    .attr("y", latest ? y(latest.index_price_close) : null)
-    .text(latest ? `Spot ${formatIndexAxis(latest.index_price_close)}` : "");
-
-  const extrema = new Map();
-  const addExtreme = (point, text, direction) => {
-    const existing = extrema.get(point);
-    if (existing) existing.text += ` · ${text}`;
-    else extrema.set(point, { point, text, direction });
-  };
-  if (high) {
-    if (price(high) === price(low)) addExtreme(high, `High/Low ${formatIndexExtremum(price(high))}`, -1);
-    else {
-      addExtreme(high, `High ${formatIndexExtremum(price(high))}`, -1);
-      addExtreme(low, `Low ${formatIndexExtremum(price(low))}`, 1);
-    }
-  }
-  if (maxVol) {
-    if (extentMin === extentMax) addExtreme(maxVol, `Min/max vol ${formatVol(extentMax)}`, -1);
-    else {
-      addExtreme(maxVol, `Max vol ${formatVol(extentMax)}`, -1);
-      addExtreme(minVol, `Min vol ${formatVol(extentMin)}`, 1);
-    }
-  }
-  const placed = [];
-  chartState.dataExtremes.selectAll("text")
-    .data([...extrema.values()], ({ point }) => point.date.getTime())
-    .join("text")
-    .call(node => applyTextStyle(node, "spotLabel"))
-    .attr("dominant-baseline", "middle")
-    .attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke")
-    .text(datum => datum.text)
-    .each(function({ point, text, direction }) {
-      const width = this.getComputedTextLength?.() || text.length * PNL_LABEL_FONT_SIZE * 0.55;
-      const left = Math.max(0, Math.min(innerWidth - width, x(point.date) - width / 2));
-      const center = y(price(point));
-      const preferred = center + direction * labelOffset;
-      const overlaps = placed.some(label => Math.abs(label.y - preferred) < PNL_LABEL_FONT_SIZE + 3 &&
-        left < label.right + 4 && left + width + 4 > label.left);
-      const labelY = overlaps ? center - direction * labelOffset : preferred;
-      d3.select(this).attr("x", left).attr("y", labelY);
-      placed.push({ left, right: left + width, y: labelY });
-    });
+  chartState.yAxisGroup
+    .call(d3.axisLeft(y).ticks(4, "$~s").tickSize(0).tickPadding(10))
+    .call(axisStyle);
 
   updateSelectionLine();
 
@@ -858,7 +799,7 @@ function render() {
 
   const legendWidth = narrow ? 102 : 144;
   const legendHeight = 4;
-  const legendX = width - margin.left - legendWidth;
+  const legendX = width - margin.right - legendWidth;
   const legendY = LEGEND_TOP;
   chartState.legendGroup.attr(
     "transform",

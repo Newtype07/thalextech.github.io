@@ -1,9 +1,10 @@
 const HOUR = 3600;
 const ZOOM_TARGET_INTERVALS = 42 * 24;
+const SIX_HOURLY_CLOSES = { step: 6 * HOUR, sampling: "6-hourly closes" };
 export const HISTORY_VIEWS = [
   { value: "1y", label: "1 year", months: 12, step: 24 * HOUR, sampling: "Daily closes" },
   { value: "6m", label: "6 months", months: 6, step: 24 * HOUR, sampling: "Daily closes" },
-  { value: "3m", label: "3 months", months: 3, step: 6 * HOUR, sampling: "6-hourly closes" },
+  { value: "3m", label: "3 months", months: 3, ...SIX_HOURLY_CLOSES },
   { value: "1m", label: "1 month", months: 1, step: 2 * HOUR, sampling: "2-hourly closes" },
   { value: "1w", label: "1 week", days: 7, step: HOUR, sampling: "Hourly closes" },
 ];
@@ -27,6 +28,15 @@ export function historyWindow(view, asOf) {
   return { ...spec, timestamps, from, to };
 }
 
+export function indexPriceWindow(window) {
+  if (window.value !== "1y" || !window.timestamps.length) return window;
+  const { step, sampling } = SIX_HOURLY_CLOSES;
+  const timestamps = Array.from({ length: Math.floor((window.to - window.from) / step) + 1 },
+    (_, i) => window.from + i * step);
+  if (window.to > timestamps.at(-1)) timestamps.push(window.to);
+  return { ...window, step, sampling, timestamps };
+}
+
 export function zoomHistoryWindow(range, overview, asOf) {
   const from = Math.max(overview.from, Math.floor(range[0] / HOUR) * HOUR);
   const to = Math.min(asOf, Math.ceil(range[1] / HOUR) * HOUR);
@@ -41,7 +51,7 @@ export function zoomHistoryWindow(range, overview, asOf) {
 
 // A sampled archive can appear before the detail data. Keep its actual cadence
 // until a finer close arrives, without filling gaps on either grid.
-export function availableZoomWindow(zoom, overview, observedTimestamps) {
+export function availableSamplingWindow(zoom, overview, observedTimestamps) {
   if (zoom.step >= overview.step) return zoom;
   const timestamps = overview.timestamps.filter(ts => ts >= zoom.from && ts <= zoom.to);
   const coarse = new Set(timestamps);
