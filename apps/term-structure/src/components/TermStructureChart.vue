@@ -233,7 +233,7 @@ function draw() {
       ...props.snapshots.filter(snapshot => snapshot.highlightLabel).sort((a, b) => a.ts - b.ts),
     ];
     const oldestAge = Math.max(1, ...props.snapshots.map(snapshot => snapshot.ageIndex));
-    const contextOpacity = props.snapshotResolution === "daily" ? 0.095 : 0.065;
+    const contextOpacity = props.snapshotResolution === "daily" ? 0.11 : 0.08;
     const brightness = snapshot => snapshot.ageIndex === 0 ? 1
       : snapshot.highlightLabel ? 0.4 + 0.38 * (1 - snapshot.ageIndex / oldestAge) : contextOpacity;
     const curves = svg.append("g").attr("class", "snapshot-curves")
