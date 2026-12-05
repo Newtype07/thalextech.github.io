@@ -20,6 +20,7 @@ import OptionPnlChart from "./components/OptionPnlChart.vue";
 import PnlAttribution from "./components/PnlAttribution.vue";
 import { buildStraddlePnlHistory } from "./pnl-history.js";
 import { exportStraddlePnlToPng } from "./export-pnl.js";
+import { PNL_SUBPLOT_GAP } from "./pnl-chart-layout.js";
 import StraddleBreakEvenChart from "./components/StraddleBreakEvenChart.vue";
 import {
   fetchIndexHistory,
@@ -41,6 +42,7 @@ const MAX_HISTORY_POINT_LIMIT = 10000;
 const DEFAULT_PNL_LOOKBACK_SECONDS = (1500 - 1) * 3600;
 const MAX_PERIOD_PICKER_SECONDS = 730 * 24 * 60 * 60;
 const MIN_AUTO_SPOT_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
+const pnlSubplotGap = `${PNL_SUBPLOT_GAP}px`;
 const ALL_MATURITIES_FORWARD_SECONDS = 30 * 24 * 60 * 60;
 const ALL_MATURITIES_BREAK_EVEN_FORWARD_SECONDS = 60 * 24 * 60 * 60;
 const DEFAULT_CIRCLE_SIZE = 4;
@@ -1308,7 +1310,10 @@ watch(
   align-items: start;
 }
 
-.straddleWorkspace--selected { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.straddleWorkspace--selected {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: v-bind(pnlSubplotGap);
+}
 .pnlPane { min-width: 0; }
 
 @media (max-width: 900px) {

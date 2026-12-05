@@ -316,12 +316,12 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.equal(globalThis.fetch.mock.callCount(), requestsBeforeToggle, "side changes use the loaded history");
 
     const exported = await exportSvg();
-    assert.equal(exported.getAttribute("viewBox"), "0 0 1280 620", "the selected workspace exports both panes without an instrument title");
-    assert.equal(exported.getAttribute("width"), "1280");
+    assert.equal(exported.getAttribute("viewBox"), "0 0 1328 620", "the selected workspace exports both panes with a 48px gap");
+    assert.equal(exported.getAttribute("width"), "1328");
     assert.equal(exported.getAttribute("height"), "620");
     const exportedCharts = [...exported.querySelectorAll("svg")];
     assert.equal(exportedCharts.length, 2);
-    assert.deepEqual(exportedCharts.map(chart => chart.getAttribute("x")), ["0", "640"], "the panes are placed side by side");
+    assert.deepEqual(exportedCharts.map(chart => chart.getAttribute("x")), ["0", "688"], "the panels are separated by a 48px gap");
     assert.deepEqual(exportedCharts.map(chart => chart.getAttribute("width")), ["640", "640"]);
     assert.equal(exportedCharts[0].querySelectorAll("circle.main-point").length, points.length);
     assert.equal(exportedCharts[0].innerHTML, scatter.innerHTML, "bubble colors and the selected-range connector are preserved");

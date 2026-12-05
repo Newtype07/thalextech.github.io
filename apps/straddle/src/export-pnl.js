@@ -1,4 +1,5 @@
 import { exportChartToPng } from "../../../lib/export-png.js";
+import { PNL_SUBPLOT_GAP } from "./pnl-chart-layout.js";
 
 // Compose the workspace's SVG charts at their native sizes, independently of
 // whether the responsive page currently shows the panes side by side or stacked.
@@ -12,6 +13,7 @@ export function exportStraddlePnlToPng(workspace, options) {
   let width = 0;
   let height = 0;
   for (const chart of charts) {
+    if (combined.childElementCount) width += PNL_SUBPLOT_GAP;
     const [, , chartWidth, chartHeight] = chart.getAttribute("viewBox").trim().split(/[\s,]+/).map(Number);
     const clone = chart.cloneNode(true);
     clone.querySelectorAll("[data-export-omit]").forEach(node => node.remove());
