@@ -1,10 +1,18 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
 import PositionBuilder from "../../../lib/components/PositionBuilder.vue";
 import Greeks from "./components/Greeks.vue";
 import PayoffChart from "./components/PayoffChart.vue";
+import PeriodRangePicker from "./components/PeriodRangePicker.vue";
 import { buildPayoff } from "./payoff.js";
+import { historicPayoffDistribution } from "./historic-distribution.js";
+import { fetchIndexHistoryInChunks } from "../../../lib/indexHistory.js";
+import {
+  BACKTEST_PERIOD_PRESETS,
+  formatBacktestPeriod,
+  resolveBacktestPeriod,
+} from "../../backtest/src/lib/backtestPeriod.js";
 import { formatCombinationTitle } from "../../../lib/combination-title.js";
 import { fetchAtmVolatility, fetchPayoffQuotes } from "./payoff-market.js";
 import { requestThalex } from "../../../lib/thalex-rest.js";
@@ -130,8 +138,92 @@ const maxLossDisplay = computed(() => {
   return formatPrice(payoff.value.maxLoss);
 });
 
+const DISTRIBUTION_START = Math.floor(Date.parse("2024-09-01T00:00:00Z") / 1000);
+const DAY_SECONDS = 86_400;
+const distributionRows = shallowRef([]);
+const distributionCoverage = shallowRef(null);
+const distributionPeriod = shallowRef({ id: "all" });
+const distributionStatus = ref("idle");
+let distributionRequest = 0;
+
+const loadDistributionHistory = async (indexName) => {
+  const request = ++distributionRequest;
+  distributionStatus.value = "loading";
+  distributionCoverage.value = null;
+  distributionRows.value = [];
+  try {
+    const rows = await fetchIndexHistoryInChunks({
+      index_name: indexName,
+      resolution: "1d",
+      from: DISTRIBUTION_START,
+      to: Math.floor(Date.now() / 1000),
+      count: 5000,
+    }, fetchIndexHistory);
+    if (request !== distributionRequest) return;
+    const series = rows
+      .map((row) => ({ ts: row.ts, close: row.index_price_close }))
+      .filter((row) => Number.isFinite(row.ts) && Number.isFinite(row.close) && row.close > 0)
+      .sort((a, b) => a.ts - b.ts);
+    distributionRows.value = series;
+    if (series.length < 2) {
+      distributionStatus.value = "error";
+      return;
+    }
+    distributionCoverage.value = {
+      start: new Date(series[0].ts * 1000),
+      end: new Date(series.at(-1).ts * 1000),
+    };
+    distributionStatus.value = "ready";
+  } catch {
+    if (request === distributionRequest) distributionStatus.value = "error";
+  }
+};
+
+const historySummary = computed(() => {
+  const result = payoff.value;
+  const coverage = distributionCoverage.value;
+  if (!result?.valueAt || !coverage) return null;
+  const range = resolveBacktestPeriod(distributionPeriod.value, coverage);
+  if (!range) return null;
+  const horizonSeconds = Math.max(
+    DAY_SECONDS,
+    Math.round((result.horizonTs - Date.now() / 1000) / DAY_SECONDS) * DAY_SECONDS,
+  );
+  return {
+    ...historicPayoffDistribution({
+      rows: distributionRows.value,
+      forward: result.forward,
+      horizonSeconds,
+      rangeStart: Math.floor(+range.start / 1000),
+      rangeEnd: Math.floor(+range.end / 1000),
+      valueAt: result.valueAt,
+    }),
+    horizonDays: horizonSeconds / DAY_SECONDS,
+    range,
+  };
+});
+
 const pWinDisplay = computed(() => Number.isFinite(payoff.value?.probabilityOfProfit)
   ? `${(payoff.value.probabilityOfProfit * 100).toFixed(1)}%` : "—");
+const historyLabel = computed(() => {
+  if (distributionStatus.value === "loading" || distributionStatus.value === "idle") return "History …";
+  if (distributionStatus.value === "error") return "History unavailable";
+  const summary = historySummary.value;
+  if (!summary || summary.winRate === null) return "History n/a";
+  return `History ${(summary.winRate * 100).toFixed(1)}%`;
+});
+const historyHint = computed(() => {
+  const summary = historySummary.value;
+  if (distributionStatus.value === "error") return "Thalex daily index history could not be loaded.";
+  if (!summary) return "Historic win rate loads from the Thalex daily index.";
+  if (summary.winRate === null) return "This period has no complete window of the position's length.";
+  const selection = distributionPeriod.value;
+  const periodLabel = selection.id === "custom"
+    ? formatBacktestPeriod(summary.range)
+    : BACKTEST_PERIOD_PRESETS.find(({ id }) => id === selection.id)?.label ?? "All history";
+  const mean = formatPrice(summary.meanPnl);
+  return `${(summary.winRate * 100).toFixed(1)}% of ${summary.count} daily ${summary.horizonDays}-day windows in ${periodLabel} finished with positive expiry P&L. Mean P&L ${mean}. Each window applies that historic index move to the current forward.`;
+});
 const pWinHint = computed(() => {
   if (payoffAtmIv.value === null) return "P(win) requires a current ATM IV for this expiry.";
   return "Implied probability of positive P&L before fees, using forward and ATM IV in a lognormal model."
@@ -1198,6 +1290,7 @@ const switchUnderlying = async (next) => {
   payoffController?.abort();
   payoffQuotes.value = {};
   underlying.value = next;
+  loadDistributionHistory(next);
   positionLegs.value = [];
   indexByName.value = {};
   indexHistoryRows.value = [];
@@ -1223,6 +1316,7 @@ const switchUnderlying = async (next) => {
 };
 
 onMounted(async () => {
+  loadDistributionHistory(underlying.value);
   try {
     allInstruments.value = (await fetchAllInstruments()) || [];
 
@@ -1238,6 +1332,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   ++loadRequestId;
+  ++distributionRequest;
   payoffController?.abort();
   if (loadTimer) clearTimeout(loadTimer);
 });
@@ -1270,6 +1365,7 @@ onUnmounted(() => {
             <template v-else>{{ option.symbol }}</template>
           </button>
         </div>
+        <PeriodRangePicker v-if="isPayoff" v-model="distributionPeriod" class="periodSlot" :coverage="distributionCoverage" />
         <ScreenshotActions
           class="viewActions"
           :disabled="ui.loading || (isPayoff ? !payoff : !simulationRows.length)"
@@ -1306,7 +1402,7 @@ onUnmounted(() => {
         </div>
         <div v-if="isPayoff" class="payoffSummary" aria-live="polite">
           <div><span>{{ payoff?.mixedMaturities ? 'Max Loss · shown range' : 'Max Loss' }}</span><strong class="lossValue">{{ maxLossDisplay }}</strong></div>
-          <div :title="pWinHint"><span class="probabilityLabel">P(win)</span><strong>{{ pWinDisplay }}</strong></div>
+          <div :title="pWinHint"><span class="probabilityLabel">P(win)</span><strong>{{ pWinDisplay }}</strong><span class="historyWin" :title="historyHint">{{ historyLabel }}</span></div>
           <div><span>{{ payoff?.mixedMaturities ? 'Max Return · shown range' : 'Max Return' }}</span><strong class="returnValue">{{ maxReturnDisplay }}</strong></div>
         </div>
         <PayoffChart v-if="isPayoff" ref="payoffChartRef" :payoff="payoff" :asset="underlying === 'ETHUSD' ? 'ETH' : 'BTC'" :loading="ui.loading" />
@@ -1332,7 +1428,8 @@ onUnmounted(() => {
 .payoffSummary div:nth-child(2) { text-align: center; }
 .payoffSummary div:last-child { text-align: right; }
 .payoffSummary span { font-size: 9px; color: #8A8A8A; text-transform: uppercase; letter-spacing: 0.14em; font-weight: 500; }
-.payoffSummary .probabilityLabel { text-transform: none; }
+.payoffSummary .probabilityLabel, .payoffSummary .historyWin { text-transform: none; letter-spacing: 0; }
+.payoffSummary .historyWin { font-size: 11px; color: #b6bac2; }
 .payoffSummary strong { font-size: 20px; font-weight: 300; letter-spacing: -0.01em; color: #fff; overflow-wrap: anywhere; }
 .payoffSummary .returnValue { color: #00bf8c; }
 .payoffSummary .lossValue { color: #ff1654; }
@@ -1375,6 +1472,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   box-sizing: border-box;
 }
 
+.topControlRow:has(.periodSlot) { grid-template-columns: auto 1fr auto auto; }
 .topControlRow .greekSymbolGrid { justify-self: center; }
 
 .underlyingToggle {

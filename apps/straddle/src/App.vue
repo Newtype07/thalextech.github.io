@@ -42,6 +42,7 @@ const DEFAULT_PNL_LOOKBACK_SECONDS = (1500 - 1) * 3600;
 const MAX_PERIOD_PICKER_SECONDS = 730 * 24 * 60 * 60;
 const MIN_AUTO_SPOT_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 const ALL_MATURITIES_FORWARD_SECONDS = 30 * 24 * 60 * 60;
+const ALL_MATURITIES_BREAK_EVEN_FORWARD_SECONDS = 60 * 24 * 60 * 60;
 const DEFAULT_CIRCLE_SIZE = 4;
 const MIN_CIRCLE_SIZE = 2;
 const MAX_CIRCLE_SIZE = 12;
@@ -295,11 +296,14 @@ const breakEvenTimeWindow = computed(() => {
   const entryTs = rows.reduce((latest, row) =>
     Number.isFinite(row?.ts) && Number.isFinite(row?.index_price_close)
       ? Math.max(latest, row.ts) : latest, 0) || Math.floor(Date.now() / 1000 / interval) * interval;
-  const to = isAllMaturities.value ? entryTs + ALL_MATURITIES_FORWARD_SECONDS : selectedMaturityTs.value;
+  const allMaturitiesHorizon = isConeMode.value
+    ? ALL_MATURITIES_FORWARD_SECONDS : ALL_MATURITIES_BREAK_EVEN_FORWARD_SECONDS;
+  const to = isAllMaturities.value ? entryTs + allMaturitiesHorizon : selectedMaturityTs.value;
   const forwardSpan = to - entryTs;
   if (!Number.isFinite(forwardSpan) || forwardSpan <= 0) return null;
 
-  const automaticSpan = Math.max(MIN_AUTO_SPOT_LOOKBACK_SECONDS, 2 * forwardSpan);
+  const lookbackBasis = isAllMaturities.value ? ALL_MATURITIES_FORWARD_SECONDS : forwardSpan;
+  const automaticSpan = Math.max(MIN_AUTO_SPOT_LOOKBACK_SECONDS, 2 * lookbackBasis);
   const targetSpan = isConeMode.value ? automaticSpan : breakEvenManualLookback.value ?? automaticSpan;
   const intervals = isConeMode.value ? Math.ceil(targetSpan / interval) : Math.round(targetSpan / interval);
   const pointCount = Math.min(historyPointLimit(interval), Math.max(2, intervals + 1));

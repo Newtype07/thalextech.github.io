@@ -1,4 +1,4 @@
-import { curveBasis, curveLinear, greatest, least, line, utcDay, utcFormat, utcMonday, utcMonth } from "d3";
+import { curveLinear, curveMonotoneX, greatest, least, line, utcDay, utcFormat, utcMonday, utcMonth } from "d3";
 
 // Colors are stable by tenor, independent of visible series or history window.
 export const TENOR_COLORS = {
@@ -40,26 +40,15 @@ export function skewExtrema(points) {
   return low?.skew === high?.skew ? { low: null, high: null } : { low, high };
 }
 
-export function skewTimeSeriesPath(points, x, y, { anchors, smooth = true } = {}) {
-  const path = line().x(p => x(p.ts)).y(p => y(p.skew)).curve(smooth ? curveBasis : curveLinear);
+export function skewTimeSeriesPath(points, x, y, { smooth = true } = {}) {
+  const path = line().x(p => x(p.ts)).y(p => y(p.skew)).curve(smooth ? curveMonotoneX : curveLinear);
   const paths = [];
   let run = [];
   for (const point of [...points, null]) {
     if (point) run.push(point);
     else if (run.length) {
       if (run.length === 1) paths.push(`M${x(run[0].ts) - 3},${y(run[0].skew)}h6`);
-      else if (!smooth || !anchors?.size) paths.push(path(run));
-      else {
-        // Join the smoothed segments at annotated observations so the line
-        // passes through the exact value shown by each marker.
-        let start = 0;
-        for (let i = 1; i < run.length - 1; i++) {
-          if (!anchors?.has(run[i])) continue;
-          paths.push(path(run.slice(start, i + 1)));
-          start = i;
-        }
-        paths.push(path(run.slice(start)));
-      }
+      else paths.push(path(run));
       run = [];
     }
   }

@@ -27,20 +27,25 @@ let resizeObserver;
 let brushing = false;
 let redrawPending = false;
 const indexPins = new Set();
+const skewPins = new Map();
+const skewPinKey = point => `${point.tenorDays}:${point.ts}`;
 const nearestIndexPoint = d3.bisector(point => point.ts).center;
 
 function drawAnnotations(layer, annotations, width, panelBottom, removePin) {
   const extrema = layer.append("g").selectAll("g").data(annotations).join("g")
-    .attr("class", item => item.pin ? "index-pin" : `${item.kind}-extreme`)
+    .attr("class", item => item.pin ? `${item.kind}-pin` : `${item.kind}-extreme`)
     .attr("pointer-events", item => item.pin ? null : "none");
   extrema.filter(item => item.pin)
     .attr("role", "button").attr("tabindex", 0).attr("cursor", "pointer")
-    .attr("aria-label", item => `Remove index label ${item.text}`)
-    .on("click", (_, item) => removePin(item.ts))
+    .attr("aria-label", item => `Remove ${item.kind} label ${item.text}`)
+    .on("click", (event, item) => {
+      event.stopPropagation();
+      removePin(item);
+    })
     .on("keydown", (event, item) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
-      removePin(item.ts);
+      removePin(item);
     });
   extrema.append("circle").attr("cx", item => item.x).attr("cy", item => item.y)
     .attr("r", item => item.pin ? 2.5 : 3).attr("fill", item => item.color).attr("stroke", "#000").attr("stroke-width", 1);
@@ -54,6 +59,7 @@ function drawAnnotations(layer, annotations, width, panelBottom, removePin) {
       const direction = item.above ? -1 : 1;
       const candidates = [0, direction * 15, -direction * 15, direction * 30, -direction * 30];
       const labelY = candidates.map(offset => baseline + offset).find(candidate =>
+        (item.kind !== "skew" || (candidate - item.y) * direction >= 10) &&
         candidate > (item.labelTop ?? 12) && candidate < panelBottom + 8 && placed.every(other =>
           Math.abs(other.y - candidate) >= 15 || left + labelWidth + 6 <= other.left || other.right + 6 <= left)) ?? baseline;
       d3.select(this).attr("x", left).attr("y", labelY);
@@ -77,7 +83,7 @@ function drawIndexPins(panel, pricePath, isolated, points, x, xPosition, priceY,
       ...annotation(point), pin: true, color: "#90949e",
       above: priceY(point.price) > top + 24, labelTop: top + 4,
     }));
-    drawAnnotations(layer, [...extrema.filter(item => !indexPins.has(item.ts)), ...pinned], width, bottom, togglePin);
+    drawAnnotations(layer, [...extrema.filter(item => !indexPins.has(item.ts)), ...pinned], width, bottom, item => togglePin(item.ts));
   }
   function togglePin(ts) {
     if (!indexPins.delete(ts)) indexPins.add(ts);
@@ -105,6 +111,56 @@ function drawIndexPins(panel, pricePath, isolated, points, x, xPosition, priceY,
     .attr("r", 9).attr("fill", "transparent");
   attachInteraction(hitPath, getPoint);
   attachInteraction(hitPoints, (_, point) => point);
+  render();
+}
+
+function drawSkewPins(svg, points, extrema, x, y, { width, left, right, top, bottom }) {
+  const annotations = svg.append("g").attr("class", "skew-annotations");
+  const preview = svg.append("circle").attr("data-export-omit", "").attr("class", "skew-pin-preview")
+    .attr("r", 3).attr("stroke", "#000").attr("pointer-events", "none").attr("display", "none");
+  const plotted = points.map(point => ({
+    ...point, x: x(point.ts), y: y(point.skew), color: TENOR_COLORS[point.tenorDays],
+  }));
+  const nearest = d3.Delaunay.from(plotted, point => point.x, point => point.y);
+  const automatic = new Map(extrema.map(item => [skewPinKey(item), item]));
+
+  function render() {
+    const pinned = plotted.filter(point => skewPins.has(skewPinKey(point))).map(point => ({
+      ...point, kind: "skew", pin: true, above: point.skew >= 0,
+      text: automatic.get(skewPinKey(point))?.text ??
+        `${tenorLegendLabel(point.tenorDays)} · ${signed(point.skew)} · ${observationStamp(point.ts)}`,
+    }));
+    annotations.selectAll("*").remove();
+    drawAnnotations(annotations, [...extrema.filter(item => !skewPins.has(skewPinKey(item))), ...pinned],
+      width, bottom, toggle);
+  }
+
+  function toggle(point) {
+    const key = skewPinKey(point);
+    if (!skewPins.delete(key)) skewPins.set(key, point);
+    preview.attr("display", "none");
+    render();
+  }
+
+  function pointAt(event) {
+    if (brushing || event.defaultPrevented) return null;
+    const [px, py] = d3.pointer(event, svg.node());
+    if (px < left - 4 || px > right + 4 || py < top || py > bottom) return null;
+    const point = plotted[nearest.find(px, py)];
+    return point && Math.hypot(point.x - px, point.y - py) <= 20 ? point : null;
+  }
+
+  svg.on("pointermove.skew-pin", event => {
+    const point = pointAt(event);
+    preview.attr("display", "none");
+    if (point && !skewPins.has(skewPinKey(point))) {
+      preview.attr("cx", point.x).attr("cy", point.y).attr("fill", point.color).attr("display", null);
+    }
+  }).on("pointerleave.skew-pin", () => preview.attr("display", "none"))
+    .on("click.skew-pin", event => {
+      const point = pointAt(event);
+      if (point) toggle(point);
+    });
   render();
 }
 
@@ -161,7 +217,7 @@ function draw() {
   const margin = { top: 42, right: 24, bottom: 44, left: 24 };
   const plotRight = W - margin.right, axisY = H - margin.bottom;
   const svg = d3.select(svgRef.value);
-  svg.selectAll("*").remove();
+  svg.on(".skew-pin", null).selectAll("*").remove();
   svg.attr("viewBox", `0 0 ${W} ${H}`).style("min-width", `${W}px`)
     .attr("font-family", '"Helvetica Neue", Helvetica, Arial, sans-serif');
   svg.append("rect").attr("width", W).attr("height", H).attr("fill", "#000");
@@ -220,13 +276,16 @@ function draw() {
     if (indexBand) drawIndexBrush(svg, x, { top: margin.top, plotBottom, indexTop, axisY }, indexPoints, indexBand);
     return;
   }
-  const [lo, hi] = d3.extent([0, ...points.map(p => p.skew)]);
+  const pointKeys = new Set(points.map(skewPinKey));
+  const retainedPins = [...skewPins.values()].filter(point =>
+    props.visibleTenors.includes(point.tenorDays) && point.ts >= from && point.ts <= to && !pointKeys.has(skewPinKey(point)));
+  const selectable = [...points, ...retainedPins];
+  const [lo, hi] = d3.extent([0, ...selectable.map(p => p.skew)]);
   const pad = Math.max((hi - lo) * 0.12, 0.005);
   const y = d3.scaleLinear([lo - pad, hi + pad], [plotBottom, margin.top]);
   const { low, high } = skewExtrema(points);
-  const anchors = new Set(high ? [high, low] : []);
-  const annotations = Array.from(anchors, point => ({
-    kind: "skew", x: xPosition(point.ts), y: y(point.skew), above: point === high,
+  const annotations = (high ? [high, low] : []).map(point => ({
+    kind: "skew", ts: point.ts, tenorDays: point.tenorDays, x: xPosition(point.ts), y: y(point.skew), above: point.skew >= 0,
     color: TENOR_COLORS[point.tenorDays],
     text: `${point === high ? "High" : "Low"} ${tenorLegendLabel(point.tenorDays)} · ${signed(point.skew)} · ${observationStamp(point.ts)}`,
   }));
@@ -257,7 +316,7 @@ function draw() {
   const curves = svg.append("g").attr("clip-path", `url(#${clipId})`)
     .selectAll("g").data(visible, s => s.tenorDays).join("g").attr("class", "tenor-series");
   curves.append("path").attr("class", "tenor-line")
-    .attr("d", s => skewTimeSeriesPath(s.points, xPosition, y, { anchors, smooth: !props.zoomed }))
+    .attr("d", s => skewTimeSeriesPath(s.points, xPosition, y, { smooth: !props.zoomed }))
     .attr("fill", "none").attr("stroke", s => TENOR_COLORS[s.tenorDays]).attr("stroke-width", 1.65);
   if (props.showSkewExtremes) {
     const extremes = skewExtremeSeries(timestamps, visible);
@@ -271,8 +330,9 @@ function draw() {
       .join("circle").attr("cx", point => xPosition(point.ts)).attr("cy", point => y(point.skew))
       .attr("r", 1.5).attr("fill", "#e8eaed");
   }
-  drawAnnotations(svg, annotations, W, plotBottom);
   if (indexBand) drawIndexBrush(svg, x, { top: margin.top, plotBottom, indexTop, axisY }, indexPoints, indexBand);
+  drawSkewPins(svg, selectable, annotations, xPosition, y,
+    { width: W, left: margin.left, right: plotRight, top: margin.top, bottom: plotBottom });
 }
 onMounted(() => {
   draw();
@@ -286,6 +346,7 @@ onBeforeUnmount(() => {
 });
 watch(() => [props.data, props.resolution, props.visibleTenors, props.asset, props.deltaLabel, props.loading, props.showIndex, props.indexSeries, props.showSkewExtremes, props.zoomed], draw);
 watch(() => props.asset, () => indexPins.clear(), { flush: "sync" });
+watch(() => [props.asset, props.deltaLabel], () => skewPins.clear(), { flush: "sync" });
 defineExpose({ exportPng: (options = {}) => exportChartToPng({
   element: svgRef.value,
   filename: `${props.asset}-${props.deltaLabel.replace("Δ", "delta")}-skew-history-${props.resolution}.png`,
@@ -297,6 +358,6 @@ defineExpose({ exportPng: (options = {}) => exportChartToPng({
 </script>
 <template>
   <div class="chart-scroll">
-    <svg ref="svgRef" :role="showIndex ? 'group' : 'img'" :aria-label="`${asset} ${deltaLabel} call-minus-put skew over time, with red-to-blue lines for each constant tenor${showSkewExtremes ? ', dashed lines for the lowest negative and highest positive skew' : ''}${showIndex ? ' and an index-price panel below, sharing the date axis. Click the index line to pin a price label.' : ''}`"></svg>
+    <svg ref="svgRef" role="group" :aria-label="`${asset} ${deltaLabel} call-minus-put skew over time, with red-to-blue lines for each constant tenor${showSkewExtremes ? ', dashed lines for the lowest negative and highest positive skew' : ''}${showIndex ? ' and an index-price panel below, sharing the date axis. Click the index line to pin a price label.' : ''}. Click near a skew observation to pin its label.`"></svg>
   </div>
 </template>

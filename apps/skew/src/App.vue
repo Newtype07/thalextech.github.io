@@ -400,12 +400,12 @@ onBeforeUnmount(() => {
         Each window also shows the latest completed hourly close. Use the tenor buttons to show or hide each curve.
         Percentiles use equally spaced observations in the selected history window.</p>
       <p>Live marks are collected as a snapshot and update on refresh. Historical points also use closing mark IV.</p>
-      <p>The overview smooths skew lines with cubic B-splines. The zoomed view connects each sampled close with straight segments.
+      <p>The overview uses smooth curves that pass through every sampled close. The zoomed view connects each sampled close with straight segments.
         The window high and low across visible tenors
         are marked at their observed values and UTC timestamps. Percentiles use the original observations.
         Index price adds a panel below skew on the same UTC date axis, with the highest and lowest sampled closes labeled in USD.
         The one-year index overview uses six-hourly closes and includes the latest completed hourly close.
-        Click the index line to pin a price and time label. Click the point or label again to remove it. Pinned labels appear in chart exports.
+        Click a skew observation or the index line to pin its value and time. Click the pinned point or label again to remove it. Pinned labels appear in chart exports.
         Drag across the skew panel to zoom both panels and load finer sampled closes where available. Reset zoom returns to the selected history window.
         Skew extremes traces the lowest negative and highest positive observations across visible tenors at each timestamp.</p>
     </details>

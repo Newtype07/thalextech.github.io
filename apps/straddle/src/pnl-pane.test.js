@@ -426,7 +426,7 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     await settle();
     assert.equal(window.document.querySelector(".periodPicker .pillValue").textContent, "Auto · 60d");
     assert.equal(resolutionValue(), "Auto · 1h", "all maturities fetch hourly closes for the standard window");
-    assert.equal(+projection().__data__.at(-1).date, chartBoundary);
+    assert.equal(+projection().__data__.at(-1).date, (history.observations.at(-1).ts + 60 * 86400) * 1000);
     const rightEdge = Number(window.document.querySelector("clipPath rect").getAttribute("width"));
     const levelEnds = [...window.document.querySelectorAll(".breakEvenLevels g path:first-child")]
       .map(node => Number(node.getAttribute("d").split("H").at(-1)));

@@ -161,5 +161,6 @@ export function buildPayoff(legs, nowTs = Date.now() / 1000, { probabilityIv = n
     decayUnavailableReason: hasValuationVol ? "" : "Time curves require a current IV for every leg.",
     netPremium: legs.reduce((sum, leg) => sum + leg.signedQty * leg.premium, 0),
     points,
+    valueAt,
   };
 }

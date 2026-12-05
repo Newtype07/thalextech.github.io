@@ -41,7 +41,7 @@ Total-variance interpolation reference: [QuantLib BlackVarianceCurve implementat
 | 1 week | Hourly UTC closes | 169 |
 
 Months and years use calendar boundaries with end-of-month and leap-year clamping. Each window uses its regular UTC sampling grid and adds the latest completed hourly close when it falls after the last regular close. A fresh live mark may add a later endpoint. Percentiles use the regular grid.
-Skew annotations and calculations use the original observations. The overview smooths skew lines with cubic B-splines. The zoomed view connects each sampled close with straight segments. Gaps in the source data stay visible. Shorter tenors start red, intermediate tenors transition through rose and purple, and the longest tenor is blue. Colors remain stable when a tenor is hidden or the history window changes.
+Skew annotations and calculations use the original observations. The overview uses smooth curves that pass through every sampled close. The zoomed view connects each sampled close with straight segments. Gaps in the source data stay visible. Shorter tenors start red, intermediate tenors transition through rose and purple, and the longest tenor is blue. Colors remain stable when a tenor is hidden or the history window changes.
 
 The chart defaults to visible 1w / 1m / 3m / 6m lines. Use the toolbar to toggle any of the six tenors. A live value extends its tenor's line in the same color.
 

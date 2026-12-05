@@ -56,7 +56,6 @@ const layout = computed(() => {
   const { width, height } = size.value;
   const bottom = height - 38;
   const compact = width < 380;
-  const legendY = compact ? 43 : 24;
   const points = panel.value.points;
   const tenors = points.slice(0, points.findLastIndex(hasData) + 1).map(point => point.tenor);
   const x = d3.scalePoint(tenors, [48, width - 32]);
@@ -65,12 +64,12 @@ const layout = computed(() => {
   )).filter(Number.isFinite);
   const [lo, hi] = d3.extent(values);
   const padding = Math.max(0.02, (hi - lo) * 0.1);
-  const top = legendY + 22;
+  const top = 46;
   const y = d3.scaleLinear(values.length ? [Math.max(0, lo - padding), hi + padding] : [0, 1], [bottom, top]);
   const tickStep = Math.max(1, Math.ceil(37 / (x.step() || 37)));
   const ticks = tenors.filter((_, i) => i === tenors.length - 1 ||
     (i % tickStep === 0 && i <= tenors.length - 1 - tickStep));
-  return { width, height, bottom, legendX: compact ? 48 : width - 32, legendY, compact, x, y, ticks };
+  return { width, height, bottom, compact, x, y, ticks };
 });
 
 function curve(points, value) {
@@ -114,8 +113,6 @@ function describe(point) {
         role="group" :aria-label="`${panel.label} by tenor, with a historical percentile fan, median and latest values`">
         <text x="48" y="24" fill="#e3e4e7" font-size="13">{{ panel.label }}</text>
         <template v-if="panel.points.some(hasData)">
-          <text v-if="panel.points.some(point => point.sample.count)" :x="layout.legendX" :y="layout.legendY"
-            :text-anchor="layout.compact ? 'start' : 'end'">P5–P95 fan · 5-point steps · white latest</text>
           <text v-for="tick in layout.y.ticks(3)" :key="tick" class="tick"
             x="35" :y="layout.y(tick)" text-anchor="end" dominant-baseline="middle">{{ d3.format(".0%")(tick) }}</text>
           <text v-for="tenor in layout.ticks" :key="tenor" class="tick"

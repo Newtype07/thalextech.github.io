@@ -4,15 +4,14 @@ import { scaleUtc } from "d3";
 import { skewDateTicks, skewExtrema, skewExtremeSeries, skewTimeSeriesPath } from "./components/skew-curve.js";
 import { historyWindow } from "./skew-timeseries.js";
 const x = ts => ts * 100, y = skew => skew * 100;
-test("display smoothing rounds interior observations, preserves endpoints and leaves source data untouched", () => {
-  const points = Object.freeze([Object.freeze({ ts: 0, tenorDays: 30, skew: -0.03 }), Object.freeze({ ts: 1, tenorDays: 30, skew: 0 }), Object.freeze({ ts: 2, tenorDays: 30, skew: 0.05 })]);
+test("the smoothed curve passes through a sharp interior observation at the hover dot", () => {
+  const points = Object.freeze([-0.03, -0.25, 0.05].map((skew, ts) => Object.freeze({ ts, skew })));
   const path = skewTimeSeriesPath(points, x, y);
   assert.ok(path.startsWith("M0,-3"));
-  assert.ok(path.includes("C"));
-  assert.ok(!path.includes(",100,0C"), "interior corners are rounded rather than interpolated exactly");
+  assert.match(path, /,100,-25C/, "the first cubic segment ends at the exact trough");
   assert.ok(path.endsWith("200,5"));
-  assert.equal(skewTimeSeriesPath(points, x, y, { smooth: false }), "M0,-3L100,0L200,5");
-  assert.deepEqual(points.map(p => p.skew), [-0.03, 0, 0.05]);
+  assert.equal(skewTimeSeriesPath(points, x, y, { smooth: false }), "M0,-3L100,-25L200,5");
+  assert.deepEqual(points.map(p => p.skew), [-0.03, -0.25, 0.05]);
 });
 test("outages are not bridged and isolated observations remain visible", () => {
   assert.equal(skewTimeSeriesPath([{ ts: 0, skew: 0 }, null, { ts: 2, skew: -0.05 }], x, y), "M-3,0h6M197,-5h6");
@@ -45,9 +44,6 @@ test("annotations pick only the window extremes across visible tenors and use ob
   assert.equal(skewExtrema([...points, otherTenor, live]).low, live);
   assert.deepEqual(skewExtrema([points[0]]), { low: null, high: null });
   assert.deepEqual(skewExtrema([]), { low: null, high: null });
-  const anchoredPath = skewTimeSeriesPath(points, x, y, { anchors: new Set([points[1], points[3]]) });
-  assert.match(anchoredPath, /100,-20M100,-20/);
-  assert.match(anchoredPath, /300,4M300,4/);
 });
 test("date labels follow the UTC calendar interval for each history window", () => {
   const asOf = Date.UTC(2026, 11, 3, 10) / 1000;
