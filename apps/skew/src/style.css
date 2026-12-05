@@ -94,6 +94,12 @@ body {
   width: 100%;
   height: 100%;
 }
+.chart-scroll :is(.skew-pin, .index-pin):focus {
+  outline: none;
+}
+.chart-scroll :is(.skew-pin, .index-pin):focus-visible text {
+  text-decoration: underline;
+}
 .expiryDetails,
 .methodDetails {
   margin: 16px 36px 16px 28px;
