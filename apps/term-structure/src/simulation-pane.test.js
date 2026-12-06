@@ -956,6 +956,37 @@ test("shared performance UI reuses paths, inspects and exports; the released app
       ["High", "Low"]);
     assert.equal(toolbar.querySelector('button[aria-label="Save PNG"]').disabled, false);
     assert.equal(toolbar.querySelector('button[aria-label="Copy image to clipboard"]').disabled, false);
+    const clickIvRvPoint = (series, type = "click") => {
+      const path = ivRvPanel.querySelector(`.volatility-${series}`).getAttribute("d");
+      const coordinates = [...path.matchAll(/[ML]([\d.]+),([\d.]+)/g)];
+      const [, x, y] = coordinates[Math.floor(coordinates.length / 2)];
+      const hitArea = ivRvPanel.querySelector(".iv-rv-hit-area");
+      hitArea.ownerSVGElement.createSVGPoint = undefined;
+      hitArea.getBoundingClientRect = () => ({ left: 0, top: 0 });
+      Object.defineProperties(hitArea, { clientLeft: { value: 0 }, clientTop: { value: 0 } });
+      hitArea.dispatchEvent(
+        new window.MouseEvent(type, { bubbles: true, clientX: Number(x), clientY: Number(y) }),
+      );
+    };
+    const ivRvPins = () => [...ivRvPanel.querySelectorAll(".iv-rv-pin")];
+    clickIvRvPoint("iv");
+    clickIvRvPoint("rv");
+    assert.deepEqual(ivRvPins().map(pin => pin.textContent.slice(0, 3)), ["IV ", "RV "]);
+    button("Index").click();
+    await settle();
+    assert.equal(ivRvPins().length, 2, "redrawing the chart preserves the selected observations");
+    clickIvRvPoint("iv", "mousemove");
+    assert.ok(ivRvPanel.querySelector(".iv-rv-hover").textContent);
+    button("Save PNG").click();
+    const exportedIvRv = await blobs.at(-1).text();
+    assert.match(exportedIvRv, /BTC · 7D IV vs trailing RV/);
+    for (const pin of ivRvPins()) assert.ok(exportedIvRv.includes(pin.textContent));
+    assert.doesNotMatch(exportedIvRv, /iv-rv-hover/);
+    ivRvPins()[0].querySelector("text").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    assert.equal(ivRvPins().length, 1, "clicking a label removes only that annotation");
+    clickIvRvPoint("rv");
+    assert.equal(ivRvPins().length, 0, "clicking the same observation toggles its annotation off");
+    button("Index").click();
     await selectToolbarOption("iv-rv-tenor", "14D");
     await selectToolbarOption("iv-rv-sampling", "4h");
     button("Index").click();

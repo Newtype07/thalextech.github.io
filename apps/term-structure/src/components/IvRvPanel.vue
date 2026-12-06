@@ -179,7 +179,8 @@ const copyIvRvImage = () => copyRenderedChartToClipboard(exportIvRvPng);
         :save="() => exportIvRvPng()" :copy="copyIvRvImage" />
     </Teleport>
     <p v-if="ivRvError" role="alert">{{ ivRvError }}</p>
-    <IvRvChart v-else ref="ivRvChartRef" class="historyChart" :rows="ivRvRows" :loading="ivRvLoading"
+    <IvRvChart v-else :key="`${asset}:${ivRvTenor}:${ivRvAlignForward}`"
+      ref="ivRvChartRef" class="historyChart" :rows="ivRvRows" :loading="ivRvLoading"
       :show-index="ivRvShowIndex" />
   </section>
 </template>

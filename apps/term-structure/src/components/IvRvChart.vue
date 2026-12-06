@@ -13,9 +13,13 @@ const props = defineProps({
 
 const svgRef = ref(null);
 let resizeObserver;
+const pinned = new Map();
+const volatilitySeries = ["iv", "rv"];
 const colors = { iv: "#f5f5f7", rv: "#999999", index: "#555555" };
 const font = '"Helvetica Neue", Helvetica, -apple-system, sans-serif';
 const percent = d3.format(".1%");
+const observationDate = d3.utcFormat("%-d %b %Y");
+const observationTime = d3.utcFormat("%-d %b %Y %H:%M UTC");
 const compactPrice = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 const hasSpread = row => Number.isFinite(row.iv) && Number.isFinite(row.rv);
 const spreads = [
@@ -44,7 +48,11 @@ function spreadVertices(rows) {
 
 defineExpose({
   exportPng(options = {}) {
-    exportChartToPng({ element: svgRef.value, ...options });
+    exportChartToPng({
+      element: svgRef.value,
+      prepareSvgClone: clone => clone.querySelector(".iv-rv-hover")?.remove(),
+      ...options,
+    });
   },
 });
 
@@ -166,18 +174,90 @@ function render() {
     .attr("fill", endpoint => endpoint.key === "iv" ? colors.iv : "#898e97").style("font", `11px ${font}`)
     .text(endpoint => endpoint.text);
 
-  const hover = chart.append("g").style("pointer-events", "none");
+  const hover = chart.append("g").attr("class", "iv-rv-hover").style("pointer-events", "none");
   const bisect = d3.bisector((row) => row.ts).center;
-  chart.append("rect").attr("width", innerWidth).attr("height", innerHeight).attr("fill", "transparent")
+  const rowAt = px => rows[bisect(rows, +x.invert(px) / 1000)];
+  const hitArea = chart.append("rect").attr("class", "iv-rv-hit-area")
+    .attr("width", innerWidth).attr("height", innerHeight).attr("fill", "transparent");
+  const annotations = chart.append("g").attr("class", "iv-rv-annotations");
+  const visibleRows = new Map(rows.map(row => [row.ts, row]));
+  const fixedLabels = chart.selectAll(".volatility-extrema text, .series-endpoints text").nodes();
+
+  function drawAnnotations() {
+    const points = [...pinned].flatMap(([id, { ts, key }]) => {
+      const row = visibleRows.get(ts);
+      if (!Number.isFinite(row?.[key])) return [];
+      const date = (ts % 86400 === 0 ? observationDate : observationTime)(row.date);
+      return [{ id, ts, key, x: x(row.date), y: y(row[key]), text: `${key.toUpperCase()} ${percent(row[key])} · ${date}` }];
+    });
+    const pins = annotations.selectAll("g").data(points, point => point.id).join(enter => {
+      const group = enter.append("g").attr("class", "iv-rv-pin")
+        .attr("role", "button").attr("tabindex", 0).attr("cursor", "pointer");
+      group.append("circle").attr("r", 3).attr("stroke", "#000");
+      group.append("line").attr("stroke", "#666c73").attr("stroke-width", 0.75).attr("pointer-events", "none");
+      group.append("text").attr("font-family", font).attr("font-size", 11)
+        .attr("stroke", "#000").attr("stroke-width", 3).attr("paint-order", "stroke");
+      return group;
+    })
+      .attr("aria-label", point => `Remove label: ${point.text}`)
+      .on("click", (_, point) => togglePin(point.ts, point.key))
+      .on("keydown", (event, point) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        togglePin(point.ts, point.key);
+      });
+    pins.select("circle").attr("cx", point => point.x).attr("cy", point => point.y)
+      .attr("fill", point => colors[point.key]);
+    const placed = fixedLabels.flatMap(label => {
+      const bounds = label.getBBox?.();
+      return bounds?.width ? [{ left: bounds.x, right: bounds.x + bounds.width, baseline: bounds.y + bounds.height }] : [];
+    });
+    pins.select("text").attr("fill", point => colors[point.key]).text(point => point.text).each(function (point) {
+      const labelWidth = this.getComputedTextLength?.() || point.text.length * 6;
+      const left = Math.max(8 - margin.left,
+        Math.min(width - margin.left - labelWidth - 8, point.x - labelWidth / 2));
+      const right = left + labelWidth;
+      const offsets = [-12, 19, -28, 35, -44, 51];
+      const baseline = offsets.map(offset => point.y + offset).find(candidate =>
+        candidate >= 0 && candidate <= volBottom + 13 && placed.every(label =>
+          Math.abs(label.baseline - candidate) >= 16 || right + 6 <= label.left || label.right + 6 <= left),
+      ) ?? Math.max(0, Math.min(volBottom + 13, point.y - 12));
+      placed.push({ left, right, baseline });
+      d3.select(this).attr("x", left).attr("y", baseline);
+      d3.select(this.parentNode).select("line")
+        .attr("x1", point.x).attr("x2", point.x).attr("y1", point.y)
+        .attr("y2", baseline > point.y ? baseline - 12 : baseline + 3);
+    });
+  }
+
+  function togglePin(ts, key) {
+    const id = `${ts}:${key}`;
+    if (!pinned.delete(id)) pinned.set(id, { ts, key });
+    hover.selectAll("*").remove();
+    drawAnnotations();
+  }
+  drawAnnotations();
+
+  const pointAt = (px, py) => {
+    if (py > volBottom) return null;
+    const row = rowAt(px);
+    const key = d3.least(volatilitySeries.filter(key => Number.isFinite(row[key])),
+      key => Math.abs(py - y(row[key])));
+    return key && Math.hypot(px - x(row.date), py - y(row[key])) <= 18 ? { row, key } : null;
+  };
+  hitArea.on("click", (event) => {
+    const point = pointAt(...d3.pointer(event));
+    if (point) togglePin(point.row.ts, point.key);
+  })
     .on("mousemove", (event) => {
       hover.selectAll("*").remove();
-      const [px] = d3.pointer(event);
-      const ts = x.invert(px).getTime() / 1000;
-      const row = rows[Math.max(0, Math.min(rows.length - 1, bisect(rows, ts)))];
+      const [px, py] = d3.pointer(event);
+      const row = rowAt(px);
+      hitArea.style("cursor", pointAt(px, py) ? "pointer" : null);
       const xpos = x(row.date);
       hover.append("line").attr("x1", xpos).attr("x2", xpos).attr("y2", innerHeight)
         .attr("stroke", "rgba(255,255,255,.22)");
-      for (const key of ["iv", "rv"]) if (Number.isFinite(row[key])) {
+      for (const key of volatilitySeries) if (Number.isFinite(row[key])) {
         hover.append("circle").attr("cx", xpos).attr("cy", y(row[key])).attr("r", 4)
           .attr("fill", colors[key]).attr("stroke", "#090a0d");
       }
@@ -217,7 +297,8 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
 </script>
 
 <template>
-  <div class="chartWrap"><svg ref="svgRef" class="chartSvg" role="img" aria-label="ATM IV versus realized volatility"></svg></div>
+  <div class="chartWrap"><svg ref="svgRef" class="chartSvg" role="group"
+    aria-label="ATM IV versus realized volatility. Click near an IV or RV observation to pin its label. Click the label to remove it."></svg></div>
 </template>
 
 <style scoped>
