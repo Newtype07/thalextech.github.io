@@ -73,7 +73,7 @@ Successful universe discovery and raw additions remain in memory for the session
 - `constant-maturity.js`: separate-wing total-variance interpolation, constant-tenor history.
 - `skew-history-plan.js`: pure selection of missing historical delta/maturity bracket inputs, including expansion past confirmed empty quotes.
 - `skew-timeseries.js`: calendar lookback/sampling plans, prepared/API merge, and chronological per-tenor series with explicit missing observations and live endpoints.
-- `history-cache.js`, `market-data.js`, `live-quotes.js`, `thalex-rest.js`: cache/exchange contracts and historical expiry discovery.
+- `history-cache.js`, `market-data.js`, `lib/thalex-live-quotes.js`, `thalex-rest.js`: cache/exchange contracts and historical expiry discovery.
 - `App.vue` manages loading and controls. `SkewChart.vue` and `components/skew-curve.js` handle chart rendering, annotations, tenor colors and export.
 
 Chart calculations and history planning remain independent from Term Structure. Both apps re-export the same `lib/thalex-rest.js` and `lib/thalex-rate-limit.js` transport, keeping endpoint selection, request accounting, cooldown and retry policy together. The budget coordinates same-origin tabs through Web Locks and localStorage when available; requests from other origins or processes remain outside that browser budget.

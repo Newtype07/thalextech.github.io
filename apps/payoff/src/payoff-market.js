@@ -1,4 +1,26 @@
 import { requestThalex } from "../../../lib/thalex-rest.js";
+import { fetchLiveQuotes } from "../../../lib/thalex-live-quotes.js";
+
+function averageInVariance(ivs) {
+  return ivs.length ? Math.sqrt(ivs.reduce((sum, iv) => sum + iv ** 2, 0) / ivs.length) : null;
+}
+
+export async function fetchStrikeVolatility(instruments, expiry, signal) {
+  const chain = instruments
+    .filter((instrument) => instrument.expiration_ts === expiry && instrument.strike > 0)
+    .map((instrument) => ({
+      name: instrument.instrument_name,
+      strike: instrument.strike,
+      expiry,
+    }));
+  const { quotes } = await fetchLiveQuotes(chain, { signal });
+  const ivsByStrike = new Map(chain.map(({ strike }) => [strike, []]));
+  for (const { strike, iv } of quotes) ivsByStrike.get(strike).push(iv);
+  return Array.from(ivsByStrike, ([strike, ivs]) => ({
+    strike,
+    iv: averageInVariance(ivs),
+  })).sort((a, b) => a.strike - b.strike);
+}
 
 // Keep the exchange's ticker shape outside the payoff calculation.
 export function normalizePayoffQuote(ticker, instrumentName) {
@@ -38,6 +60,5 @@ export async function fetchAtmVolatility(instruments, expiry, forward, quotes, s
     }
   }));
   signal?.throwIfAborted();
-  const valid = ivs.filter((iv) => iv !== null);
-  return valid.length ? Math.sqrt(valid.reduce((sum, iv) => sum + iv ** 2, 0) / valid.length) : null;
+  return averageInVariance(ivs.filter((iv) => iv !== null));
 }

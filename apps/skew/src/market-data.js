@@ -1,11 +1,11 @@
 // Thalex's external contracts end here. Chart/domain code only sees normalized quotes.
-import { fetchStreamSnapshot, normalizeTicker } from "./live-quotes.js";
 import {
   loadHistoryCache,
   missingHourRanges,
   historySnapshot,
 } from "./history-cache.js";
-import { requestThalex as request, THALEX_WS_URL } from "./thalex-rest.js";
+import { requestThalex as request } from "./thalex-rest.js";
+export { fetchLiveQuotes } from "../../../lib/thalex-live-quotes.js";
 import { planSkewHistory } from "./skew-history-plan.js";
 import { TENORS } from "./constant-maturity.js";
 export const HISTORY_LIMIT = 2000;
@@ -71,77 +71,6 @@ function normalizeInstruments(rows, asset, after) {
         ? Math.floor(i.create_time / HOUR) * HOUR
         : null,
     }));
-}
-
-export async function fetchLiveQuotes(
-  chain,
-  {
-    signal,
-    onProgress = () => {},
-    onQuotes = () => {},
-    WebSocketImpl = typeof window !== "undefined" ? globalThis.WebSocket : null,
-    streamTimeoutMs = 8000,
-  } = {},
-) {
-  let quotes = [];
-  const failures = [];
-  const unavailable = new Map();
-  let rateLimitWarning = null;
-  try {
-    quotes = await fetchStreamSnapshot(chain, {
-      url: THALEX_WS_URL,
-      WebSocketImpl,
-      signal,
-      timeoutMs: streamTimeoutMs,
-      onUnavailable: (name, error) => unavailable.set(name, error.message),
-      onQuotes: (rows) => {
-        onQuotes(rows);
-        onProgress(rows.length, chain.length);
-      },
-    });
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (error.isRateLimit) rateLimitWarning = error.message;
-  }
-  const streamed = new Set(quotes.map((q) => q.name));
-  for (const name of streamed) unavailable.delete(name);
-  for (const [name, message] of unavailable) failures.push(`${name}: ${message}`);
-  let done = quotes.length + unavailable.size;
-  onProgress(done, chain.length);
-  await pool(
-    chain
-      .filter((i) => !streamed.has(i.name) && !unavailable.has(i.name))
-      .sort((a, b) => a.expiry - b.expiry || a.strike - b.strike),
-    8,
-    async (instrument) => {
-      try {
-        const ticker = await request(
-          "ticker",
-          { instrument_name: instrument.name },
-          signal,
-        );
-        quotes.push(normalizeTicker(instrument, ticker));
-        onQuotes([...quotes]);
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (error.isRateLimit) rateLimitWarning = error.message;
-        failures.push(`${instrument.name}: ${error.message}`);
-      }
-      onProgress(++done, chain.length);
-    },
-    signal,
-  );
-  return {
-    quotes,
-    failures,
-    rateLimitWarning,
-    transport:
-      streamed.size + unavailable.size === chain.length
-        ? "websocket"
-        : streamed.size
-          ? "mixed"
-          : "rest",
-  };
 }
 
 // API responses can be shorter than count. Page backwards until the requested window is covered.

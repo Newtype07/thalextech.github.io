@@ -9,12 +9,15 @@
 Run `npm run build:data` after adding or replacing source Parquet files. Both
 `npm run dev` and `npm run build` also generate the runtime artifacts first.
 
-In the app's Parameter sweep view, **Roll frequency** compares the existing
-"Roll every" day presets up to the selected maturity (the near-leg maturity for
-calendars). Runs use the roll-after-days exit mode and keep the entry schedule,
-option maturity, and other strategy settings fixed. Expiry can close a position
-before its requested roll date. Selecting a result applies its roll interval
-and exit mode to the single backtest.
+Choose **Daily roll** in the exit menu to enter every day at the configured UTC
+hour and hold each position for one day or until expiry, whichever comes first.
+The Entry menu shows the hour only. Choose **Close after**, **Option expiry** or
+**Pick close** to use a weekday entry.
+
+In the Parameter sweep view, **Roll frequency** compares holding periods up to
+each maturity (the near-leg maturity for calendars) using the current entry
+schedule. Expiry can close a position before its requested close date.
+Selecting a result applies its maturity and holding period to the single backtest.
 
 ## For agents / programmatic use
 

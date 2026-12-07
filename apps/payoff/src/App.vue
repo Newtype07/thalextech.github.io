@@ -2,7 +2,9 @@
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
 import PositionBuilder from "../../../lib/components/PositionBuilder.vue";
+import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
 import Greeks from "./components/Greeks.vue";
+import IvChart from "./components/IvChart.vue";
 import PayoffChart from "./components/PayoffChart.vue";
 import PeriodRangePicker from "./components/PeriodRangePicker.vue";
 import { buildPayoff } from "./payoff.js";
@@ -40,6 +42,7 @@ const CHART_OPTIONS = [
   { value: "vanna", label: "Vanna", symbol: "va" },
   { value: "charm", label: "Charm", symbol: "ch" },
   { value: "volga", label: "Volga", symbol: "vo" },
+  { value: "iv", label: "IV", symbol: "IV" },
 ];
 
 const LEG_COLOR_PALETTE = [
@@ -87,6 +90,8 @@ const ui = reactive({
 });
 
 const isPayoff = computed(() => ui.chart === "payoff");
+const isIv = computed(() => ui.chart === "iv");
+const isGreek = computed(() => !isPayoff.value && !isIv.value);
 
 const underlying = ref("BTCUSD");
 const positionLegs = ref([]);
@@ -106,6 +111,8 @@ const simulationAnchorTs = ref(null);
 const simulationAnchorSpot = ref(null);
 const chartRef = ref(null);
 const payoffChartRef = ref(null);
+const ivChartRef = ref(null);
+const ivMaturityChoice = ref(null);
 const payoffQuotes = ref({});
 const payoffAtmIv = ref(null);
 let payoffController = null;
@@ -438,6 +445,20 @@ const parsedOptionInstruments = computed(() =>
     .filter(Boolean)
     .sort((a, b) => a.expiration_ts - b.expiration_ts || a.strike - b.strike),
 );
+
+const ivMaturityOptions = computed(() => {
+  const now = Date.now() / 1000;
+  return [...new Set(parsedOptionInstruments.value
+    .filter(({ expiration_ts, strike }) => expiration_ts > now && strike > 0)
+    .map(({ expiration_ts }) => expiration_ts))]
+    .map((value) => ({ value, label: formatExpiryFromTs(value) }));
+});
+const ivMaturity = computed(() => {
+  const options = ivMaturityOptions.value;
+  return options.find(({ value }) => value === ivMaturityChoice.value)
+    ?? options.find(({ value }) => selectedLegInstruments.value.some((leg) => leg.expirationTs === value))
+    ?? options[0];
+});
 
 const selectedOptionLegs = computed(() =>
   (positionLegs.value || []).filter((leg) => leg?.kind === "option"),
@@ -1111,7 +1132,7 @@ const loadPayoff = async () => {
 };
 
 const loadSeries = async () => {
-  if (isPayoff.value) return loadPayoff();
+  if (!isGreek.value) return loadPayoff();
   payoffController?.abort();
   const requestId = ++loadRequestId;
 
@@ -1203,15 +1224,20 @@ const chartLoading = computed(
 
 const handleSavePng = () => {
   if (isPayoff.value) payoffChartRef.value?.exportPng({ meta: payoffExportMeta.value });
+  else if (isIv.value) ivChartRef.value?.exportPng();
   else chartRef.value?.exportPng({ filename: `payoff-${ui.chart}.png` });
 };
 
-const handleCopyImage = () => isPayoff.value
-  ? payoffChartRef.value.copyImage({ meta: payoffExportMeta.value })
-  : chartRef.value.copyImage();
+const handleCopyImage = () => {
+  if (isPayoff.value) return payoffChartRef.value.copyImage({ meta: payoffExportMeta.value });
+  if (isIv.value) return ivChartRef.value.copyImage();
+  return chartRef.value.copyImage();
+};
+
+const handleRefresh = () => isIv.value ? ivChartRef.value?.refresh() : loadSeries();
 
 watch(
-  () => [isPayoff.value, ui.resolutionKey, maxPointsPerFetch.value, positionLegs.value],
+  () => [isGreek.value, ui.resolutionKey, maxPointsPerFetch.value, positionLegs.value],
   () => {
     if (isBootstrapping.value) return;
     scheduleLoad();
@@ -1223,7 +1249,7 @@ watch(
   () => ui.timeProgress,
   () => {
     if (isBootstrapping.value) return;
-    if (ui.loading || isPayoff.value) return;
+    if (ui.loading || !isGreek.value) return;
     recomputeSimulationFromCache();
   },
 );
@@ -1278,7 +1304,7 @@ watch(
     simulationAnchorTs.value,
   ],
   () => {
-    if (!isPayoff.value) rebuildBuilderSnapshots(simulationAnchorTs.value);
+    if (isGreek.value) rebuildBuilderSnapshots(simulationAnchorTs.value);
   },
   { deep: true },
 );
@@ -1289,6 +1315,7 @@ const switchUnderlying = async (next) => {
   ++loadRequestId;
   payoffController?.abort();
   payoffQuotes.value = {};
+  ivMaturityChoice.value = null;
   underlying.value = next;
   loadDistributionHistory(next);
   positionLegs.value = [];
@@ -1340,7 +1367,7 @@ onUnmounted(() => {
 
 <template>
   <div class="appRoot">
-    <div v-if="ui.error || (isPayoff && !ui.loading && payoffState.error)" class="error" role="alert">
+    <div v-if="(ui.error && (!isIv || !ivMaturity)) || (isPayoff && !ui.loading && payoffState.error)" class="error" role="alert">
       {{ ui.error || payoffState.error }}
     </div>
 
@@ -1359,20 +1386,30 @@ onUnmounted(() => {
             {{ opt.label }}
           </button>
         </div>
-        <div class="greekSymbolGrid" role="group" aria-label="Payoff and Greeks">
+        <div class="greekSymbolGrid" role="group" aria-label="Chart">
           <button v-for="option in CHART_OPTIONS" :key="option.value" type="button" class="greekSymbolButton" :class="{ active: ui.chart === option.value }" :aria-pressed="ui.chart === option.value" :aria-label="option.label" :title="option.label" @click="ui.chart = option.value">
             <svg v-if="option.value === 'payoff'" class="payoffSymbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7 L11 17 L21 5" /></svg>
             <template v-else>{{ option.symbol }}</template>
           </button>
         </div>
         <PeriodRangePicker v-if="isPayoff" v-model="distributionPeriod" class="periodSlot" :coverage="distributionCoverage" />
+        <div v-if="isIv && ivMaturity" class="periodSlot ivMaturitySlot">
+          <label for="iv-maturity">Maturity</label>
+          <StyledSelectMenu
+            id="iv-maturity"
+            :label="`IV maturity: ${ivMaturity.label}`"
+            :options="ivMaturityOptions"
+            :model-value="ivMaturity.value"
+            @update:model-value="ivMaturityChoice = $event"
+          />
+        </div>
         <ScreenshotActions
           class="viewActions"
-          :disabled="ui.loading || (isPayoff ? !payoff : !simulationRows.length)"
+          :disabled="isIv ? !ivChartRef?.hasData : ui.loading || (isPayoff ? !payoff : !simulationRows.length)"
           :save="handleSavePng"
           :copy="handleCopyImage"
         >
-          <button type="button" class="iconButton" :disabled="ui.loading" @click="loadSeries" aria-label="Refresh" title="Refresh">
+          <button type="button" class="iconButton" :disabled="isIv ? !ivMaturity || ivChartRef?.loading : ui.loading" @click="handleRefresh" aria-label="Refresh" title="Refresh">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 2v6h-6" /><path d="M3 12a9 9 0 0 1 15-6.7L21 8" /><path d="M3 22v-6h6" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" /></svg>
           </button>
         </ScreenshotActions>
@@ -1396,7 +1433,7 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="chartShell">
-        <div v-if="!isPayoff" class="timeSliderBar">
+        <div v-if="isGreek" class="timeSliderBar">
           <span class="timeSliderLabel">T</span>
           <input v-model.number="ui.timeProgress" class="timeSliderInput" :style="timeSliderStyle" type="range" min="0" max="100" step="1" aria-label="Fast forward time to expiry" />
         </div>
@@ -1406,8 +1443,16 @@ onUnmounted(() => {
           <div><span>{{ payoff?.mixedMaturities ? 'Max Return · shown range' : 'Max Return' }}</span><strong class="returnValue">{{ maxReturnDisplay }}</strong></div>
         </div>
         <PayoffChart v-if="isPayoff" ref="payoffChartRef" :payoff="payoff" :asset="underlying === 'ETHUSD' ? 'ETH' : 'BTC'" :loading="ui.loading" />
+        <IvChart
+          v-else-if="isIv"
+          ref="ivChartRef"
+          :instruments="parsedOptionInstruments"
+          :maturity="ivMaturity"
+          :asset="underlying === 'ETHUSD' ? 'ETH' : 'BTC'"
+          :bootstrapping="isBootstrapping"
+        />
         <Greeks
-          v-if="!isPayoff"
+          v-else
           ref="chartRef"
           :data="simulationRows"
           title=""
@@ -1474,6 +1519,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .topControlRow:has(.periodSlot) { grid-template-columns: auto 1fr auto auto; }
 .topControlRow .greekSymbolGrid { justify-self: center; }
+.ivMaturitySlot { display: flex; align-items: center; gap: 8px; }
+.ivMaturitySlot label { color: #a9abb6; font-size: 12px; }
 
 .underlyingToggle {
   display: inline-flex;

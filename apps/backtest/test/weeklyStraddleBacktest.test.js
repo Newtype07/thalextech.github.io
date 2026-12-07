@@ -483,89 +483,77 @@ test("2D maturity selects a two-day expiry and skips unavailable maturities", ()
   assert.ok(cycle.legs.every((leg) => leg.expirationTs === twoDayExpirationTs));
 });
 
-test("every-day entry rolls a 1D straddle across consecutive days at the same hour", () => {
-  const startDay = Date.UTC(2025, 5, 6, 8) / 1000; // Friday 08:00 UTC
-  const instruments = [];
-  const indexRows = [];
-  const quoteSnapshots = [];
-  for (let day = 0; day < 4; day += 1) {
-    const entryTs = startDay + day * DAY_SECONDS;
-    const expirationTs = entryTs + DAY_SECONDS;
-    const callId = day * 2;
-    const putId = day * 2 + 1;
-    instruments.push(
-      {
-        instrumentId: callId,
-        name: `BTC-D${day}-C`,
-        expirationTs,
+for (const dteDays of [1, 2]) {
+  test(`every-day entry rolls a ${dteDays}D straddle across consecutive days at the same hour`, () => {
+    const startDay = Date.UTC(2025, 5, 6, 8) / 1000; // Friday 08:00 UTC
+    const instruments = Array.from({ length: 4 }, (_, day) =>
+      ["C", "P"].map((optionType, leg) => ({
+        instrumentId: day * 2 + leg,
+        name: `BTC-D${day}-${optionType}`,
+        expirationTs: startDay + (day + dteDays) * DAY_SECONDS,
         strike: 100_000,
-        optionType: "C",
-      },
-      {
-        instrumentId: putId,
-        name: `BTC-D${day}-P`,
-        expirationTs,
-        strike: 100_000,
-        optionType: "P",
-      },
-    );
-    indexRows.push({ ts: entryTs, indexPrice: 100_000 + day * 200 });
-    if (day === 3) {
-      indexRows.push({ ts: expirationTs, indexPrice: 100_800 });
-    }
-    const liveInstruments = instruments.slice(-2);
-    quoteSnapshots.push([
-      entryTs,
-      liveInstruments.map((instrument) => [
-        instrument.instrumentId,
-        1_200 - day * 20,
-        0.5,
-        (instrument.optionType === "C" ? 0.52 : -0.48) * PRECOMPUTED_DELTA_SCALE,
-      ]),
+        optionType,
+      })),
+    ).flat();
+    const indexRows = Array.from({ length: 4 + dteDays }, (_, day) => ({
+      ts: startDay + day * DAY_SECONDS,
+      indexPrice: 100_000 + day * 200,
+    }));
+    const quoteSnapshots = indexRows.map(({ ts }, day) => [
+      ts,
+      instruments
+        .filter(({ expirationTs }) => expirationTs > ts && expirationTs <= ts + dteDays * DAY_SECONDS)
+        .map((instrument) => [
+          instrument.instrumentId,
+          1_200 - day * 20,
+          0.5,
+          (instrument.optionType === "C" ? 0.52 : -0.48) * PRECOMPUTED_DELTA_SCALE,
+        ]),
     ]);
-  }
 
-  const config = normalizeBacktestConfig({
-    start: new Date(startDay * 1000),
-    end: new Date((startDay + 4 * DAY_SECONDS) * 1000),
-    entryWeekday: ENTRY_WEEKDAY_EVERY_DAY,
-    entryHourUtc: 8,
-    hourlyOffset: 8,
-    exitMode: "after_days",
-    exitHoldDays: 1,
-    hedgeEnabled: false,
-    targetDteDays: 1,
-    minWeeklyDteDays: 0.25,
-    maxWeeklyDteDays: 1.5,
-  });
-  const result = runWeeklyStraddleBacktest({
-    indexRows,
-    quoteSnapshots,
-    instruments,
-    config,
-  });
+    const config = normalizeBacktestConfig({
+      start: new Date(startDay * 1000),
+      end: new Date(indexRows.at(-1).ts * 1000),
+      entryWeekday: ENTRY_WEEKDAY_EVERY_DAY,
+      entryHourUtc: 8,
+      hourlyOffset: 8,
+      exitMode: "after_days",
+      exitHoldDays: 1,
+      hedgeEnabled: false,
+      targetDteDays: dteDays,
+      minWeeklyDteDays: dteDays === 1 ? 0.25 : 1.5,
+      maxWeeklyDteDays: dteDays + 0.5,
+    });
+    const result = runWeeklyStraddleBacktest({
+      indexRows,
+      quoteSnapshots,
+      instruments,
+      config,
+    });
 
-  assert.equal(result.counts.closedCycles, 4);
-  assert.deepEqual(
-    result.cycleSummary.map((cycle) => cycle.entryTs),
-    [
-      startDay,
-      startDay + DAY_SECONDS,
-      startDay + 2 * DAY_SECONDS,
-      startDay + 3 * DAY_SECONDS,
-    ],
-  );
-  assert.ok(result.cycleSummary.every((cycle) =>
-    new Date(cycle.entryTs * 1000).getUTCHours() === 8
-    && cycle.holdingPeriodDays === 1
-    && cycle.dteDays === 1
-  ));
-  // Friday through Monday — not Friday-only weekly entries.
-  assert.deepEqual(
-    result.cycleSummary.map((cycle) => new Date(cycle.entryTs * 1000).getUTCDay()),
-    [5, 6, 0, 1],
-  );
-});
+    assert.equal(result.counts.closedCycles, 4);
+    assert.deepEqual(
+      result.cycleSummary.map((cycle) => cycle.entryTs),
+      [
+        startDay,
+        startDay + DAY_SECONDS,
+        startDay + 2 * DAY_SECONDS,
+        startDay + 3 * DAY_SECONDS,
+      ],
+    );
+    assert.ok(result.cycleSummary.every((cycle) =>
+      new Date(cycle.entryTs * 1000).getUTCHours() === 8
+      && cycle.holdingPeriodDays === 1
+      && cycle.dteDays === dteDays
+      && cycle.exitAtExpiry === (dteDays === 1)
+    ));
+    // Friday through Monday — not Friday-only weekly entries.
+    assert.deepEqual(
+      result.cycleSummary.map((cycle) => new Date(cycle.entryTs * 1000).getUTCDay()),
+      [5, 6, 0, 1],
+    );
+  });
+}
 
 test("fixed-day entry-hour sweeps preserve the selected hour across expiries", () => {
   const { indexRows, quoteSnapshots, instruments, config } = buildMultiExpiryEntryHourFixture();

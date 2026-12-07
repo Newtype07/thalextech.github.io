@@ -47,6 +47,7 @@ import { getUnderlying, UNDERLYING_OPTIONS } from "./lib/underlyings.js";
 import { buildDailyPnlRows } from "./lib/dailyPnl.js";
 import {
   DEFAULT_BACKTEST_CONFIG,
+  ENTRY_WEEKDAY_EVERY_DAY,
   buildCycleDetail,
   computeMaxDrawdown,
   normalizeBacktestConfig,
@@ -107,12 +108,6 @@ const WEEKDAY_OPTIONS = [
   { value: 6, label: "Saturday" },
   { value: 0, label: "Sunday" },
 ];
-const ENTRY_WEEKDAY_EVERY_DAY = -1;
-const ENTRY_WEEKDAY_OPTIONS = [
-  { value: ENTRY_WEEKDAY_EVERY_DAY, label: "Every day" },
-  ...WEEKDAY_OPTIONS,
-];
-
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({
   value: hour,
   label: `${String(hour).padStart(2, "0")}:00`,
@@ -131,6 +126,7 @@ const ui = reactive({
   targetDelta: 0.25,
   wingDelta: 0.1,
   entryWeekday: 5,
+  dailyEntry: false,
   entryHourUtc: 8,
   hedgeEnabled: true,
   hedgeIntervalHours: 24,
@@ -146,6 +142,14 @@ const ui = reactive({
   investmentMode: "notional",
 });
 
+const entryWeekday = computed(() => ui.dailyEntry ? ENTRY_WEEKDAY_EVERY_DAY : ui.entryWeekday);
+const dailyRoll = computed(() => ui.dailyEntry && ui.exitMode === "after_days" && ui.exitHoldDays === 1);
+const selectExitMode = (mode) => {
+  ui.dailyEntry = mode === "daily_roll";
+  ui.exitMode = ui.dailyEntry ? "after_days" : mode;
+  if (ui.dailyEntry) ui.exitHoldDays = 1;
+};
+
 // Applying a sweep result also carries its expiry search window, so the
 // resulting single run reproduces that cell. Manual entry/maturity changes
 // return to the normal maturity settings.
@@ -153,7 +157,7 @@ const appliedSweepExpiry = ref(null);
 const entryExpiryOverrides = computed(() => {
   const selected = appliedSweepExpiry.value;
   return selected && selected.maturityDays === ui.maturityDays
-    && selected.entryWeekday === Number(ui.entryWeekday)
+    && selected.entryWeekday === entryWeekday.value
     && selected.entryHourUtc === Number(ui.entryHourUtc) ? selected.window : {};
 });
 
@@ -452,7 +456,7 @@ const sweepConfigs = computed(() => {
 
 const entryWeekdayOption = computed(
   () =>
-    ENTRY_WEEKDAY_OPTIONS.find(
+    WEEKDAY_OPTIONS.find(
       (option) => option.value === Number(ui.entryWeekday),
     ) || WEEKDAY_OPTIONS[4],
 );
@@ -474,7 +478,7 @@ const strategyLabels = computed(() => {
   const exitHour = String(ui.exitHourUtc).padStart(2, "0");
   const option = ui.structure === "butterfly" ? `ATM / ${Number(ui.wingDelta) * 100}D wings` : hasNearWingDeltas.value ? `${delta.label}/${Number(ui.wingDelta) * 100}D` : showDelta.value ? `${delta.label} ${structure.label}` : "ATM";
   const entryLabel =
-    weekday.value === ENTRY_WEEKDAY_EVERY_DAY
+    ui.dailyEntry
       ? `Daily ${hour}:00`
       : `${weekday.label.slice(0, 3)} ${hour}:00`;
 
@@ -498,7 +502,6 @@ const strategyLabels = computed(() => {
   return {
     instrument: `${underlying.value} · ${side} ${structure.label} · ${maturity.label} ${option}${ui.investmentMode === "btc" ? ` · 1 ${underlying.value}` : ""}`,
     entry: entryLabel,
-    weekday: weekday.label,
     hedge: holdsUnderlying.value ? "Fixed underlying" : !ui.hedgeEnabled
       ? "Off"
       : ui.hedgeMode === "tolerance"
@@ -508,12 +511,13 @@ const strategyLabels = computed(() => {
         : ui.hedgeIntervalHours === 24
         ? `Daily ${hour}:00`
         : `Every ${ui.hedgeIntervalHours}h`,
-    exit:
-      ui.exitMode === "expiry"
+    exit: dailyRoll.value
+      ? "Daily"
+      : ui.exitMode === "expiry"
         ? "Option expiry"
         : ui.exitMode === "weekly_schedule"
           ? `Pick close · ${exitWeekday.label.slice(0, 3)} ${exitHour}:00`
-          : `Roll every ${ui.exitHoldDays}D`,
+          : `Close after ${ui.exitHoldDays}D`,
     chart: holdsUnderlying.value
       ? chartStrategy
       : `${chartStrategy}, ${ui.hedgeEnabled ? (ui.hedgeMode === "tolerance" ? `delta tolerance ±${ui.hedgeDeltaTolerance}` : ui.hedgeMode === "threshold" ? `delta threshold ±${ui.hedgeDeltaThreshold} per ${ui.hedgeThresholdPeriodHours}h` : `hedged every ${ui.hedgeIntervalHours}h`) : "unhedged"}`,
@@ -621,19 +625,19 @@ const chartSubtitle = computed(() => {
   const exitWeekday =
     WEEKDAY_OPTIONS.find((o) => o.value === Number(ui.exitWeekday)) ||
     WEEKDAY_OPTIONS[0];
-  const exit =
-    ui.exitMode === "expiry"
+  const exit = dailyRoll.value
+    ? "Closed at the next daily entry time or at expiry"
+    : ui.exitMode === "expiry"
       ? "Held to expiry"
       : ui.exitMode === "weekly_schedule"
         ? `Exited ${exitWeekday.label} at ${String(ui.exitHourUtc).padStart(2, "0")}:00 UTC; ${holdsUnderlying.value ? "underlying held between option positions" : "cash until next entry"}`
-        : `Rolled every ${ui.exitHoldDays}D at ${entryTime}; expiry-first gaps allowed`;
+        : `Closed after ${ui.exitHoldDays}D or at expiry`;
   const sizing = holdsUnderlying.value
     ? `Hold 1 ${underlying.value} throughout; return on initial spot value`
     : ui.investmentMode === "btc"
       ? `1 ${underlying.value} per leg`
       : "$100k notional";
-  const entryDay =
-    weekday.value === ENTRY_WEEKDAY_EVERY_DAY ? "every day" : weekday.label;
+  const entryDay = ui.dailyEntry ? "every day" : weekday.label;
   const expiryDetail = entryExpiryOverrides.value.maxWeeklyDteDays === 14 ? " · nearest listed expiry to 7D" : "";
   const strategyDetail = `Entered ${entryDay} at ${entryTime} · ${exit} · ${sizing}${expiryDetail}`;
   return chartMode.value === "weekly" && showDailyPnl.value
@@ -655,7 +659,7 @@ const buildConfig = (overrides = {}) => {
     structure: ui.structure,
     targetDelta: Number(ui.targetDelta),
     wingDelta: Number(ui.wingDelta),
-    entryWeekday: Number(ui.entryWeekday),
+    entryWeekday: entryWeekday.value,
     entryHourUtc: Number(ui.entryHourUtc),
     hourlyOffset: Number(ui.entryHourUtc),
     hedgeEnabled: ui.hedgeEnabled,
@@ -827,6 +831,7 @@ const applySweepResult = (cell) => {
   if (sweepDimension.value === "entry_hour") {
     ui.entryHourUtc = cell.config.entryHourUtc;
   } else if (sweepDimension.value === "entry_weekday") {
+    ui.dailyEntry = false;
     ui.entryWeekday = cell.config.entryWeekday;
     ui.entryHourUtc = cell.config.entryHourUtc;
   } else if (sweepDimension.value === "maturity") {
@@ -857,7 +862,7 @@ const applySweepResult = (cell) => {
     ? null
     : {
         maturityDays: ui.maturityDays,
-        entryWeekday: Number(ui.entryWeekday),
+        entryWeekday: entryWeekday.value,
         entryHourUtc: Number(ui.entryHourUtc),
         window: { minWeeklyDteDays, maxWeeklyDteDays },
       };
@@ -1136,7 +1141,7 @@ const runInputs = () => [
   ui.structure,
   ui.targetDelta,
   ui.wingDelta,
-  ui.entryWeekday,
+  entryWeekday.value,
   ui.entryHourUtc,
   ui.hedgeEnabled,
   ui.hedgeIntervalHours,
@@ -1482,7 +1487,7 @@ onUnmounted(() => {
             aria-label="Entry settings"
             @click.stop
           >
-            <div class="inst-field">
+            <div v-if="!ui.dailyEntry" class="inst-field">
               <span class="inst-label">Entry day</span>
               <div class="inst-choices entryWeekdays" role="group" aria-label="Entry day">
                 <button v-for="day in WEEKDAY_OPTIONS" :key="day.value" type="button"
@@ -1493,8 +1498,8 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="inst-field">
-              <span class="inst-label">Entry hour · UTC</span>
-              <div class="inst-choices hourChoices" role="group" aria-label="Entry hour in UTC">
+              <span class="inst-label">{{ ui.dailyEntry ? "Hour of day · UTC" : "Entry hour · UTC" }}</span>
+              <div class="inst-choices hourChoices" role="group" :aria-label="ui.dailyEntry ? 'Hour of day in UTC' : 'Entry hour in UTC'">
                 <button v-for="hour in HOUR_OPTIONS" :key="hour.value" type="button"
                   class="inst-choice" :class="{ active: ui.entryHourUtc === hour.value }"
                   :aria-pressed="ui.entryHourUtc === hour.value" @click="ui.entryHourUtc = hour.value">{{ hour.label }}</button>
@@ -1585,8 +1590,8 @@ onUnmounted(() => {
             aria-controls="exit-choices" :aria-expanded="openMenu === 'exit'"
             @pointerenter="revealToolbar('exit', $event)"
             @click="revealToolbar('exit', $event)">
-          <span class="pillLabel">{{ ui.exitMode === "after_days" ? "Roll" : "Exit" }}</span>
-          <span class="pillValue">{{ ui.exitMode === "after_days" ? `${ui.exitHoldDays}D` : strategyLabels.exit }}</span>
+          <span class="pillLabel">{{ dailyRoll ? "Roll" : "Exit" }}</span>
+          <span class="pillValue">{{ strategyLabels.exit }}</span>
           </button>
           <Transition name="toolbarChoices">
           <div
@@ -1598,19 +1603,21 @@ onUnmounted(() => {
             @click.stop
           >
             <div class="inst-field">
-              <span class="inst-label">Close position</span>
-              <div class="inst-choices" role="group" aria-label="Close position">
-                <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'after_days' }"
-                  :aria-pressed="ui.exitMode === 'after_days'" @click="ui.exitMode = 'after_days'">Roll</button>
+              <span class="inst-label">Roll / Exit</span>
+              <div class="inst-choices" role="group" aria-label="Roll or exit mode">
+                <button type="button" class="inst-choice" :class="{ active: dailyRoll }"
+                  :aria-pressed="dailyRoll" @click="selectExitMode('daily_roll')">Daily roll</button>
+                <button type="button" class="inst-choice" :class="{ active: !dailyRoll && ui.exitMode === 'after_days' }"
+                  :aria-pressed="!dailyRoll && ui.exitMode === 'after_days'" @click="selectExitMode('after_days')">Close after</button>
                 <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'expiry' }"
-                  :aria-pressed="ui.exitMode === 'expiry'" @click="ui.exitMode = 'expiry'">Option expiry</button>
+                  :aria-pressed="ui.exitMode === 'expiry'" @click="selectExitMode('expiry')">Option expiry</button>
                 <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'weekly_schedule' }"
-                  :aria-pressed="ui.exitMode === 'weekly_schedule'" @click="ui.exitMode = 'weekly_schedule'">Pick close</button>
+                  :aria-pressed="ui.exitMode === 'weekly_schedule'" @click="selectExitMode('weekly_schedule')">Pick close</button>
               </div>
             </div>
-            <div v-if="ui.exitMode === 'after_days'" class="inst-field rollInterval">
-              <span class="inst-label">Roll every</span>
-              <div class="rollDayRows" role="group" aria-label="Roll interval">
+            <div v-if="!dailyRoll && ui.exitMode === 'after_days'" class="inst-field rollInterval">
+              <span class="inst-label">Close after</span>
+              <div class="rollDayRows" role="group" aria-label="Holding period">
                 <div v-for="row in rollDayRows" :key="row[0]" class="inst-choices">
                   <button v-for="days in row" :key="days" type="button" class="inst-choice"
                     :class="{ active: ui.exitHoldDays === days }" :aria-pressed="ui.exitHoldDays === days"

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeTicker, fetchStreamSnapshot } from "./live-quotes.js";
+import { normalizeTicker, fetchStreamSnapshot } from "../../../lib/thalex-live-quotes.js";
 import { fetchLiveQuotes } from "./market-data.js";
 import { sharedBudgetStore } from "./thalex-rate-limit.js";
 const chain = ["C", "P"].map((side) => ({
