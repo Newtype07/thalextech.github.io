@@ -4,7 +4,6 @@ import { onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { exportTitledChart } from "../lib/exportTitledChart.js";
 import { formatPnlUsd } from "../lib/formatPnlUsd.js";
 import { pnlBarSlots } from "../lib/pnlBarSlots.js";
-import { equityDrawdown } from "../lib/equityDrawdown.js";
 import { pnlTimeTicks } from "../lib/pnlTimeTicks.js";
 
 const props = defineProps({
@@ -12,7 +11,7 @@ const props = defineProps({
   granularity: { type: String, default: "cycle" },
   startingNotionalLabel: { type: String, default: "" },
   highlightDrawdown: Boolean,
-  drawdownInterval: Object,
+  drawdown: Object,
   updating: Boolean,
   activeCycle: { type: Object, default: null },
 });
@@ -30,8 +29,7 @@ function draw() {
   const element = chartRef.value;
   if (!element) return;
   element.replaceChildren();
-  const rows = props.rows.filter(r => Number.isFinite(r.endingEquityUsd))
-    .slice().sort((a, b) => entryDate(a) - entryDate(b));
+  const { rows, drawdown } = props;
   const { width: measuredWidth, height: measuredHeight } = element.getBoundingClientRect();
   const width = Math.max(280, measuredWidth);
   const height = Math.max(300, measuredHeight);
@@ -59,20 +57,10 @@ function draw() {
   const y = d3.scaleLinear().domain([min - span * .025, max + span * .08]).range([equityBottom, top]);
   const points = [{ time: start, value: 0 }, ...rows.map(r => ({ time: pointDate(r), value: r.endingEquityUsd }))];
   const line = d3.line().x(p => x(p.time)).y(p => y(p.value)).curve(d3.curveStepAfter);
-  const localDrawdown = equityDrawdown(rows);
-  const dd = props.drawdownInterval !== undefined ? props.drawdownInterval : (localDrawdown.troughIndex >= 0 ? {
-    amount: localDrawdown.amount,
-    start: localDrawdown.peakIndex < 0 ? start : pointDate(rows[localDrawdown.peakIndex]),
-    end: pointDate(rows[localDrawdown.troughIndex]),
-  } : null);
   svg.append("path").datum(points).attr("d", line).attr("fill", "none").attr("stroke", "#f0f1f3").attr("stroke-width", 1.6);
-  if (dd) {
-    const ddStart = new Date(dd.start);
-    const ddEnd = new Date(dd.end);
-    const valueAt = time => points[Math.max(0, d3.bisector(p => p.time).right(points, time) - 1)].value;
-    const segment = [{ time: ddStart, value: valueAt(ddStart) },
-      ...points.filter(p => p.time > ddStart && p.time < ddEnd),
-      { time: ddEnd, value: valueAt(ddEnd) }];
+  if (drawdown && drawdown.troughIndex >= 0) {
+    // The line prepends a zero-PnL point before the first row.
+    const segment = points.slice(drawdown.peakIndex + 1, drawdown.troughIndex + 2);
     svg.append("path").datum(segment)
       .attr("d", line).attr("fill", "none").attr("stroke", props.highlightDrawdown ? "#9297a0" : "#505256")
       .attr("stroke-width", props.highlightDrawdown ? 2.4 : 1.7);
@@ -161,7 +149,7 @@ watch(() => props.activeCycle, highlightBar);
 let resizeObserver;
 onMounted(() => { resizeObserver = new ResizeObserver(draw); resizeObserver.observe(chartRef.value); });
 onUnmounted(() => resizeObserver?.disconnect());
-watch(() => [props.rows, props.granularity, props.startingNotionalLabel, props.highlightDrawdown, props.drawdownInterval, props.updating], draw);
+watch(() => [props.rows, props.granularity, props.startingNotionalLabel, props.highlightDrawdown, props.drawdown, props.updating], draw);
 
 function exportPng({
   filename = "backtest.png",

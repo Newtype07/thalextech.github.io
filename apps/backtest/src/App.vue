@@ -13,6 +13,7 @@ import { createSweepResultBuffer } from "./lib/sweepResultBuffer.js";
 import { DEFAULT_SWEEP_COLOR } from "./lib/sweepColors.js";
 import SweepColorControls from "./components/SweepColorControls.vue";
 import { exportViewportToPng } from "./lib/exportViewport.js";
+import { buildWeeklyPnlCsv, downloadCsv } from "./lib/weeklyPnlCsv.js";
 import { hedgeFrequencyHourSweepConfigs, HEDGE_FREQUENCY_HOUR_GRID } from "./lib/hedgeFrequencyHourSweep.js";
 import { hedgeThresholdPeriodSweepConfigs, hedgeThresholdPeriodGrid } from "./lib/hedgeThresholdPeriodSweep.js";
 import EntryHourSweepChart from "./components/EntryHourSweepChart.vue";
@@ -570,6 +571,8 @@ const attributionRows = ref([]);
 const attributionCycleRows = ref([]);
 const attributionLoading = ref(false);
 const attributionError = ref("");
+const csvExporting = ref(false);
+const csvExportMessage = ref("");
 let attributionResult = null;
 let attributionLoadPromise = null;
 let attributionLoadResult = null;
@@ -604,6 +607,7 @@ const pnlChartRows = computed(() =>
 );
 
 const clearAttribution = () => {
+  csvExportMessage.value = "";
   currentAttributionSequence += 1;
   attributionRows.value = [];
   attributionCycleRows.value = [];
@@ -920,7 +924,7 @@ const exploreRun = (question) => {
 const loadAttribution = () => {
   const sourceResult = result.value;
   if (!sourceResult) return Promise.resolve();
-  if (attributionResult === sourceResult && attributionRows.value.length) return Promise.resolve();
+  if (attributionResult === sourceResult) return Promise.resolve();
   if (attributionLoadPromise && attributionLoadResult === sourceResult) {
     return attributionLoadPromise;
   }
@@ -932,11 +936,12 @@ const loadAttribution = () => {
   const request = (async () => {
     try {
       const range = sourceResult.period;
-      const config = buildConfig({
+      const config = {
+        ...sourceResult.config,
         start: sourceResult.cycleSummary?.[0]?.holdingStartTs != null
           ? new Date(sourceResult.cycleSummary[0].holdingStartTs * 1000) : range.start,
         end: sourceResult.dataEnd || range.end,
-      });
+      };
       const maxDteDays = requiredQuoteDteDays(config);
       const hourlyDatasetKey = [
         underlying.value,
@@ -1125,7 +1130,7 @@ const runBacktest = async () => {
       },
     });
     if (runSequence !== currentRunSequence || selection !== appliedPeriod.value) return;
-    result.value = { ...response.result, period };
+    result.value = { ...response.result, period, config };
     state.progress = "";
     if (chartMode.value === "greeks") void loadAttribution();
     else if ((chartMode.value === "weekly" || chartMode.value === "bootstrap") && showDailyPnl.value) {
@@ -1234,6 +1239,34 @@ function handleSavePng(options = {}) {
   });
 }
 
+async function handleSaveCsv() {
+  if (csvExportDisabled.value) return;
+  const run = result.value;
+  const asset = underlying.value;
+  csvExporting.value = true;
+  csvExportMessage.value = "";
+  try {
+    await loadAttribution();
+    if (run !== result.value || mode.value !== "single") return;
+    const csv = buildWeeklyPnlCsv(run.cycleSummary, attributionCycleRows.value, {
+      underlying: asset,
+      period: run.period,
+    });
+    const date = (value) => value.toISOString().slice(0, 10);
+    downloadCsv({
+      csv,
+      filename: `backtest-${asset}-${date(run.period.start)}-to-${date(run.period.end)}.csv`,
+    });
+    if (attributionError.value) {
+      csvExportMessage.value = "CSV downloaded without Greek attribution. Retry Download CSV to try loading attribution again.";
+    }
+  } catch (error) {
+    csvExportMessage.value = error?.message || "Unable to download the CSV.";
+  } finally {
+    csvExporting.value = false;
+  }
+}
+
 function switchUnderlying(nextUnderlying) {
   if (nextUnderlying === underlying.value) return;
   underlying.value = nextUnderlying;
@@ -1253,24 +1286,22 @@ const mainRunUpdating = computed(() => Boolean(state.progress || (showDailyPnl.v
 const chartExportDisabled = computed(() => mode.value === "single"
   ? mainRunUpdating.value || attributionLoading.value || !result.value || (chartMode.value === "bootstrap" && bootstrapBusy.value)
   : sweepRunning.value || !sweepResults.value.length);
+const csvExportDisabled = computed(() =>
+  mode.value !== "single" || csvExporting.value || Boolean(state.progress) || !result.value?.counts.closedCycles,
+);
 
 watch([result, pnlChartRows, () => state.progress, attributionLoading], () => {
   if (!result.value || state.progress || (showDailyPnl.value && attributionLoading.value)) return;
-  const drawdown = equityDrawdown(cycleRows.value);
+  const rows = pnlChartRows.value.filter(row => Number.isFinite(row.endingEquityUsd))
+    .sort((a, b) => a.entryTime - b.entryTime);
   runDisplay.value = {
-    drawdownInterval: drawdown.troughIndex < 0 ? null : {
-      amount: drawdown.amount,
-      notionalUsd: result.value.summary?.initialInvestmentUsd,
-      start: drawdown.peakIndex < 0 ? cycleRows.value[0].entryTime : cycleRows.value[drawdown.peakIndex].exitTime,
-      end: cycleRows.value[drawdown.troughIndex].exitTime,
-    },
-    rows: pnlChartRows.value,
+    rows,
     granularity: showDailyPnl.value ? "daily" : "cycle",
     summary: result.value.summary,
     startingNotionalLabel: result.value.summary.sizingMode === "btc"
       ? `${result.value.summary.btcQuantity} ${underlying.value} notional`
       : `${formatPnlUsd(result.value.summary.initialInvestmentUsd, { compact: true })} notional`,
-    drawdown: drawdown.amount,
+    drawdown: rows.length ? equityDrawdown(rows) : null,
     source: chartSourceSubtitle.value,
   };
 });
@@ -1712,6 +1743,28 @@ onUnmounted(() => {
       </div>
       <div class="topActions">
         <button
+          v-if="mode === 'single'"
+          class="saveButton topSaveButton"
+          type="button"
+          :disabled="csvExportDisabled"
+          :aria-busy="csvExporting"
+          :title="csvExporting ? 'Preparing CSV…' : 'Download CSV'"
+          aria-label="Download CSV"
+          @click="handleSaveCsv"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <template v-if="csvExporting">
+              <circle cx="12" cy="12" r="8" />
+              <path d="M12 8v4l2.5 2" />
+            </template>
+            <template v-else>
+              <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+              <path d="M14 3v6h6M12 11v6m-3-3 3 3 3-3" />
+            </template>
+          </svg>
+        </button>
+        <button
           class="saveButton topSaveButton"
           type="button"
           :disabled="chartExportDisabled"
@@ -1742,7 +1795,7 @@ onUnmounted(() => {
     </div>
 
     <div class="main">
-      <RunHeadlineMetrics v-if="isMainRun" :summary="runDisplay?.summary" :drawdown="runDisplay?.drawdown"
+      <RunHeadlineMetrics v-if="isMainRun" :summary="runDisplay?.summary" :drawdown="runDisplay?.drawdown?.amount"
         @highlight-drawdown="highlightDrawdown = $event" @explore="exploreRun" />
       <!-- Left metrics column -->
       <div v-if="mode === 'single' && chartMode === 'weekly'" class="metricsColumn">
@@ -1778,6 +1831,7 @@ onUnmounted(() => {
 
       <!-- Chart area -->
       <div class="chartColumn" :aria-busy="isMainRun && mainRunUpdating">
+        <div v-if="mode === 'single' && csvExportMessage" class="cycleDetailState" role="status">{{ csvExportMessage }}</div>
         <div v-if="mode === 'single' && !isMainRun" class="backtestReturn">
           <button type="button" @click="selectSingleView('weekly')">Back to backtest</button>
         </div>
@@ -1835,7 +1889,7 @@ onUnmounted(() => {
           :granularity="runDisplay?.granularity || 'cycle'"
           :starting-notional-label="runDisplay?.startingNotionalLabel"
           :highlight-drawdown="highlightDrawdown"
-          :drawdown-interval="runDisplay?.drawdownInterval"
+          :drawdown="runDisplay?.drawdown"
           :updating="mainRunUpdating"
           :active-cycle="hoveredCycle"
           @preview="previewCycle"

@@ -126,9 +126,32 @@ test("ETH exports name underlying-unit columns without BTC leakage", () => {
   assert.equal(row.option_quantity_eth, cycle.optionQuantityBtc);
   assert.equal(row.leg_1_quantity_eth, cycle.legs[0].quantity);
   assert.equal(row.sizing_mode, "eth");
+  assert.equal(row.underlying, "ETH");
   assert.equal("configured_btc_quantity" in row, false);
+  assert.equal("hedge_turnover_btc" in row, false);
 });
 
+test("exports completed cycles with run dates and matches attribution by cycle timestamps", () => {
+  const period = {
+    start: new Date("2025-06-01T00:00:00Z"),
+    end: new Date("2025-06-30T23:59:59Z"),
+  };
+  const rows = buildWeeklyPnlExportRows(
+    [{ ...cycle, exitIndexPrice: null }, { ...cycle, closed: false }],
+    [
+      { cycle: 1, entryTs, exitTs: exitTs + 3600, gammaPnlUsd: 99 },
+      { cycle: 2, entryTs, exitTs, gammaPnlUsd: 25 },
+    ],
+    { period },
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].run_start_utc, period.start.toISOString());
+  assert.equal(rows[0].run_end_utc, period.end.toISOString());
+  assert.equal(rows[0].gamma_pnl_usd, 25);
+  assert.equal(rows[0].exit_index_price_usd, "");
+  assert.equal(rows[0].index_return_pct, "");
+  assert.equal(rows[0].hedge_pnl_usd, 0);
+});
 
 test("tolerance exports sampled hedge turnover and fees", () => {
   const [row] = buildWeeklyPnlExportRows([{ ...cycle, hedgeEnabled: true,
@@ -146,4 +169,13 @@ test("tolerance exports sampled hedge turnover and fees", () => {
   assert.equal(row.hedge_cost_usd, 2);
   assert.equal(row.hedge_turnover_btc, 0.4);
   assert.equal(row.intrabar_gamma_pnl_usd, -10);
+});
+
+test("threshold exports the configured delta threshold and check period", () => {
+  const [row] = buildWeeklyPnlExportRows([{ ...cycle, hedgeEnabled: true,
+    hedgeMode: "threshold", hedgeDeltaThreshold: 0.1, hedgeThresholdPeriodHours: 8,
+  }]);
+  assert.equal(row.hedge_delta_tolerance, "");
+  assert.equal(row.hedge_delta_threshold, 0.1);
+  assert.equal(row.hedge_threshold_period_hours, 8);
 });

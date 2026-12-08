@@ -1,4 +1,4 @@
-// Cycle-end drawdown includes the initial zero-PnL point as a possible peak.
+// Drawdown includes the initial zero-PnL point as a possible peak.
 export function equityDrawdown(rows) {
   let peak = 0;
   let peakIndex = -1;

@@ -8,45 +8,55 @@ const WEEKDAYS = [
   "Saturday",
 ];
 
+const numericValue = (value) => value == null || value === "" ? Number.NaN : Number(value);
+
 const finiteOrBlank = (value) => {
-  const numeric = Number(value);
+  const numeric = numericValue(value);
   return Number.isFinite(numeric) ? numeric : "";
 };
 
 const isoFromSeconds = (timestamp) => {
-  const numeric = Number(timestamp);
+  const numeric = numericValue(timestamp);
   if (!Number.isFinite(numeric)) return "";
   const date = new Date(numeric * 1_000);
   return Number.isNaN(date.getTime()) ? "" : date.toISOString();
 };
 
 const weekdayFromSeconds = (timestamp) => {
-  const numeric = Number(timestamp);
+  const numeric = numericValue(timestamp);
   if (!Number.isFinite(numeric)) return "";
   const date = new Date(numeric * 1_000);
   return Number.isNaN(date.getTime()) ? "" : WEEKDAYS[date.getUTCDay()];
 };
 
 const meanFinite = (values) => {
-  const finite = values.map(Number).filter(Number.isFinite);
+  const finite = values.map(numericValue).filter(Number.isFinite);
   return finite.length
     ? finite.reduce((sum, value) => sum + value, 0) / finite.length
     : "";
 };
 
 const percentChange = (from, to) => {
-  const start = Number(from);
-  const end = Number(to);
+  const start = numericValue(from);
+  const end = numericValue(to);
   return Number.isFinite(start) && start !== 0 && Number.isFinite(end)
     ? ((end / start) - 1) * 100
     : "";
 };
 
 const greekValue = (attribution, cycle, key, nestedKey) => {
-  const direct = Number(attribution?.[key]);
+  const direct = numericValue(attribution?.[key]);
   if (Number.isFinite(direct)) return direct;
   return finiteOrBlank(cycle?.greekPnl?.[nestedKey]);
 };
+
+const difference = (from, to, scale = 1) =>
+  finiteOrBlank((numericValue(to) - numericValue(from)) * scale);
+
+const attributionKey = ({ entryTs, exitTs, cycle }) =>
+  Number.isFinite(entryTs) && Number.isFinite(exitTs)
+    ? `${entryTs}|${exitTs}`
+    : Number(cycle);
 
 const legColumns = (leg, legNumber, unit = "btc") => ({
   [`leg_${legNumber}_instrument`]: leg?.instrumentName || "",
@@ -56,17 +66,10 @@ const legColumns = (leg, legNumber, unit = "btc") => ({
   [`leg_${legNumber}_quantity_${unit}`]: finiteOrBlank(leg?.quantity),
   [`leg_${legNumber}_entry_mark_usd_per_${unit}`]: finiteOrBlank(leg?.entryPrice),
   [`leg_${legNumber}_exit_mark_usd_per_${unit}`]: finiteOrBlank(leg?.exitPrice),
-  [`leg_${legNumber}_mark_change_usd_per_${unit}`]:
-    Number.isFinite(Number(leg?.entryPrice)) && Number.isFinite(Number(leg?.exitPrice))
-      ? Number(leg.exitPrice) - Number(leg.entryPrice)
-      : "",
+  [`leg_${legNumber}_mark_change_usd_per_${unit}`]: difference(leg?.entryPrice, leg?.exitPrice),
   [`leg_${legNumber}_entry_iv_decimal`]: finiteOrBlank(leg?.entryImpliedVol),
   [`leg_${legNumber}_exit_iv_decimal`]: finiteOrBlank(leg?.exitImpliedVol),
-  [`leg_${legNumber}_iv_change_points`]:
-    Number.isFinite(Number(leg?.entryImpliedVol))
-      && Number.isFinite(Number(leg?.exitImpliedVol))
-      ? (Number(leg.exitImpliedVol) - Number(leg.entryImpliedVol)) * 100
-      : "",
+  [`leg_${legNumber}_iv_change_points`]: difference(leg?.entryImpliedVol, leg?.exitImpliedVol, 100),
   [`leg_${legNumber}_entry_delta`]: finiteOrBlank(leg?.entryDelta),
   [`leg_${legNumber}_exit_delta`]: finiteOrBlank(leg?.exitDelta),
 });
@@ -74,30 +77,37 @@ const legColumns = (leg, legNumber, unit = "btc") => ({
 export const buildWeeklyPnlExportRows = (
   cycles = [],
   attributionCycles = [],
-  { underlying = "BTC" } = {},
+  { underlying = "BTC", period } = {},
 ) => {
   const unit = String(underlying || "BTC").toLowerCase();
-  const closedCycles = cycles.filter((cycle) => cycle?.closed !== false);
+  const closedCycles = cycles.filter((cycle) => cycle && cycle.closed !== false);
   const attributionByCycle = new Map(
-    attributionCycles.map((cycle) => [Number(cycle?.cycle), cycle]),
+    attributionCycles.map((cycle) => [attributionKey(cycle), cycle]),
   );
   const maxLegs = Math.max(0, ...closedCycles.map((cycle) => cycle?.legs?.length || 0));
+  const runStart = isoFromSeconds(period?.start?.getTime() / 1_000);
+  const runEnd = isoFromSeconds(period?.end?.getTime() / 1_000);
 
   return closedCycles.map((cycle) => {
     const legs = cycle.legs || [];
-    const attribution = attributionByCycle.get(Number(cycle.cycle));
+    // The attribution replay can number cycles differently if quote coverage differs.
+    const attribution = attributionByCycle.get(attributionKey(cycle))
+      ?? attributionByCycle.get(Number(cycle.cycle));
     const entryIv = meanFinite(legs.map((leg) => leg.entryImpliedVol));
     const exitIv = meanFinite(legs.map((leg) => leg.exitImpliedVol));
     const entryIndex = finiteOrBlank(cycle.entryIndexPrice);
     const exitIndex = finiteOrBlank(cycle.exitIndexPrice);
     const gammaPnl = greekValue(attribution, cycle, "gammaPnlUsd", "gamma");
     const thetaPnl = greekValue(attribution, cycle, "thetaPnlUsd", "theta");
-    const directGammaThetaPnl = Number(attribution?.gammaThetaPnlUsd);
+    const directGammaThetaPnl = numericValue(attribution?.gammaThetaPnlUsd);
     const gammaEntryIvPnl = greekValue(attribution, cycle, "gammaEntryIvPnlUsd", "gammaEntryIv");
     const thetaEntryIvPnl = greekValue(attribution, cycle, "thetaEntryIvPnlUsd", "thetaEntryIv");
-    const directGammaThetaEntryIvPnl = Number(attribution?.gammaThetaEntryIvPnlUsd);
+    const directGammaThetaEntryIvPnl = numericValue(attribution?.gammaThetaEntryIvPnlUsd);
     const row = {
       cycle: finiteOrBlank(cycle.cycle),
+      underlying: unit.toUpperCase(),
+      run_start_utc: runStart,
+      run_end_utc: runEnd,
       structure: cycle.structure || "",
       side: cycle.longOption ? "long" : "short",
       entry_time_utc: isoFromSeconds(cycle.entryTs),
@@ -107,15 +117,20 @@ export const buildWeeklyPnlExportRows = (
       expiration_time_utc: isoFromSeconds(cycle.expirationTs),
       holding_period_days: finiteOrBlank(cycle.holdingPeriodDays),
       entry_dte_days: finiteOrBlank(cycle.dteDays),
+      exit_mode: cycle.exitMode || "",
       exit_at_expiry: cycle.exitAtExpiry === true,
       hedge_enabled: cycle.hedgeEnabled === true,
       hedge_mode: cycle.hedgeEnabled ? cycle.hedgeMode || "time" : "off",
-      hedge_delta_tolerance: cycle.hedgeEnabled && ["tolerance", "threshold"].includes(cycle.hedgeMode)
+      hedge_delta_tolerance: cycle.hedgeEnabled && cycle.hedgeMode === "tolerance"
         ? finiteOrBlank(cycle.hedgeDeltaTolerance) : "",
+      hedge_delta_threshold: cycle.hedgeEnabled && cycle.hedgeMode === "threshold"
+        ? finiteOrBlank(cycle.hedgeDeltaThreshold) : "",
+      hedge_threshold_period_hours: cycle.hedgeEnabled && cycle.hedgeMode === "threshold"
+        ? finiteOrBlank(cycle.hedgeThresholdPeriodHours) : "",
       hedge_trade_count: finiteOrBlank(cycle.hedgeTradeCount),
       hedge_model: cycle.hedgeModel || "",
       hedge_cost_usd: finiteOrBlank(cycle.hedgeCostUsd),
-      hedge_turnover_btc: finiteOrBlank(cycle.hedgeTurnoverBtc),
+      [`hedge_turnover_${unit}`]: finiteOrBlank(cycle.hedgeTurnoverBtc),
       intrabar_gamma_pnl_usd: finiteOrBlank(cycle.intrabarGammaPnlUsd),
       missing_hedge_range_hours: finiteOrBlank(cycle.missingHedgeRangeBars),
       missing_hedge_risk_hours: finiteOrBlank(cycle.missingHedgeRiskBars),
@@ -128,6 +143,7 @@ export const buildWeeklyPnlExportRows = (
       requested_notional_usd: finiteOrBlank(cycle.notionalUsd),
       [`configured_${unit}_quantity`]: finiteOrBlank(cycle.btcQuantity),
       investment_usd: finiteOrBlank(cycle.investmentUsd),
+      [`underlying_holding_quantity_${unit}`]: finiteOrBlank(cycle.underlyingQuantity),
       underlying_holding_start_utc: isoFromSeconds(cycle.holdingStartTs),
       underlying_holding_end_utc: isoFromSeconds(cycle.holdingEndTs),
       underlying_holding_start_price_usd: finiteOrBlank(cycle.holdingStartPrice),
@@ -143,11 +159,7 @@ export const buildWeeklyPnlExportRows = (
       })(),
       [`entry_structure_mark_usd_per_${unit}`]: finiteOrBlank(cycle.entryStraddleMark),
       [`exit_structure_mark_usd_per_${unit}`]: finiteOrBlank(cycle.exitStructureMark),
-      [`structure_mark_change_usd_per_${unit}`]:
-        Number.isFinite(Number(cycle.entryStraddleMark))
-          && Number.isFinite(Number(cycle.exitStructureMark))
-          ? Number(cycle.exitStructureMark) - Number(cycle.entryStraddleMark)
-          : "",
+      [`structure_mark_change_usd_per_${unit}`]: difference(cycle.entryStraddleMark, cycle.exitStructureMark),
       mean_entry_iv_decimal: entryIv,
       mean_exit_iv_decimal: exitIv,
       mean_iv_change_points:
@@ -158,11 +170,10 @@ export const buildWeeklyPnlExportRows = (
       option_pnl_usd: finiteOrBlank(cycle.shortOptionPnlUsd),
       hedge_pnl_usd: finiteOrBlank(cycle.hedgePnlUsd),
       total_pnl_usd: finiteOrBlank(cycle.cyclePnlUsd),
-      cycle_return_pct: Number.isFinite(Number(cycle.cycleReturnOnNotional))
-        ? Number(cycle.cycleReturnOnNotional) * 100
-        : "",
+      cycle_return_pct: finiteOrBlank(numericValue(cycle.cycleReturnOnNotional) * 100),
       ending_equity_usd: finiteOrBlank(cycle.endingEquityUsd),
       sampled_realized_vol_decimal: finiteOrBlank(cycle.sampledRealizedVol),
+      trailing_seven_day_realized_vol_decimal: finiteOrBlank(cycle.trailingSevenDayRealizedVol),
       sampled_realized_variance: finiteOrBlank(cycle.sampledRealizedVariance),
       sampled_return_count: finiteOrBlank(cycle.sampledReturnCount),
       attribution_steps: finiteOrBlank(
@@ -224,5 +235,5 @@ export const downloadCsv = ({ csv, filename }) => {
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
 };
