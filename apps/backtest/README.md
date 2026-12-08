@@ -11,8 +11,9 @@ Run `npm run build:data` after adding or replacing source Parquet files. Both
 
 Choose **Daily roll** in the exit menu to enter every day at the configured UTC
 hour and hold each position for one day or until expiry, whichever comes first.
-The Entry menu shows the hour only. Choose **Close after**, **Option expiry** or
-**Pick close** to use a weekday entry.
+The Entry menu shows the hour only. Choose **Scheduled roll** to restore your
+weekday entry and scheduled holding period. **Option expiry** and **Pick close**
+also use a weekday entry.
 
 In the Parameter sweep view, **Roll frequency** compares holding periods up to
 each maturity (the near-leg maturity for calendars) using the current entry

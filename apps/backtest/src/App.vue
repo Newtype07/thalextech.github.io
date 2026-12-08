@@ -135,7 +135,8 @@ const ui = reactive({
   hedgeDeltaThreshold: 0.05,
   hedgeThresholdPeriodHours: 24,
   exitMode: "after_days",
-  exitHoldDays: 7,
+  scheduledHoldDays: 7,
+  dailyHoldDays: 1,
   exitWeekday: 0,
   exitHourUtc: 20,
   longOption: false,
@@ -143,11 +144,18 @@ const ui = reactive({
 });
 
 const entryWeekday = computed(() => ui.dailyEntry ? ENTRY_WEEKDAY_EVERY_DAY : ui.entryWeekday);
-const dailyRoll = computed(() => ui.dailyEntry && ui.exitMode === "after_days" && ui.exitHoldDays === 1);
+const exitHoldDays = computed({
+  get: () => Math.min(ui.dailyEntry ? ui.dailyHoldDays : ui.scheduledHoldDays, maxExitHoldDays.value),
+  set: (days) => {
+    if (ui.dailyEntry) ui.dailyHoldDays = days;
+    else ui.scheduledHoldDays = days;
+  },
+});
+const dailyRoll = computed(() => ui.dailyEntry && ui.exitMode === "after_days" && exitHoldDays.value === 1);
 const selectExitMode = (mode) => {
   ui.dailyEntry = mode === "daily_roll";
   ui.exitMode = ui.dailyEntry ? "after_days" : mode;
-  if (ui.dailyEntry) ui.exitHoldDays = 1;
+  if (ui.dailyEntry) ui.dailyHoldDays = 1;
 };
 
 // Applying a sweep result also carries its expiry search window, so the
@@ -517,7 +525,7 @@ const strategyLabels = computed(() => {
         ? "Option expiry"
         : ui.exitMode === "weekly_schedule"
           ? `Pick close · ${exitWeekday.label.slice(0, 3)} ${exitHour}:00`
-          : `Close after ${ui.exitHoldDays}D`,
+          : `Close after ${exitHoldDays.value}D`,
     chart: holdsUnderlying.value
       ? chartStrategy
       : `${chartStrategy}, ${ui.hedgeEnabled ? (ui.hedgeMode === "tolerance" ? `delta tolerance ±${ui.hedgeDeltaTolerance}` : ui.hedgeMode === "threshold" ? `delta threshold ±${ui.hedgeDeltaThreshold} per ${ui.hedgeThresholdPeriodHours}h` : `hedged every ${ui.hedgeIntervalHours}h`) : "unhedged"}`,
@@ -631,7 +639,7 @@ const chartSubtitle = computed(() => {
       ? "Held to expiry"
       : ui.exitMode === "weekly_schedule"
         ? `Exited ${exitWeekday.label} at ${String(ui.exitHourUtc).padStart(2, "0")}:00 UTC; ${holdsUnderlying.value ? "underlying held between option positions" : "cash until next entry"}`
-        : `Closed after ${ui.exitHoldDays}D or at expiry`;
+        : `Closed after ${exitHoldDays.value}D or at expiry`;
   const sizing = holdsUnderlying.value
     ? `Hold 1 ${underlying.value} throughout; return on initial spot value`
     : ui.investmentMode === "btc"
@@ -669,7 +677,7 @@ const buildConfig = (overrides = {}) => {
     hedgeDeltaThreshold: Number(ui.hedgeDeltaThreshold),
     hedgeThresholdPeriodHours: Number(ui.hedgeThresholdPeriodHours),
     exitMode: ui.exitMode,
-    exitHoldDays: Number(ui.exitHoldDays),
+    exitHoldDays: exitHoldDays.value,
     exitWeekday: Number(ui.exitWeekday),
     exitHourUtc: Number(ui.exitHourUtc),
     longOption: ui.longOption,
@@ -831,13 +839,14 @@ const applySweepResult = (cell) => {
   if (sweepDimension.value === "entry_hour") {
     ui.entryHourUtc = cell.config.entryHourUtc;
   } else if (sweepDimension.value === "entry_weekday") {
+    if (ui.dailyEntry) ui.scheduledHoldDays = cell.config.exitHoldDays;
     ui.dailyEntry = false;
     ui.entryWeekday = cell.config.entryWeekday;
     ui.entryHourUtc = cell.config.entryHourUtc;
   } else if (sweepDimension.value === "maturity") {
     ui.maturityDays = cell.maturityValue;
     ui.exitMode = "after_days";
-    ui.exitHoldDays = cell.rollDays;
+    exitHoldDays.value = cell.rollDays;
   } else if (sweepDimension.value === "hedge_frequency") {
     ui.entryHourUtc = cell.config.entryHourUtc;
     ui.hedgeEnabled = true;
@@ -1150,7 +1159,7 @@ const runInputs = () => [
   ui.hedgeDeltaThreshold,
   ui.hedgeThresholdPeriodHours,
   ui.exitMode,
-  ui.exitHoldDays,
+  exitHoldDays.value,
   ui.exitWeekday,
   ui.exitHourUtc,
   ui.longOption,
@@ -1185,9 +1194,6 @@ watch(
       ui.maturityDays = CALENDAR_MATURITY_OPTIONS[0].value;
     } else if (ui.structure !== "calendar_spread" && isCalendarMaturity) {
       ui.maturityDays = DEFAULT_MATURITY_DAYS;
-    }
-    if (ui.exitHoldDays > maxExitHoldDays.value) {
-      ui.exitHoldDays = maxExitHoldDays.value;
     }
     if (!hasDeltaSweep.value && sweepDimension.value === "delta_band") {
       sweepDimension.value = "entry_hour";
@@ -1607,8 +1613,8 @@ onUnmounted(() => {
               <div class="inst-choices" role="group" aria-label="Roll or exit mode">
                 <button type="button" class="inst-choice" :class="{ active: dailyRoll }"
                   :aria-pressed="dailyRoll" @click="selectExitMode('daily_roll')">Daily roll</button>
-                <button type="button" class="inst-choice" :class="{ active: !dailyRoll && ui.exitMode === 'after_days' }"
-                  :aria-pressed="!dailyRoll && ui.exitMode === 'after_days'" @click="selectExitMode('after_days')">Close after</button>
+                <button type="button" class="inst-choice" :class="{ active: !ui.dailyEntry && ui.exitMode === 'after_days' }"
+                  :aria-pressed="!ui.dailyEntry && ui.exitMode === 'after_days'" @click="selectExitMode('after_days')">Scheduled roll</button>
                 <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'expiry' }"
                   :aria-pressed="ui.exitMode === 'expiry'" @click="selectExitMode('expiry')">Option expiry</button>
                 <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'weekly_schedule' }"
@@ -1620,8 +1626,8 @@ onUnmounted(() => {
               <div class="rollDayRows" role="group" aria-label="Holding period">
                 <div v-for="row in rollDayRows" :key="row[0]" class="inst-choices">
                   <button v-for="days in row" :key="days" type="button" class="inst-choice"
-                    :class="{ active: ui.exitHoldDays === days }" :aria-pressed="ui.exitHoldDays === days"
-                    @click="ui.exitHoldDays = days">{{ days }}D</button>
+                    :class="{ active: exitHoldDays === days }" :aria-pressed="exitHoldDays === days"
+                    @click="exitHoldDays = days">{{ days }}D</button>
                 </div>
               </div>
             </div>
