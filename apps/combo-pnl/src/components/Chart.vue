@@ -55,8 +55,9 @@ let lastEmittedTimeRangeKey = null;
 const layout = {
   width: 1200,
   headerHeight: 46,
-  topPanelHeight: 300,
-  bottomPanelHeight: 420,
+  plotHeight: 276,
+  markPlotInset: 14,
+  legendPlotInset: 48,
   panelGap: 34,
   margin: { top: 14, bottom: 46 },
 };
@@ -79,8 +80,10 @@ const timeTickCount = computed(() => {
   const plotWidth = (layout.width - 2 * sideMargin.value) * (chartWidth.value || layout.width) / layout.width;
   return plotWidth < 480 ? 2 : 3;
 });
-const bottomPanelY = computed(() => layout.headerHeight + layout.topPanelHeight + panelGap.value);
-const svgHeight = computed(() => bottomPanelY.value + layout.bottomPanelHeight);
+const panelHeight = layout.margin.top + layout.plotHeight + layout.margin.bottom;
+const bottomPanelY = computed(() => layout.headerHeight + panelHeight + panelGap.value);
+// Leave room for the lower legends so switching modes keeps the chart frame stable.
+const svgHeight = computed(() => bottomPanelY.value + panelHeight + layout.legendPlotInset);
 const lowerToolbarTop = computed(() => `${100 * (bottomPanelY.value - panelGap.value / 2) / svgHeight.value}%`);
 
 const DETAIL_SERIES_ORDER = [
@@ -528,9 +531,9 @@ const render = () => {
 
   const margin = sideMargin.value;
   const innerWidth = layout.width - 2 * margin;
-  const topInnerHeight =
-    layout.topPanelHeight - layout.margin.top - layout.margin.bottom;
-  const bottomInnerHeight = layout.bottomPanelHeight - layout.margin.top - layout.margin.bottom;
+  const lowerPlotTop = props.lowerMode === "mark" ? layout.markPlotInset : layout.legendPlotInset;
+  const lowerPlotBottom = lowerPlotTop + layout.plotHeight;
+  const lowerPlotCenter = (lowerPlotTop + lowerPlotBottom) / 2;
   const totalHeight = svgHeight.value;
   const topPanelY = layout.headerHeight;
 
@@ -580,7 +583,7 @@ const render = () => {
     .scaleLinear()
     .domain(yDomain)
     .nice()
-    .range([topInnerHeight, 0]);
+    .range([layout.plotHeight, 0]);
 
   const topGroup = svg
     .append("g")
@@ -589,7 +592,7 @@ const render = () => {
       `translate(${margin},${topPanelY + layout.margin.top})`,
     );
 
-  drawTimeAxis(topGroup, xTop, topInnerHeight);
+  drawTimeAxis(topGroup, xTop, layout.plotHeight);
 
   const topLine = d3
     .line()
@@ -636,7 +639,7 @@ const render = () => {
       plotGroup
         .append("text")
         .attr("x", innerWidth / 2)
-        .attr("y", bottomInnerHeight / 2)
+        .attr("y", lowerPlotCenter)
         .attr("text-anchor", "middle")
         .attr("fill", CHART_COLORS.secondaryText)
         .style("font-size", "10px")
@@ -650,7 +653,7 @@ const render = () => {
         plotGroup
           .append("text")
           .attr("x", innerWidth / 2)
-          .attr("y", bottomInnerHeight / 2)
+          .attr("y", lowerPlotCenter)
           .attr("text-anchor", "middle")
           .attr("fill", CHART_COLORS.secondaryText)
           .style("font-size", "10px")
@@ -678,9 +681,9 @@ const render = () => {
         .scaleLinear()
         .domain([yMin - yPad, yMax + yPad])
         .nice()
-        .range([bottomInnerHeight, 14]);
+        .range([lowerPlotBottom, lowerPlotTop]);
 
-      drawTimeAxis(plotGroup, xBottom, bottomInnerHeight);
+      drawTimeAxis(plotGroup, xBottom, lowerPlotBottom);
 
       const initialMark = Number(markPoints[0]?.option_mark_price_close);
       const baselineMark = Number.isFinite(initialMark) ? initialMark : 0;
@@ -845,9 +848,9 @@ const render = () => {
         .scaleLinear()
         .domain([yMin, yMax])
         .nice()
-        .range([bottomInnerHeight, 48]);
+        .range([lowerPlotBottom, lowerPlotTop]);
 
-      drawTimeAxis(plotGroup, xBottom, bottomInnerHeight);
+      drawTimeAxis(plotGroup, xBottom, lowerPlotBottom);
 
       const line = d3
         .line()
@@ -1055,7 +1058,7 @@ const render = () => {
       plotGroup
         .append("text")
         .attr("x", innerWidth / 2)
-        .attr("y", bottomInnerHeight / 2)
+        .attr("y", lowerPlotCenter)
         .attr("text-anchor", "middle")
         .attr("fill", CHART_COLORS.secondaryText)
         .style("font-size", "10px")
@@ -1079,9 +1082,9 @@ const render = () => {
       .scaleLinear()
       .domain([yMin, yMax])
       .nice()
-      .range([bottomInnerHeight, 48]);
+      .range([lowerPlotBottom, lowerPlotTop]);
 
-    drawTimeAxis(plotGroup, xBottom, bottomInnerHeight);
+    drawTimeAxis(plotGroup, xBottom, lowerPlotBottom);
 
     const line = d3
       .line()
@@ -1238,7 +1241,7 @@ const render = () => {
     .brushX()
     .extent([
       [0, 0],
-      [innerWidth, topInnerHeight],
+      [innerWidth, layout.plotHeight],
     ])
     .filter((event) => !event.ctrlKey && !event.button && event.detail < 2)
     .on("brush", (event) => {
@@ -1311,7 +1314,7 @@ const render = () => {
 
   const tradeBackground = topGroup.insert("rect", ":first-child")
     .attr("class", "trade-window-background").attr("pointer-events", "none")
-    .attr("y", 0).attr("height", topInnerHeight).attr("fill", "#202020")
+    .attr("y", 0).attr("height", layout.plotHeight).attr("fill", "#202020")
     .attr("display", "none");
   const spotlight = topGroup.append("g").attr("class", "trade-window-spotlight").attr("pointer-events", "none");
   const boundaryPrices = new Map((props.observationData.length ? props.observationData : index)
@@ -1332,7 +1335,7 @@ const render = () => {
     [{ x: 0, width: entryX, opacity: 0.78 },
       { x: exitX, width: innerWidth - exitX, opacity: 0.65 }].forEach(shade => {
       spotlight.append("rect").attr("class", "trade-history-shade")
-        .attr("x", shade.x).attr("y", 0).attr("width", shade.width).attr("height", topInnerHeight + 26)
+        .attr("x", shade.x).attr("y", 0).attr("width", shade.width).attr("height", layout.plotHeight + 26)
         .attr("fill", "#000").attr("fill-opacity", shade.opacity);
     });
     const observations = props.observationData.length ? props.observationData : index;
@@ -1453,7 +1456,7 @@ onUnmounted(() => chartObserver?.disconnect());
 .lowerToolbar {
   position: absolute;
   inset-inline: 8px;
-  transform: translateY(-50%);
+  transform: translateY(calc(-50% + 5px));
   display: flex;
   align-items: center;
   justify-content: space-between;
