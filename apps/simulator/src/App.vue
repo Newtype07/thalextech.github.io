@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import CopyChartButton from "../../../lib/components/CopyChartButton.vue";
+import { downloadPng } from "../../../lib/export-png.js";
 import MarketAssumptions from "../../../lib/components/MarketAssumptions.vue";
 import { fetchForwardSnapshot } from "../../../lib/market-model/live-curve.js";
 import type { MarketModel } from "../../../lib/market-model/path.js";
 import SettingsSidePanel from "../../../lib/components/SettingsSidePanel.vue";
 import CloudChart from "./components/CloudChart.vue";
 import PositionBuilder from "../../../lib/components/PositionBuilder.vue";
-import StopLossSimulator from "./components/StopLossSimulator.vue";
-import { CLOUD_CHART_WIDTH, CLOUD_CHART_MARGIN } from "./lib/cloudChartLayout";
-import type { AtmOptionExpiryQuote } from "./lib/atmOptionChain";
+import { formatCombinationTitle } from "../../../lib/combination-title.js";
+import {
+  CLOUD_CHART_WIDTH, CLOUD_CHART_HEIGHT, CLOUD_CHART_MARGIN, CLOUD_CHART_PLOT_WIDTH,
+  CLOUD_CHART_HISTOGRAM_LEFT, CLOUD_CHART_HISTOGRAM_WIDTH, CLOUD_CHART_HISTOGRAM_GAP,
+  CLOUD_CHART_CONE_LABEL_GUTTER_PX, type HistogramMode,
+} from "./lib/cloudChartLayout";
 import type { GBMParams } from "./lib/gbm";
 import {
   defaultPathModelForUnderlying,
-  horizonVolMovePointsFromVolOfVol,
   type PathModelParams,
-  volOfVolFromHorizonMovePoints,
 } from "./lib/pathModel";
 import type { PositionLeg, OptionLeg } from "./lib/position";
 import type { SimulationStats } from "./lib/simulation";
@@ -25,10 +28,23 @@ import {
   type ThalexInstrument,
 } from "./lib/thalex";
 
-const strategyChartInsets = {
+const strategyChartLayout = {
+  "--chart-aspect-ratio": CLOUD_CHART_WIDTH / CLOUD_CHART_HEIGHT,
   "--chart-content-left": `${100 * CLOUD_CHART_MARGIN.left / CLOUD_CHART_WIDTH}%`,
-  "--chart-content-right": `${100 * CLOUD_CHART_MARGIN.right / CLOUD_CHART_WIDTH}%`,
+  "--histogram-left": `${100 * CLOUD_CHART_HISTOGRAM_LEFT / CLOUD_CHART_WIDTH}%`,
+  "--histogram-width": `${100 * CLOUD_CHART_HISTOGRAM_WIDTH / CLOUD_CHART_WIDTH}%`,
+  "--histogram-base-gap": `${100 * CLOUD_CHART_HISTOGRAM_GAP / CLOUD_CHART_WIDTH}%`,
+  "--cone-label-gutter": `${CLOUD_CHART_CONE_LABEL_GUTTER_PX}px`,
+  "--time-axis-width": `${100 * CLOUD_CHART_PLOT_WIDTH / CLOUD_CHART_WIDTH}%`,
 };
+
+const histogramOptions = [
+  { value: "payoff", label: "Payoff", description: "Payoff distribution" },
+  { value: "weighted", label: "Weighted payoff", description: "Weighted payoff" },
+  { value: "price", label: "Price", description: "Price distribution" },
+] as const;
+const histogramMode = ref<HistogramMode>("payoff");
+const chartOriginY = ref(50);
 
 const defaultParams: GBMParams = {
   s0: 95_000,
@@ -46,7 +62,6 @@ const appliedParams = reactive<GBMParams>({ ...defaultParams });
 const ROWS_MIN = 1_000;
 const ROWS_MAX = 50_000;
 const ROWS_STEP = 1_000;
-const ROWS_DEBOUNCE_MS = 160;
 const DRAWN_PATHS_MIN = 100;
 const DRAWN_PATHS_MAX = 10_000;
 const DRAWN_PATHS_STEP = 100;
@@ -54,26 +69,13 @@ const TIME_STEPS_MIN = 24;
 const TIME_STEPS_MAX = 4000;
 const TIME_STEPS_STEP = 24;
 const SETTINGS_TOOLTIPS = {
-  constantVol:
-    "Keeps volatility fixed at the RV value for every simulated path and time step.",
-  stochasticVol:
-    "Lets variance evolve randomly from RV². This enables the vol-of-vol and spot/vol correlation inputs.",
-  volOfVol:
-    "Approximate one-standard-deviation move in annualized volatility over the selected horizon. The simulator converts this to the model's vol-of-vol coefficient.",
-  correlation:
-    "Correlation between spot-price and volatility shocks. Negative values make volatility tend to rise when spot falls.",
+  rows: "Total paths used to calculate the simulation outcomes.",
   timeSteps:
     "Number of simulation steps per path. Active stop levels may use finer sampling.",
   pathLimit:
     "Maximum sampled paths rendered in the cloud. This changes visual density, not the number of outcomes used for statistics.",
   binsMultiplier:
     "Multiplier for histogram resolution. Higher values create more, narrower bins without changing the simulation.",
-} as const;
-const MODEL_METRIC_TOOLTIPS = {
-  volOfVol:
-    "Approximate 1σ move in annualized volatility over this horizon. Change it in Simulation settings; it only applies to Stochastic vol.",
-  correlation:
-    "Correlation between spot-price and volatility shocks. Change it in Simulation settings; it only applies to Stochastic vol.",
 } as const;
 const EXPORT_WIDTH = 3200;
 const EXPORT_HEIGHT = 1800;
@@ -114,10 +116,7 @@ watch(() => marketSettings.value.rv, value => {
   if (Number.isFinite(value) && value >= 0) { appliedParams.vol = value; pendingParams.vol = value; }
 });
 watch(() => appliedParams.vol, value => { marketSettings.value.rv = value; });
-const activeSimulatorTab = ref<"strategy" | "stop-loss">("strategy");
-const appMainRef = ref<HTMLElement | null>(null);
 const workspaceRef = ref<HTMLElement | null>(null);
-const chartSectionRef = ref<HTMLElement | null>(null);
 const guideMu = ref<number | null>(null);
 const guideVol = ref<number | null>(null);
 const strategyStats = ref<SimulationStats | null>(null);
@@ -142,34 +141,25 @@ const formatPriceWithDecimal = (value: number | null | undefined): string => {
   return `$${value.toFixed(1)}`;
 };
 
-const payoffSign = (value: number | null | undefined): "pos" | "neg" | "zero" => {
-  if (value == null || !Number.isFinite(value) || value === 0) return "zero";
-  return value > 0 ? "pos" : "neg";
-};
-
-const formatSignedPercent = (value: number | null | undefined): string => {
-  if (value == null || !Number.isFinite(value)) return "—";
-  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
-  return `${sign}${Math.abs(value * 100).toFixed(1)}%`;
-};
-
 const formatProbability = (value: number | null | undefined): string => {
   if (value == null || !Number.isFinite(value)) return "—";
   return `${(value * 100).toFixed(1)}%`;
 };
-const settingsOpen = ref(false);
 const pathModel = reactive<PathModelParams>(defaultPathModelForUnderlying("BTCUSD", appliedParams.T));
-const pathModelDraft = reactive<PathModelParams>({ ...pathModel });
 watch(() => marketSettings.value.dynamics, value => {
   pathModel.kind = value === "constant" ? "gbm" : "bates";
   pathModel.jumpsEnabled = value === "jumps";
-  Object.assign(pathModelDraft, pathModel);
 });
 watch(() => [pathModel.kind, pathModel.jumpsEnabled], () => {
   marketSettings.value.dynamics = pathModel.kind === "gbm" ? "constant" : pathModel.jumpsEnabled ? "jumps" : "stochastic";
 });
 
+watch(() => marketSettings.value.manual, manual => {
+  if (manual) Object.assign(pathModel, manual);
+});
+
 const exportInProgress = ref(false);
+const exportError = ref("");
 const cloudPathLimit = ref(5_000);
 const colorMinPercent = ref(15);
 const colorMaxPercent = ref(85);
@@ -240,39 +230,13 @@ const SVG_EXPORT_STYLE = `
   .axis .median-payoff-guide { stroke: rgba(148, 163, 184, 0.55); stroke-width: 1; stroke-dasharray: 7 4; }
   .axis .payoff-summary-label { fill: #8b9198; stroke: #0a0b0e; stroke-width: 4; paint-order: stroke; font-variant-numeric: tabular-nums; }
   .annotation-label-leader { stroke: rgba(148, 163, 184, 0.45); stroke-width: 1; }
-  .forward-value-label { fill: #8b9198; font-size: 11px; font-variant-numeric: tabular-nums; }
-  .ev-grid line { stroke: rgba(255, 255, 255, 0.07); stroke-width: 1; }
-  .ev-zero-line { stroke: rgba(226, 232, 240, 0.38); stroke-width: 1.25; }
-  .ev-area { stroke: none; fill-opacity: 1; }
-  .ev-cumulative-chart .ev-area--option { fill-opacity: 0.18; }
-  .ev-cumulative-chart .ev-area--perp { fill-opacity: 0.13; }
-  .ev-line { fill: none; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
-  .ev-contour { fill: none; stroke-width: 1; stroke-opacity: 0.16; }
-  .ev-contour--perp { stroke-opacity: 0.12; }
-  .ev-axis text { fill: #7f8993; font-size: 12px; font-variant-numeric: tabular-nums; }
-  .ev-axis-title { fill: #969fa8; font-size: 13px; font-weight: 600; }
-  .ev-region-label { fill: #8b949d; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
-  .ev-title { fill: #e2e7ec; font-size: 17px; font-weight: 700; }
-  .ev-subtitle { fill: #939ca5; font-size: 11px; font-weight: 500; }
-  .ev-context { font-variant-numeric: tabular-nums; }
-  .ev-panel-title { fill: #aeb6be; font-size: 12px; font-weight: 600; }
-  .ev-panel-caption { fill: #7f8993; font-size: 11px; font-weight: 500; }
-  .ev-stop-price-line { stroke: rgba(226, 232, 240, 0.58); stroke-width: 1.25; stroke-dasharray: 5 5; }
-  .ev-stop-price-label { fill: #e4a766; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .ev-chart-heading g line { stroke-width: 3; stroke-linecap: round; }
-  .ev-chart-heading g text { fill: #fff; font-size: 11px; font-weight: 600; }
-  .ev-endpoint { stroke: #0a0b0e; stroke-width: 1.25; }
-  .ev-endpoint-leader { stroke-width: 1.25; stroke-opacity: 0.8; }
-  .ev-endpoint-label { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: #0a0b0e; stroke-width: 4px; }
-  .ev-annotation-dot { fill: #b3bdc6; stroke: #0b0c0f; stroke-width: 1.25; }
-  .ev-annotation-line { stroke: rgba(226, 232, 240, 0.7); stroke-width: 1.25; }
-  .ev-annotation-label { fill: #e1e6eb; font-size: 12px; font-weight: 500; paint-order: stroke; stroke: #0a0b0e; stroke-width: 4px; }
 `;
 
 const isVisibleForExport = (element: Element): boolean => {
   if (!(element instanceof HTMLElement || element instanceof SVGElement))
     return false;
-  if (element.classList.contains("save-png-button")) return false;
+  if (element.matches(".histogram-tooltip, .histogram-switch, .simulation-status"))
+    return false;
   const style = window.getComputedStyle(element);
   return (
     style.display !== "none" &&
@@ -340,6 +304,8 @@ const svgElementToImage = (
   rasterScale: number,
 ): Promise<HTMLImageElement> => {
   const clone = svgElement.cloneNode(true) as SVGSVGElement;
+  clone.querySelectorAll(".histogram-hover-highlight, .histogram-hover-paths")
+    .forEach((part) => part.remove());
   if (!clone.getAttribute("xmlns")) {
     clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   }
@@ -535,105 +501,82 @@ const renderElementToCanvas = async (
   }
 };
 
-const downloadCanvas = (canvas: HTMLCanvasElement, filename: string): void => {
-  canvas.toBlob((blob) => {
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-  }, "image/png");
-};
-
 const exportElementScreenshot = async (
   element: HTMLElement,
-  filename: string,
-  {
-    outputWidth = EXPORT_WIDTH,
-    outputHeight = EXPORT_HEIGHT,
-    paddingX = EXPORT_PADDING_X,
-    paddingY = EXPORT_PADDING_Y,
-  } = {},
-): Promise<void> => {
+  title: string,
+): Promise<Blob> => {
   await document.fonts?.ready;
 
   const rect = element.getBoundingClientRect();
   const width = Math.ceil(rect.width);
   const height = Math.ceil(rect.height);
-  if (width <= 0 || height <= 0) return;
+  if (width <= 0 || height <= 0) throw new Error("The chart has no image dimensions.");
 
-  const availableWidth = outputWidth - paddingX * 2;
-  const availableHeight = outputHeight - paddingY * 2;
+  const titleHeight = title ? 36 : 0;
+  const availableWidth = EXPORT_WIDTH - EXPORT_PADDING_X * 2;
+  const availableHeight = EXPORT_HEIGHT - EXPORT_PADDING_Y * 2;
   const fitScale = Math.min(
     availableWidth / width,
-    availableHeight / height,
+    availableHeight / (height + titleHeight),
   );
   const renderedWidth = width * fitScale;
-  const renderedHeight = height * fitScale;
-  const offsetX = (outputWidth - renderedWidth) / 2;
-  const offsetY = (outputHeight - renderedHeight) / 2;
+  const renderedHeight = (height + titleHeight) * fitScale;
+  const offsetX = (EXPORT_WIDTH - renderedWidth) / 2;
+  const offsetY = (EXPORT_HEIGHT - renderedHeight) / 2;
   // HTML text is painted separately from the DOM snapshot, so let it scale
   // with the composition at the export resolution.
   const fontScale = EXPORT_HTML_FONT_SCALE;
   const output = document.createElement("canvas");
-  output.width = outputWidth;
-  output.height = outputHeight;
+  output.width = EXPORT_WIDTH;
+  output.height = EXPORT_HEIGHT;
   const ctx = output.getContext("2d");
-  if (!ctx) return;
+  if (!ctx) throw new Error("Could not create the chart image.");
   ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, outputWidth, outputHeight);
+  ctx.fillRect(0, 0, EXPORT_WIDTH, EXPORT_HEIGHT);
   ctx.save();
   ctx.translate(offsetX, offsetY);
   ctx.scale(fitScale, fitScale);
+  if (title) {
+    ctx.fillStyle = "#e8eaed";
+    ctx.font = '500 15px "Helvetica Neue", Helvetica, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(title, width / 2, 14, width);
+    ctx.textAlign = "left";
+    ctx.translate(0, titleHeight);
+  }
   await renderElementToCanvas(ctx, element, rect, fontScale);
   ctx.restore();
-  downloadCanvas(output, filename);
+  return new Promise((resolve, reject) => {
+    output.toBlob(blob => {
+      if (blob) resolve(blob);
+      else reject(new Error("Could not encode the chart as PNG."));
+    }, "image/png");
+  });
 };
 
-const waitForLayoutPaint = (): Promise<void> =>
-  new Promise((resolve) => {
-    requestAnimationFrame(() => resolve());
-  });
+const reportExportError = (error: unknown): void => {
+  exportError.value = error instanceof Error ? error.message : "Could not export the chart.";
+};
 
-const handleSavePng = async (): Promise<void> => {
-  const isStopLoss = activeSimulatorTab.value === "stop-loss";
-  const exportRoot = isStopLoss
-    ? workspaceRef.value?.querySelector<HTMLElement>(".comparison-chart")
-    : workspaceRef.value ?? appMainRef.value;
-  if (!exportRoot || exportInProgress.value) return;
-  const appRoot = appMainRef.value;
-  const exportClass =
-    activeSimulatorTab.value === "stop-loss"
-      ? "is-exporting-stop-loss"
-      : "is-exporting-strategy";
-  appRoot?.classList.add(exportClass);
+const handleSavePng = async ({
+  onBlob,
+  onError = reportExportError,
+}: { onBlob?: (blob: Blob) => void; onError?: (error: unknown) => void } = {}): Promise<void> => {
+  const exportRoot = workspaceRef.value;
+  if (!exportRoot || exportInProgress.value) {
+    onError(new Error("No chart is available to export right now."));
+    return;
+  }
+  exportError.value = "";
   exportInProgress.value = true;
   try {
-    await waitForLayoutPaint();
-    const rect = exportRoot.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    await exportElementScreenshot(
-      exportRoot,
-      activeSimulatorTab.value === "stop-loss"
-        ? "simulator-stop-loss-comparison.png"
-        : "simulator-payoff.png",
-      isStopLoss
-        ? {
-            outputWidth: 4800,
-            outputHeight: Math.round((4800 - 96) * rect.height / rect.width) + 96,
-            paddingX: 48,
-            paddingY: 48,
-          }
-        : undefined,
-    );
+    const blob = await exportElementScreenshot(exportRoot, instrumentSummary.value);
+    if (onBlob) onBlob(blob);
+    else downloadPng(blob, "simulator-payoff.png");
   } catch (error) {
-    console.error("Failed to export simulator PNG", error);
+    onError(error);
   } finally {
-    appRoot?.classList.remove(exportClass);
     exportInProgress.value = false;
   }
 };
@@ -679,28 +622,6 @@ const guideMuPercent = computed(() =>
 const guideVolPercent = computed(() =>
   ((guideVol.value ?? pendingParams.vol) * 100).toFixed(2),
 );
-const guideRows = computed(() =>
-  new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(
-    appliedParams.rows,
-  ),
-);
-const horizonDaysLabel = computed(() => {
-  const days = Math.round(appliedParams.T * 365.25);
-  return `T+${days}d`;
-});
-const nLabelRef = ref<HTMLElement | null>(null);
-const settingsMenuRef = ref<HTMLElement | null>(null);
-const rowsSlider = ref(appliedParams.rows);
-const nPopoverOpen = ref(false);
-const nPopoverAnchor = ref<{
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-} | null>(null);
-let nPopoverHideTimer: ReturnType<typeof setTimeout> | null = null;
-let rowsApplyTimer: ReturnType<typeof setTimeout> | null = null;
-
 const clampInt = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, Math.round(value)));
 const simTimeSteps = ref(
@@ -710,13 +631,6 @@ const simTimeSteps = ref(
     TIME_STEPS_MAX,
   ),
 );
-const graphSettingsDraft = reactive({
-  timeSteps: simTimeSteps.value,
-  pathLimit: cloudPathLimit.value,
-  binsMultiplier: histBinsMultiplier.value,
-  priceScale: priceScaleMode.value,
-});
-
 const setSimTimeSteps = (value: number): void => {
   const next = clampInt(
     Math.round(value / TIME_STEPS_STEP) * TIME_STEPS_STEP,
@@ -801,150 +715,30 @@ const onSettingsFieldEnter = (event: KeyboardEvent): void => {
   (event.target as HTMLInputElement).blur();
 };
 
-const syncSettingsDraft = (): void => {
-  settingsFieldDraft.value = null;
-  Object.assign(pathModelDraft, pathModel);
-  graphSettingsDraft.timeSteps = simTimeSteps.value;
-  graphSettingsDraft.pathLimit = cloudPathLimit.value;
-  graphSettingsDraft.binsMultiplier = histBinsMultiplier.value;
-  graphSettingsDraft.priceScale = priceScaleMode.value;
-};
-
-const toggleSimSettings = (): void => {
-  if (settingsOpen.value) {
-    settingsOpen.value = false;
-    return;
-  }
-  syncSettingsDraft();
-  settingsOpen.value = true;
-};
-
-const closeSimSettings = (): void => {
-  settingsFieldDraft.value = null;
-  settingsOpen.value = false;
-};
+const instrumentEditor = ref<HTMLDetailsElement | null>(null);
 
 const handleSettingsPointerDown = (event: PointerEvent): void => {
-  if (!settingsOpen.value || !(event.target instanceof Node)) return;
-  if (settingsMenuRef.value?.contains(event.target)) return;
-  closeSimSettings();
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const editor = instrumentEditor.value;
+  if (editor?.open && !editor.contains(target) && !target.closest(".styledSelectMenu")) {
+    editor.open = false;
+  }
 };
 
 const handleSettingsKeydown = (event: KeyboardEvent): void => {
-  if (event.key === "Escape") closeSimSettings();
-};
-
-type NumericPathModelKey =
-  | "volOfVol"
-  | "correlation";
-
-const setPathModelNumber = (
-  key: NumericPathModelKey,
-  value: number,
-  min: number,
-  max: number,
-  decimals: number,
-): void => {
-  if (!Number.isFinite(value)) return;
-  pathModelDraft[key] = roundTo(clamp(value, min, max), decimals);
-};
-
-const horizonVolMovePoints = (): number =>
-  roundTo(
-    horizonVolMovePointsFromVolOfVol(
-      pathModelDraft.volOfVol,
-      appliedParams.T,
-    ),
-    1,
-  );
-
-const modelVolMovePoints = computed(() =>
-  horizonVolMovePointsFromVolOfVol(
-    marketSettings.value.profile?.variance?.sigma ?? marketSettings.value.manual?.volOfVol ?? pathModel.volOfVol,
-    appliedParams.T,
-  ).toFixed(1),
-);
-
-const modelSpotVolCorrelation = computed(() =>
-  (marketSettings.value.profile?.variance?.rho ?? marketSettings.value.manual?.correlation ?? pathModel.correlation).toFixed(2),
-);
-
-const setHorizonVolMovePoints = (movePoints: number): void => {
-  setPathModelNumber(
-    "volOfVol",
-    volOfVolFromHorizonMovePoints(movePoints, appliedParams.T),
-    0,
-    3,
-    3,
-  );
+  if (event.key !== "Escape") return;
+  settingsFieldDraft.value = null;
+  const editor = instrumentEditor.value;
+  if (editor?.open) {
+    editor.open = false;
+    editor.querySelector("summary")?.focus();
+  }
 };
 
 const resetPathModel = (): void => {
-  settingsFieldDraft.value = null;
-  Object.assign(pathModelDraft, defaultPathModelForUnderlying(underlying.value, appliedParams.T));
-};
-
-const setDraftTimeSteps = (value: number): void => {
-  if (!Number.isFinite(value)) return;
-  graphSettingsDraft.timeSteps = clampInt(
-    Math.round(value / TIME_STEPS_STEP) * TIME_STEPS_STEP,
-    TIME_STEPS_MIN,
-    TIME_STEPS_MAX,
-  );
-};
-
-const setDraftPathLimit = (value: number): void => {
-  if (!Number.isFinite(value)) return;
-  const snapped = Math.round(value / DRAWN_PATHS_STEP) * DRAWN_PATHS_STEP;
-  graphSettingsDraft.pathLimit = clampInt(
-    snapped,
-    DRAWN_PATHS_MIN,
-    Math.min(DRAWN_PATHS_MAX, appliedParams.rows),
-  );
-};
-
-const setDraftBinsMultiplier = (value: number): void => {
-  if (!Number.isFinite(value)) return;
-  graphSettingsDraft.binsMultiplier = clamp(roundTo(value, 2), 1, 2);
-};
-
-const confirmSimSettings = (): void => {
-  if (pathModelDraft.volOfVol !== pathModel.volOfVol || pathModelDraft.correlation !== pathModel.correlation) {
-    marketSettings.value = { ...marketSettings.value, profile: null, manual: {
-      ...marketSettings.value.manual, volOfVol: pathModelDraft.volOfVol, correlation: pathModelDraft.correlation,
-    } };
-  }
-  Object.assign(pathModel, pathModelDraft);
-  priceScaleMode.value = graphSettingsDraft.priceScale;
-  if (graphSettingsDraft.timeSteps !== simTimeSteps.value) {
-    setSimTimeSteps(graphSettingsDraft.timeSteps);
-  }
-  if (graphSettingsDraft.pathLimit !== cloudPathLimit.value) {
-    setCloudPathLimit(graphSettingsDraft.pathLimit);
-  }
-  if (graphSettingsDraft.binsMultiplier !== histBinsMultiplier.value) {
-    setHistBinsMultiplier(graphSettingsDraft.binsMultiplier);
-  }
-  closeSimSettings();
-};
-
-const clearNPopoverHideTimer = (): void => {
-  if (!nPopoverHideTimer) return;
-  clearTimeout(nPopoverHideTimer);
-  nPopoverHideTimer = null;
-};
-
-const scheduleNPopoverHide = (): void => {
-  clearNPopoverHideTimer();
-  nPopoverHideTimer = setTimeout(() => {
-    nPopoverOpen.value = false;
-  }, 140);
-};
-
-const clearRowsApplyTimer = (): void => {
-  if (!rowsApplyTimer) return;
-  clearTimeout(rowsApplyTimer);
-  rowsApplyTimer = null;
+  Object.assign(pathModel, defaultPathModelForUnderlying(underlying.value, appliedParams.T));
+  marketSettings.value = { ...marketSettings.value, manual: undefined, profile: null };
 };
 
 const clampRows = (value: number): number => {
@@ -958,52 +752,6 @@ const applyRowsValue = (value: number): void => {
   pendingParams.rows = next;
   appliedParams.rows = next;
   regenerate();
-};
-
-const scheduleRowsApply = (value: number): void => {
-  clearRowsApplyTimer();
-  rowsApplyTimer = setTimeout(() => {
-    applyRowsValue(value);
-  }, ROWS_DEBOUNCE_MS);
-};
-
-const setRowsFromSlider = (value: number): void => {
-  if (!Number.isFinite(value)) return;
-  const next = clampRows(value);
-  rowsSlider.value = next;
-  scheduleRowsApply(next);
-};
-
-const flushRowsFromSlider = (): void => {
-  clearRowsApplyTimer();
-  applyRowsValue(rowsSlider.value);
-};
-
-const handleNLabelEnter = (): void => {
-  if (!nLabelRef.value || !chartSectionRef.value) return;
-  const labelRect = nLabelRef.value.getBoundingClientRect();
-  const sectionRect = chartSectionRef.value.getBoundingClientRect();
-  nPopoverAnchor.value = {
-    left: labelRect.left - sectionRect.left,
-    top: labelRect.top - sectionRect.top,
-    width: labelRect.width,
-    height: labelRect.height,
-  };
-  clearNPopoverHideTimer();
-  nPopoverOpen.value = true;
-};
-
-const handleNLabelLeave = (): void => {
-  scheduleNPopoverHide();
-};
-
-const handleNPopoverMouseEnter = (): void => {
-  clearNPopoverHideTimer();
-  nPopoverOpen.value = true;
-};
-
-const handleNPopoverMouseLeave = (): void => {
-  scheduleNPopoverHide();
 };
 
 const updateGuide = (payload: { mu: number; vol: number }): void => {
@@ -1285,7 +1033,7 @@ const selectedInstruments = computed(
       .filter(Boolean) as ResolvedInstrument[],
 );
 
-const selectedInstrumentNames = computed(() =>
+const requestedInstrumentNames = computed(() =>
   Array.from(
     new Set(
       selectedInstruments.value.map((instrument) => instrument.instrument_name),
@@ -1355,7 +1103,6 @@ watch(() => appliedParams.T, (nextT, previousT) => {
   const previousDefault = defaultPathModelForUnderlying(underlying.value, previousT).volOfVol;
   const nextDefault = defaultPathModelForUnderlying(underlying.value, nextT).volOfVol;
   if (Math.abs(pathModel.volOfVol - previousDefault) < 1e-9) pathModel.volOfVol = nextDefault;
-  if (Math.abs(pathModelDraft.volOfVol - previousDefault) < 1e-9) pathModelDraft.volOfVol = nextDefault;
 });
 
 const resolvedIndexNames = computed<string[]>(() => [underlying.value]);
@@ -1366,7 +1113,6 @@ const switchUnderlying = (next: UnderlyingValue): void => {
   underlying.value = next;
   forwardController?.abort(); forwardSnapshot.value = null; marketSettings.value.profile = null; marketSettings.value.manual = undefined;
   Object.assign(pathModel, defaultPathModelForUnderlying(next, appliedParams.T));
-  Object.assign(pathModelDraft, pathModel);
   positionLegs.value = [];
   defaultTradeInitialized.value = false;
 };
@@ -1404,128 +1150,6 @@ const indexDisplay = computed(() => {
 const indexPriceLabel = computed(() => indexDisplay.value
   ? new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(indexDisplay.value.price)
   : "—",
-);
-
-type AtmExpiryInstruments = {
-  callStrikes: number[];
-  putStrikes: number[];
-  expirationTs: number;
-  strike: number;
-  callInstrumentName: string;
-  putInstrumentName: string | null;
-};
-
-const stopLossAtmExpiryInstruments = computed<AtmExpiryInstruments[]>(() => {
-  const spot = Number(indexDisplay.value?.price ?? appliedParams.s0);
-  if (!Number.isFinite(spot) || spot <= 0) return [];
-  const nowTs = Math.floor(Date.now() / 1000);
-  const activeUnderlyingPrefix = activeIndexName.value?.replace(/USD$/, "");
-  const chain = normalizedOptionInstruments.value.filter((instrument) => {
-    const expiryTs = Number(instrument.expiration_timestamp);
-    if (!Number.isFinite(expiryTs) || expiryTs <= nowTs) return false;
-    if (activeIndexName.value) {
-      if (
-        instrument.index_name &&
-        instrument.index_name !== activeIndexName.value
-      ) {
-        return false;
-      }
-      if (
-        !instrument.index_name &&
-        activeUnderlyingPrefix &&
-        !instrument.instrument_name.startsWith(`${activeUnderlyingPrefix}-`)
-      ) {
-        return false;
-      }
-    }
-    return Number.isFinite(Number(instrument.strike_price));
-  });
-
-  const byExpiry = new Map<number, ResolvedInstrument[]>();
-  for (const instrument of chain) {
-    const expiryTs = Number(instrument.expiration_timestamp);
-    const group = byExpiry.get(expiryTs) ?? [];
-    group.push(instrument);
-    byExpiry.set(expiryTs, group);
-  }
-
-  const rows: AtmExpiryInstruments[] = [];
-  for (const [expirationTs, instrumentsForExpiry] of byExpiry) {
-    const calls = instrumentsForExpiry.filter(
-      (instrument) => instrument.option_type === "call",
-    );
-    if (!calls.length) continue;
-    let atmCall = calls[0];
-    let bestDistance = Math.abs(Number(atmCall.strike_price) - spot);
-    for (let index = 1; index < calls.length; index += 1) {
-      const candidate = calls[index];
-      const distance = Math.abs(Number(candidate.strike_price) - spot);
-      if (
-        distance < bestDistance ||
-        (distance === bestDistance &&
-          Number(candidate.strike_price) < Number(atmCall.strike_price))
-      ) {
-        atmCall = candidate;
-        bestDistance = distance;
-      }
-    }
-    const strike = Number(atmCall.strike_price);
-    const matchingPut = instrumentsForExpiry.find(
-      (instrument) =>
-        instrument.option_type === "put" &&
-        Number(instrument.strike_price) === strike,
-    );
-    rows.push({
-      callStrikes: [...new Set(calls.map((instrument) => Number(instrument.strike_price)))].filter((strike) => strike > 0).sort((a, b) => a - b),
-      putStrikes: [...new Set(instrumentsForExpiry.filter((instrument) => instrument.option_type === "put").map((instrument) => Number(instrument.strike_price)))].filter((strike) => strike > 0).sort((a, b) => a - b),
-      expirationTs,
-      strike,
-      callInstrumentName: atmCall.instrument_name,
-      putInstrumentName: matchingPut?.instrument_name ?? null,
-    });
-  }
-
-  return rows.sort((left, right) => left.expirationTs - right.expirationTs);
-});
-
-const stopLossInstrumentNames = computed(() =>
-  stopLossAtmExpiryInstruments.value.flatMap((expiry) =>
-    expiry.putInstrumentName
-      ? [expiry.callInstrumentName, expiry.putInstrumentName]
-      : [expiry.callInstrumentName],
-  ),
-);
-
-const stopLossExpiryQuotes = computed<AtmOptionExpiryQuote[]>(() =>
-  stopLossAtmExpiryInstruments.value.map((expiry) => {
-    const callSnapshot = tickerByInstrument.value[expiry.callInstrumentName];
-    const putSnapshot = expiry.putInstrumentName
-      ? tickerByInstrument.value[expiry.putInstrumentName]
-      : null;
-    const fetchedAtCandidates = [
-      callSnapshot?.fetchedAt,
-      putSnapshot?.fetchedAt,
-    ].filter((value): value is number => Number.isFinite(value));
-    return {
-      ...expiry,
-      callIv: extractTickerIV(callSnapshot?.data),
-      putIv: extractTickerIV(putSnapshot?.data),
-      callMark: extractTickerMark(callSnapshot?.data),
-      putMark: extractTickerMark(putSnapshot?.data),
-      fetchedAt: fetchedAtCandidates.length
-        ? Math.min(...fetchedAtCandidates)
-        : null,
-    };
-  }),
-);
-
-const requestedInstrumentNames = computed(() =>
-  Array.from(
-    new Set([
-      ...selectedInstrumentNames.value,
-      ...stopLossInstrumentNames.value,
-    ]),
-  ),
 );
 
 const activeIndexName = computed<string | null>(
@@ -1647,62 +1271,31 @@ const optionPricingByLegId = computed<Record<string, OptionPricingInput>>(
   },
 );
 
-/**
- * ROP is meaningful for a premium-funded option position. Futures and net-credit
- * positions need a margin or max-risk denominator instead, so they intentionally
- * do not report ROP here.
- */
-const strategyNetDebit = computed<number | null>(() => {
-  if (
-    optionLegs.value.length === 0 ||
-    positionLegs.value.some((leg) => leg.kind === "future")
-  ) {
-    return null;
-  }
-
-  let netDebit = 0;
-  for (const leg of optionLegs.value) {
-    const quotedMark = optionPricingByLegId.value[leg.id]?.mark;
-    const entryPrice =
-      quotedMark != null && Number.isFinite(quotedMark)
-        ? Number(quotedMark)
-        : Number(leg.premium);
-    const qty = Number(leg.qty);
-    if (!Number.isFinite(entryPrice) || !Number.isFinite(qty) || qty <= 0) {
-      return null;
-    }
-    netDebit += (leg.side === "buy" ? 1 : -1) * qty * entryPrice;
-  }
-
-  return netDebit > 0 ? netDebit : null;
-});
+const instrumentSummary = computed(() => formatCombinationTitle(
+  optionLegs.value.flatMap((leg) => {
+    const expirationTs = optionPricingByLegId.value[leg.id]?.expirationTs;
+    return expirationTs == null ? [] : [{
+      expirationTs,
+      strike: leg.strike,
+      optionType: leg.optionType,
+      signedQty: (leg.side === "sell" ? -1 : 1) * leg.qty,
+    }];
+  }),
+  underlying.value === "BTCUSD" ? "Bitcoin" : "Ethereum",
+));
 
 const strategyStatsRow = computed(() => {
   const stats = strategyStats.value;
   if (!stats) return null;
   const breakEvens = (stats.breakEvenPrices ?? [])
-    .slice(0, 3)
+    .slice(0, 2)
     .map((price) => formatPriceWithDecimal(price));
-  const netDebit = strategyNetDebit.value;
-  const expectedRop =
-    netDebit != null && netDebit > 0 ? stats.meanPayoff / netDebit : null;
   return {
     expectedPnl: formatSignedPayoff(stats.meanPayoff),
-    expectedPnlSign: payoffSign(stats.meanPayoff),
-    expectedRop: formatSignedPercent(expectedRop),
-    expectedRopSign: payoffSign(expectedRop),
-    netDebit: netDebit == null ? null : formatPriceWithDecimal(netDebit),
     profitChance: formatProbability(stats.winRate),
     median: formatSignedPayoff(stats.medianPayoff),
-    medianSign: payoffSign(stats.medianPayoff),
-    p10: formatSignedPayoff(stats.p10Payoff),
-    p90: formatSignedPayoff(stats.p90Payoff),
-    breakEvenText:
-      breakEvens.length === 0
-        ? null
-        : breakEvens.length === 1
-          ? breakEvens[0]
-          : `${breakEvens[0]} – ${breakEvens[breakEvens.length - 1]}`,
+    lowerBreakEven: breakEvens[0] ?? null,
+    upperBreakEven: breakEvens.length > 1 ? breakEvens[breakEvens.length - 1] : null,
   };
 });
 
@@ -1752,6 +1345,21 @@ const quoteValuationTs = computed<number>(() => {
 
   // Use the oldest available quote timestamp so all inputs are valued on the same as-of clock.
   return Math.floor(Math.min(...fetchedAtMs) / 1000);
+});
+
+const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const hourFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+const chartTimeTicks = computed(() => {
+  const start = quoteValuationTs.value * 1000;
+  const duration = appliedParams.T * 365.25 * 86_400_000;
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(start + duration * index / 6);
+    const endpoint = index === 0 || index === 6;
+    if (duration < 3 * 86_400_000) {
+      return endpoint ? `${dayFormat.format(date)} ${hourFormat.format(date)}` : hourFormat.format(date);
+    }
+    return dayFormat.format(date);
+  });
 });
 
 const shortestExpiryDays = computed<number | null>(() => {
@@ -1840,7 +1448,6 @@ watch(
 watch(
   () => appliedParams.rows,
   (rows) => {
-    rowsSlider.value = rows;
     if (cloudPathLimit.value > rows) {
       cloudPathLimit.value = clampInt(rows, DRAWN_PATHS_MIN, DRAWN_PATHS_MAX);
     }
@@ -1849,8 +1456,6 @@ watch(
 );
 
 onUnmounted(() => {
-  clearNPopoverHideTimer();
-  clearRowsApplyTimer();
   document.removeEventListener("pointerdown", handleSettingsPointerDown);
   document.removeEventListener("keydown", handleSettingsKeydown);
   for (const timer of markRetryTimers.values()) {
@@ -1922,30 +1527,10 @@ watch(
 
 <template>
   <div class="settings-workspace">
-  <main ref="appMainRef" class="app-main">
+  <main class="app-main">
     <header class="top-bar">
       <div class="top-bar-content">
         <div class="wordmark">Simulator</div>
-        <div class="top-divider" aria-hidden="true"></div>
-        <nav class="simulator-tabs" aria-label="Simulator views">
-          <button
-            type="button"
-            :class="{ 'is-active': activeSimulatorTab === 'strategy' }"
-            :aria-current="activeSimulatorTab === 'strategy' ? 'page' : undefined"
-            @click="activeSimulatorTab = 'strategy'"
-          >
-            Strategy
-          </button>
-          <button
-            type="button"
-            :class="{ 'is-active': activeSimulatorTab === 'stop-loss' }"
-            :aria-current="activeSimulatorTab === 'stop-loss' ? 'page' : undefined"
-            @click="activeSimulatorTab = 'stop-loss'"
-          >
-            Stop-loss
-          </button>
-        </nav>
-        <div class="top-divider" aria-hidden="true"></div>
         <div class="underlying-toggle" role="group" aria-label="Underlying">
           <button
             v-for="opt in UNDERLYING_OPTIONS"
@@ -1958,185 +1543,39 @@ watch(
             {{ opt.label }}
           </button>
         </div>
-        <div class="top-spacer"></div>
-        <button
-          type="button"
-          class="save-png-button"
-          :disabled="exportInProgress"
-          @click="handleSavePng"
-        >
-          {{ exportInProgress ? "Saving..." : "Save PNG" }}
-        </button>
-        <a
-          v-if="thalexUrl && activeSimulatorTab === 'strategy'"
-          :href="thalexUrl"
-          class="trade-thalex-button"
-          target="_blank"
-          rel="noopener"
-        >
-          Trade on Thalex
-        </a>
-        <div ref="settingsMenuRef" class="top-settings-wrap">
-          <button
-            type="button"
-            class="top-settings-button"
-            title="Simulation settings"
-            aria-label="Simulation settings"
-            aria-haspopup="dialog"
-            :aria-expanded="settingsOpen"
-            @click="toggleSimSettings"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="12" cy="12" r="3"></circle>
-              <path
-                d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.09a2 2 0 0 1 1 1.73v.51a2 2 0 0 1-1 1.73l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.73v-.51a2 2 0 0 1 1-1.73l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
-              ></path>
-            </svg>
-          </button>
-          <section
-            v-if="settingsOpen"
-            class="sim-settings-popover"
-            role="dialog"
-            aria-label="Simulation settings"
-          >
-            <header class="settings-popover-header">
-              <div>
-                <strong>Simulation settings</strong>
-                <small>Path dynamics and graph rendering</small>
-              </div>
-              <button
-                type="button"
-                class="settings-reset"
-                @click="resetPathModel"
-              >
-                Reset model
-              </button>
-            </header>
-
-            <div class="settings-section">
-              <div class="settings-section-heading">
-                <span>Path model</span>
-                <small>RV is the only volatility level</small>
-              </div>
-              <div class="path-model-toggle" role="group" aria-label="Path model">
-                <button
-                  type="button"
-                  class="has-settings-tooltip"
-                  :data-tooltip="SETTINGS_TOOLTIPS.constantVol"
-                  :aria-description="SETTINGS_TOOLTIPS.constantVol"
-                  :class="{ 'is-active': pathModelDraft.kind === 'gbm' }"
-                  :aria-pressed="pathModelDraft.kind === 'gbm'"
-                  @click="pathModelDraft.kind = 'gbm'"
-                >
-                  Constant vol
-                </button>
-                <button
-                  type="button"
-                  class="has-settings-tooltip"
-                  :data-tooltip="SETTINGS_TOOLTIPS.stochasticVol"
-                  :aria-description="SETTINGS_TOOLTIPS.stochasticVol"
-                  :class="{ 'is-active': pathModelDraft.kind === 'bates' }"
-                  :aria-pressed="pathModelDraft.kind === 'bates'"
-                  @click="pathModelDraft.kind = 'bates'"
-                >
-                  Stochastic vol
-                </button>
-              </div>
-              <p class="settings-model-note">
-                Manual dynamics use the entered vol-of-vol and realized correlation.
-                Historical estimates in Market assumptions supply the full fitted variance process, including mean reversion.
-                RV or the live forward curve sets the variance budget.
-              </p>
-
-              <div
-                class="settings-fields"
-                :class="{ 'is-disabled': pathModelDraft.kind !== 'bates' }"
-              >
-                <label
-                  class="sim-settings-row has-settings-tooltip"
-                  :data-tooltip="SETTINGS_TOOLTIPS.volOfVol"
-                >
-                  <span>1σ vol move</span>
-                  <span class="settings-input-unit">
-                    <input
-                      class="sim-settings-input"
-                      type="text"
-                      inputmode="decimal"
-                      autocomplete="off"
-                      spellcheck="false"
-                      :disabled="pathModelDraft.kind !== 'bates'"
-                      :aria-description="SETTINGS_TOOLTIPS.volOfVol"
-                      :value="
-                        settingsFieldValue('volOfVol', horizonVolMovePoints())
-                      "
-                      @focus="beginSettingsFieldEdit('volOfVol', $event)"
-                      @input="
-                        updateSettingsFieldDraft(
-                          'volOfVol',
-                          ($event.target as HTMLInputElement).value,
-                        )
-                      "
-                      @blur="
-                        commitSettingsField(
-                          'volOfVol',
-                          setHorizonVolMovePoints,
-                        )
-                      "
-                      @keydown.enter="onSettingsFieldEnter"
-                    />
-                    <i>pts</i>
-                  </span>
-                </label>
-                <label
-                  class="sim-settings-row has-settings-tooltip"
-                  :data-tooltip="SETTINGS_TOOLTIPS.correlation"
-                >
-                  <span>
-                    Spot / vol corr. <i>ρ</i>
-                  </span>
-                  <input
-                    class="sim-settings-input"
-                    type="text"
-                    inputmode="decimal"
-                    autocomplete="off"
-                    spellcheck="false"
-                    :disabled="pathModelDraft.kind !== 'bates'"
-                    :aria-description="SETTINGS_TOOLTIPS.correlation"
-                    :value="
-                      settingsFieldValue(
-                        'correlation',
-                        pathModelDraft.correlation,
-                      )
-                    "
-                    @focus="beginSettingsFieldEdit('correlation', $event)"
-                    @input="
-                      updateSettingsFieldDraft(
-                        'correlation',
-                        ($event.target as HTMLInputElement).value,
-                      )
-                    "
-                    @blur="
-                      commitSettingsField('correlation', (n) =>
-                        setPathModelNumber('correlation', n, -0.99, 0.99, 3),
-                      )
-                    "
-                    @keydown.enter="onSettingsFieldEnter"
-                  />
-                </label>
-              </div>
-            </div>
-
+        <details ref="instrumentEditor" class="instrument-dropdown">
+          <summary :title="instrumentSummary">
+            <span>{{ instrumentSummary }}</span>
+          </summary>
+          <section class="instrument-editor" aria-label="Edit position">
+            <PositionBuilder
+              v-model:legs="positionLegs"
+              :spot="appliedParams.s0"
+              :vol="appliedParams.vol"
+              :T="appliedParams.T"
+              :instruments="instruments"
+              :tickerByInstrument="tickerByInstrument"
+              :indexName="activeIndexName"
+              :show-index-summary="false"
+              :show-combination-title="false"
+              :indexPrice="indexDisplay?.price ?? null"
+              :indexFetchedAt="activeIndexSnapshot?.fetchedAt ?? null"
+            />
+          </section>
+        </details>
+        <div class="strategy-configure">
+          <SettingsSidePanel target="#simulator-settings-dock" title="Simulation settings">
+            <MarketAssumptions v-model="marketSettings" :asset="underlying.slice(0, 3)" :forward-available="true" :show-heading="false" :manual-defaults="effectiveMarketModel.manual">
+              <template v-if="marketSettings.shape === 'forward'">
+                <button class="market-action" type="button" :disabled="forwardLoading" @click="refreshForwardCurve">{{ forwardLoading ? 'Loading live curve…' : 'Refresh live curve' }}</button>
+                <p v-if="forwardSnapshot">Captured {{ new Date(forwardSnapshot.asOf * 1000).toISOString() }} · {{ forwardSnapshot.nodes.length }} expiries.</p>
+                <p v-if="forwardError" role="alert">{{ forwardError }}</p>
+              </template>
+            </MarketAssumptions>
+            <button type="button" class="market-action" @click="resetPathModel">Reset path model</button>
             <div class="settings-section settings-section--graph">
               <div class="settings-section-heading">
-                <span>Graph</span>
+                <span>Simulation and display</span>
               </div>
               <div class="settings-fields">
                 <div class="sim-settings-row">
@@ -2146,13 +1585,28 @@ watch(
                       v-for="mode in (['linear', 'log'] as const)"
                       :key="mode"
                       type="button"
-                      :class="{ 'is-active': graphSettingsDraft.priceScale === mode }"
-                      :aria-pressed="graphSettingsDraft.priceScale === mode"
+                      :class="{ 'is-active': priceScaleMode === mode }"
+                      :aria-pressed="priceScaleMode === mode"
                       :title="mode === 'log' ? 'Equal percentage moves take equal vertical space' : 'Equal dollar moves take equal vertical space'"
-                      @click="graphSettingsDraft.priceScale = mode"
+                      @click="priceScaleMode = mode"
                     >{{ mode === 'log' ? 'Log' : 'Linear' }}</button>
                   </div>
                 </div>
+                <label class="sim-settings-row has-settings-tooltip" :data-tooltip="SETTINGS_TOOLTIPS.rows">
+                  <span>Simulated paths</span>
+                  <input
+                    class="sim-settings-input"
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    :aria-description="SETTINGS_TOOLTIPS.rows"
+                    :value="settingsFieldValue('rows', appliedParams.rows)"
+                    @focus="beginSettingsFieldEdit('rows', $event)"
+                    @input="updateSettingsFieldDraft('rows', ($event.target as HTMLInputElement).value)"
+                    @blur="commitSettingsField('rows', applyRowsValue)"
+                    @keydown.enter="onSettingsFieldEnter"
+                  />
+                </label>
                 <label
                   class="sim-settings-row has-settings-tooltip"
                   :data-tooltip="SETTINGS_TOOLTIPS.timeSteps"
@@ -2168,7 +1622,7 @@ watch(
                     :value="
                       settingsFieldValue(
                         'timeSteps',
-                        graphSettingsDraft.timeSteps,
+                        simTimeSteps,
                       )
                     "
                     @focus="beginSettingsFieldEdit('timeSteps', $event)"
@@ -2179,7 +1633,7 @@ watch(
                       )
                     "
                     @blur="
-                      commitSettingsField('timeSteps', setDraftTimeSteps)
+                      commitSettingsField('timeSteps', setSimTimeSteps)
                     "
                     @keydown.enter="onSettingsFieldEnter"
                   />
@@ -2199,7 +1653,7 @@ watch(
                     :value="
                       settingsFieldValue(
                         'pathLimit',
-                        graphSettingsDraft.pathLimit,
+                        cloudPathLimit,
                       )
                     "
                     @focus="beginSettingsFieldEdit('pathLimit', $event)"
@@ -2210,7 +1664,7 @@ watch(
                       )
                     "
                     @blur="
-                      commitSettingsField('pathLimit', setDraftPathLimit)
+                      commitSettingsField('pathLimit', setCloudPathLimit)
                     "
                     @keydown.enter="onSettingsFieldEnter"
                   />
@@ -2232,7 +1686,7 @@ watch(
                       :value="
                         settingsFieldValue(
                           'binsMultiplier',
-                          graphSettingsDraft.binsMultiplier,
+                          histBinsMultiplier,
                         )
                       "
                       @focus="beginSettingsFieldEdit('binsMultiplier', $event)"
@@ -2245,7 +1699,7 @@ watch(
                       @blur="
                         commitSettingsField(
                           'binsMultiplier',
-                          setDraftBinsMultiplier,
+                          setHistBinsMultiplier,
                         )
                       "
                       @keydown.enter="onSettingsFieldEnter"
@@ -2254,316 +1708,175 @@ watch(
                 </label>
               </div>
             </div>
-            <footer class="settings-actions">
-              <button
-                type="button"
-                class="settings-action settings-action--cancel"
-                @click="closeSimSettings"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                class="settings-action settings-action--confirm"
-                @click="confirmSimSettings"
-              >
-                Confirm changes
-              </button>
-            </footer>
-          </section>
+            <button class="market-action scenario-export" type="button" @click="exportScenario">Export scenario settings</button>
+          </SettingsSidePanel>
         </div>
+        <div class="chart-export-actions">
+          <button
+            class="chart-export-button"
+            type="button"
+            :disabled="exportInProgress"
+            :title="exportError || 'Download screenshot as PNG'"
+            aria-label="Download PNG"
+            @click="handleSavePng()"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12M8 11l4 4 4-4M5 20h14" />
+            </svg>
+          </button>
+          <CopyChartButton class="chart-export-button" :disabled="exportInProgress" :render-png="handleSavePng" @error="reportExportError" />
+          <span v-if="exportError" class="chart-export-error" role="status">{{ exportError }}</span>
+        </div>
+        <a
+          v-if="thalexUrl"
+          :href="thalexUrl"
+          class="trade-thalex-button"
+          target="_blank"
+          rel="noopener"
+        >
+          Trade on Thalex
+        </a>
       </div>
     </header>
 
-    <div
-      ref="workspaceRef"
-      class="workspace-container"
-      :class="{
-        'workspace-container--stop-loss': activeSimulatorTab === 'stop-loss',
-      }"
-    >
-      <div v-if="activeSimulatorTab === 'strategy'" class="simulation-main" :style="strategyChartInsets">
-        <aside class="metrics-column" aria-label="Strategy outcome summary">
-            <div v-if="strategyStatsRow" class="outcome-summary">
-              <div class="outcome-metric outcome-metric--primary">
-                <span class="outcome-label">Expected P&amp;L</span>
-                <span
-                  class="outcome-value"
-                  :class="`is-${strategyStatsRow.expectedPnlSign}`"
-                >{{ strategyStatsRow.expectedPnl }}</span>
-              </div>
-              <div
-                v-if="strategyStatsRow.netDebit"
-                class="outcome-metric"
-                title="Expected P&amp;L divided by the net option premium paid"
-              >
-                <span class="outcome-label">Expected ROP</span>
-                <span
-                  class="outcome-value"
-                  :class="`is-${strategyStatsRow.expectedRopSign}`"
-                >{{ strategyStatsRow.expectedRop }}</span>
-              </div>
-              <div class="outcome-metric">
-                <span class="outcome-label">Chance of profit</span>
-                <span class="outcome-value">{{
-                  strategyStatsRow.profitChance
-                }}</span>
-              </div>
-              <div class="outcome-metric outcome-metric--range">
-                <span class="outcome-label">P10–P90 outcome</span>
-                <span class="outcome-range">
-                  {{ strategyStatsRow.p10 }} | {{ strategyStatsRow.p90 }}
-                </span>
-              </div>
-            </div>
-            <div v-if="strategyStatsRow" class="chart-stats-row">
-              <span class="chart-stats-item">
-                <span class="chart-stats-label">Median</span>
-                <span
-                  class="chart-stats-value"
-                  :class="`is-${strategyStatsRow.medianSign}`"
-                >{{ strategyStatsRow.median }}</span>
-              </span>
-              <span
-                v-if="strategyStatsRow.breakEvenText"
-                class="chart-stats-item"
-              >
-                <span class="chart-stats-label">Break-even</span>
-                <span class="chart-stats-value">{{
-                  strategyStatsRow.breakEvenText
-                }}</span>
-              </span>
-            </div>
-        </aside>
+    <div ref="workspaceRef" class="workspace-container">
+      <div class="simulation-main" :style="strategyChartLayout">
+        <div class="simulation-frame">
+          <div class="histogram-switch" role="group" aria-label="Distribution view">
+            <button
+              v-for="option in histogramOptions"
+              :key="option.value"
+              type="button"
+              :aria-label="option.description"
+              :title="option.description"
+              :aria-pressed="histogramMode === option.value"
+              @click="histogramMode = option.value"
+            >{{ option.label }}</button>
+          </div>
 
-        <div class="simulator-column">
-          <section class="builder-section">
-            <PositionBuilder
-              v-model:legs="positionLegs"
-              :spot="appliedParams.s0"
-              :vol="appliedParams.vol"
-              :T="appliedParams.T"
-              :instruments="instruments"
-              :tickerByInstrument="tickerByInstrument"
-              :indexName="activeIndexName"
-              :show-index-summary="false"
-              :indexPrice="indexDisplay?.price ?? null"
-              :indexFetchedAt="activeIndexSnapshot?.fetchedAt ?? null"
+          <div class="chart-inputs" role="group" aria-label="Simulation inputs" :style="{ '--chart-origin-y': `${chartOriginY}%` }">
+            <label class="chart-meta-assumption chart-drift">
+              <span class="chart-meta-key">Drift</span>
+              <span class="chart-meta-edit-value">
+                <input
+                  class="chart-meta-input"
+                  type="number"
+                  :min="driftBounds.min * 100"
+                  :max="driftBounds.max * 100"
+                  step="0.1"
+                  :value="guideMuPercent"
+                  aria-label="Annual drift percentage"
+                  @focus="selectNumericInput"
+                  @change="
+                    setMuPercentFromInput(
+                      Number(($event.target as HTMLInputElement).value),
+                    )
+                  "
+                  @keydown.enter="
+                    ($event.currentTarget as HTMLInputElement).blur()
+                  "
+                />
+                <span class="chart-meta-unit">%</span>
+              </span>
+            </label>
+            <span class="chart-meta-index">
+              <span class="chart-meta-key" :title="activeIndexName ?? underlying">Index</span>
+              <span class="chart-meta-value">{{ indexPriceLabel }}</span>
+            </span>
+            <label class="chart-meta-assumption chart-volatility">
+              <span class="chart-meta-key">Volatility</span>
+              <span class="chart-meta-edit-value">
+                <input
+                  class="chart-meta-input"
+                  type="number"
+                  :min="volBounds.min * 100"
+                  :max="volBounds.max * 100"
+                  step="0.1"
+                  :value="guideVolPercent"
+                  aria-label="Annual volatility percentage"
+                  @focus="selectNumericInput"
+                  @change="
+                    setVolPercentFromInput(
+                      Number(($event.target as HTMLInputElement).value),
+                    )
+                  "
+                  @keydown.enter="
+                    ($event.currentTarget as HTMLInputElement).blur()
+                  "
+                />
+                <span class="chart-meta-unit">%</span>
+              </span>
+            </label>
+          </div>
+
+          <section class="chart-section">
+            <CloudChart
+              v-if="strategySimulationReady"
+              :market-model="effectiveMarketModel"
+              :forward-nodes="forwardSnapshot?.nodes"
+              :priceScale="priceScaleMode"
+              :seed="seed"
+              :params="appliedParams"
+              :pathModel="pathModel"
+              :valuationTs="quoteValuationTs"
+              :samplePathLimit="cloudPathLimit"
+              :muMin="driftBounds.min"
+              :muMax="driftBounds.max"
+              :volMin="volBounds.min"
+              :volMax="volBounds.max"
+              :hist-mode="histogramMode"
+              :histogramOpacity="0.9"
+              :colorMin="colorMinPercent / 100"
+              :colorMax="colorMaxPercent / 100"
+              :histBinsMultiplier="histBinsMultiplier"
+              :legs="positionLegs"
+              :optionPricingByLegId="optionPricingByLegId"
+              @set-mu="setMuFromChart"
+              @set-vol="setVolFromChart"
+              @guide-update="updateGuide"
+              @origin-y="chartOriginY = $event"
+              @simulation-start="strategyRunning = true; strategyError = ''"
+              @simulation-error="strategyError = $event; strategyRunning = false"
+              @stats-update="strategyStats = $event; strategyRunning = false"
             />
-          </section>
-
-          <div class="sim-market-settings">
-            <SettingsSidePanel target="#simulator-settings-dock" title="Market assumptions">
-              <MarketAssumptions v-model="marketSettings" :asset="underlying.slice(0, 3)" :forward-available="true" :manual-defaults="effectiveMarketModel.manual">
-                <template v-if="marketSettings.shape === 'forward'">
-                  <button type="button" :disabled="forwardLoading" @click="refreshForwardCurve">{{ forwardLoading ? 'Loading live curve…' : 'Refresh live curve' }}</button>
-                  <p v-if="forwardSnapshot">Captured {{ new Date(forwardSnapshot.asOf * 1000).toISOString() }} · {{ forwardSnapshot.nodes.length }} expiries.</p>
-                  <p v-if="forwardError" role="alert">{{ forwardError }}</p>
-                </template>
-              </MarketAssumptions>
-              <button class="scenario-export" type="button" @click="exportScenario">Export scenario settings</button>
-            </SettingsSidePanel>
-            <span v-if="strategyError" class="simulation-status" role="alert">{{ strategyError }}</span>
-            <span v-else-if="strategyRunning" class="simulation-status" role="status">Updating simulation…</span>
-          </div>
-
-          <section ref="chartSectionRef" class="chart-section">
-
-          <div class="chart-header">
-            <div class="chart-detail-row">
-              <div class="chart-meta">
-                <span class="chart-meta-index">
-                  <span class="chart-meta-key">{{ activeIndexName ?? underlying }}</span>
-                  <span class="chart-meta-value">{{ indexPriceLabel }}</span>
-                </span>
-                <label class="chart-meta-assumption">
-                  <span class="chart-meta-key">Drift</span>
-                  <input
-                    class="chart-meta-input"
-                    type="number"
-                    :min="driftBounds.min * 100"
-                    :max="driftBounds.max * 100"
-                    step="0.1"
-                    :value="guideMuPercent"
-                    aria-label="Annual drift percentage"
-                    @focus="selectNumericInput"
-                    @change="
-                      setMuPercentFromInput(
-                        Number(($event.target as HTMLInputElement).value),
-                      )
-                    "
-                    @keydown.enter="
-                      ($event.currentTarget as HTMLInputElement).blur()
-                    "
-                  />
-                  <span class="chart-meta-unit">%</span>
-                </label>
-                <label class="chart-meta-assumption">
-                  <span class="chart-meta-key">Volatility</span>
-                  <input
-                    class="chart-meta-input"
-                    type="number"
-                    :min="volBounds.min * 100"
-                    :max="volBounds.max * 100"
-                    step="0.1"
-                    :value="guideVolPercent"
-                    aria-label="Annual volatility percentage"
-                    @focus="selectNumericInput"
-                    @change="
-                      setVolPercentFromInput(
-                        Number(($event.target as HTMLInputElement).value),
-                      )
-                    "
-                    @keydown.enter="
-                      ($event.currentTarget as HTMLInputElement).blur()
-                    "
-                  />
-                  <span class="chart-meta-unit">%</span>
-                </label>
-                <span
-                  ref="nLabelRef"
-                  class="chart-meta-n"
-                  @pointerenter="handleNLabelEnter"
-                  @pointerleave="handleNLabelLeave"
-                >
-                  <span class="chart-meta-key">Paths <i>n</i></span>
-                  <span class="chart-meta-value">{{ guideRows }}</span>
-                </span>
-                <span
-                  class="chart-meta-setting has-settings-tooltip"
-                  :class="{ 'is-inactive': pathModel.kind !== 'bates' }"
-                  :data-tooltip="MODEL_METRIC_TOOLTIPS.volOfVol"
-                  :aria-description="MODEL_METRIC_TOOLTIPS.volOfVol"
-                  tabindex="0"
-                >
-                  <span class="chart-meta-key">Vol-of-vol</span>
-                  <span class="chart-meta-value">
-                    1σ {{ modelVolMovePoints }} pts
-                  </span>
-                </span>
-                <span
-                  class="chart-meta-setting has-settings-tooltip"
-                  :class="{ 'is-inactive': pathModel.kind !== 'bates' }"
-                  :data-tooltip="MODEL_METRIC_TOOLTIPS.correlation"
-                  :aria-description="MODEL_METRIC_TOOLTIPS.correlation"
-                  tabindex="0"
-                >
-                  <span class="chart-meta-key">Spot/vol <i>ρ</i></span>
-                  <span class="chart-meta-value">
-                    {{ modelSpotVolCorrelation }}
-                  </span>
-                </span>
-                <span class="chart-horizon-label">
-                  Horizon <i>{{ horizonDaysLabel }}</i>
-                </span>
-              </div>
+            <div v-else class="strategy-chart-loading">
+              Loading selected option quotes…
             </div>
-          </div>
-      <div
-        v-if="nPopoverOpen && nPopoverAnchor"
-        class="rows-popover"
-        :style="{
-          left: `${nPopoverAnchor.left + nPopoverAnchor.width / 2}px`,
-          top: `${nPopoverAnchor.top + nPopoverAnchor.height}px`,
-        }"
-        @mouseenter="handleNPopoverMouseEnter"
-        @mouseleave="handleNPopoverMouseLeave"
-      >
-        <div class="rows-popover-head">
-          <span class="rows-popover-label">Number of paths:</span>
-          <span class="rows-popover-value">{{ guideRows }}</span>
-        </div>
-        <input
-          class="rows-popover-slider"
-          type="range"
-          :min="ROWS_MIN"
-          :max="ROWS_MAX"
-          :step="ROWS_STEP"
-          :value="rowsSlider"
-          @input="
-            setRowsFromSlider(Number(($event.target as HTMLInputElement).value))
-          "
-          @change="flushRowsFromSlider"
-        />
-        <div class="rows-popover-scale">
-          <span>{{ ROWS_MIN }}</span>
-          <span>{{ ROWS_MAX }}</span>
-        </div>
-      </div>
-
-          <CloudChart
-        v-if="strategySimulationReady"
-        :market-model="effectiveMarketModel"
-        :forward-nodes="forwardSnapshot?.nodes"
-        :priceScale="priceScaleMode"
-        :seed="seed"
-        :params="appliedParams"
-        :pathModel="pathModel"
-        :valuationTs="quoteValuationTs"
-        :samplePathLimit="cloudPathLimit"
-        :muMin="driftBounds.min"
-        :muMax="driftBounds.max"
-        :volMin="volBounds.min"
-        :volMax="volBounds.max"
-        :histogramOpacity="0.9"
-        :colorMin="colorMinPercent / 100"
-        :colorMax="colorMaxPercent / 100"
-        :histBinsMultiplier="histBinsMultiplier"
-        :legs="positionLegs"
-        :optionPricingByLegId="optionPricingByLegId"
-        @set-mu="setMuFromChart"
-        @set-vol="setVolFromChart"
-        @guide-update="updateGuide"
-        @simulation-start="strategyRunning = true; strategyError = ''"
-        @simulation-error="strategyError = $event; strategyRunning = false"
-        @stats-update="strategyStats = $event; strategyRunning = false"
-          />
-          <div v-else class="strategy-chart-loading">
-            Loading selected option quotes…
-          </div>
-          <div class="histogram-legend" aria-label="Histogram label legend">
-            <span class="histogram-legend-title">Histogram labels</span>
-            <span class="histogram-legend-item">
-              <span class="histogram-legend-mark histogram-legend-mark--axis"></span>
-              Left: terminal-price frequency
-            </span>
-            <span class="histogram-legend-item">
-              <span class="histogram-legend-mark histogram-legend-mark--average"></span>
-              Right: median PnL per price bin
-            </span>
-            <span class="histogram-legend-item"
-              title="Payoff gaps between sampled price bins are interpolated for display only; statistics use actual samples.">
-              Gaps interpolated
-            </span>
-            <span class="histogram-legend-item"
-              title="Average P&L across all simulated paths, marked where the payoff histogram equals that value. If there are multiple crossings, the one nearest the mean terminal price is used.">
-              <span class="histogram-legend-mark histogram-legend-mark--cumulative"></span>
-              Average payoff
-            </span>
-            <span class="histogram-legend-item">
-              <span class="histogram-legend-mark histogram-legend-mark--break-even"></span>
-              Shaded: break-even prices
-            </span>
-          </div>
           </section>
+
+          <dl v-if="strategyStatsRow" class="headline-metrics" aria-label="Strategy outcome summary">
+            <div class="headline-metric">
+              <dt>Chance of profit</dt>
+              <dd>{{ strategyStatsRow.profitChance }}</dd>
+            </div>
+            <div v-if="strategyStatsRow.upperBreakEven" class="headline-metric headline-metric--break-even">
+              <dt>Upper break-even</dt>
+              <dd>{{ strategyStatsRow.upperBreakEven }}</dd>
+            </div>
+            <div class="headline-metric headline-metric--expected">
+              <dt>Expected P&amp;L</dt>
+              <dd>{{ strategyStatsRow.expectedPnl }}</dd>
+            </div>
+            <div class="headline-metric">
+              <dt>Median</dt>
+              <dd>{{ strategyStatsRow.median }}</dd>
+            </div>
+            <div v-if="strategyStatsRow.lowerBreakEven" class="headline-metric headline-metric--break-even">
+              <dt>{{ strategyStatsRow.upperBreakEven ? 'Lower break-even' : 'Break-even' }}</dt>
+              <dd>{{ strategyStatsRow.lowerBreakEven }}</dd>
+            </div>
+          </dl>
+
+          <ol v-if="strategySimulationReady" class="chart-time-axis" aria-label="Simulation timeline (UTC)">
+            <li v-for="(label, index) in chartTimeTicks" :key="index">{{ label }}</li>
+          </ol>
         </div>
+
+        <p v-if="strategyError" class="simulation-status" role="alert">{{ strategyError }}</p>
+        <p v-else-if="strategyRunning" class="simulation-status" role="status">Updating simulation…</p>
+
       </div>
-      <StopLossSimulator
-        v-else
-        :key="underlying"
-        :seed="seed"
-        :params="appliedParams"
-        :pathModel="pathModel"
-        :valuationTs="quoteValuationTs"
-        :samplePathLimit="cloudPathLimit"
-        :colorMin="colorMinPercent / 100"
-        :colorMax="colorMaxPercent / 100"
-        :histBinsMultiplier="histBinsMultiplier"
-        :expiryQuotes="stopLossExpiryQuotes"
-        @set-mu="setMuFromChart"
-        @set-vol="setVolFromChart"
-        @resimulate="regenerate"
-      />
     </div>
   </main>
   <div id="simulator-settings-dock" class="settings-dock"></div>
@@ -2571,11 +1884,11 @@ watch(
 </template>
 
 <style scoped>
-.sim-market-settings { grid-area: assumptions; display: flex; align-items: center; gap: 4px; min-width: 0; margin: 0; padding: 4px var(--chart-content-right) 8px var(--chart-content-left); font-size: 12px; }
-.simulation-status { margin-left: 8px; color: #999; font-size: 11px; }
-.scenario-export { color: #bbb; background: transparent; border: 1px solid #333; border-radius: 4px; padding: 7px; margin: 12px 0 0; cursor: pointer; font: inherit; }
-.app-main.is-exporting-strategy .sim-market-settings { display: none; }
-.sim-market-settings p { color: #999; line-height: 1.6; }
+.simulation-status { color: #999; font-size: 11px; }
+.market-action { color: #d3d5da; background: transparent; border: 0; padding: 3px 0; cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.market-action:hover:not(:disabled) { color: #fff; }
+.market-action:disabled { opacity: 0.6; cursor: default; }
+.scenario-export { margin-top: 12px; }
 :global(:root) {
   --color-bg: #0a0b0e;
   --color-surface: #131316;
@@ -2604,14 +1917,15 @@ watch(
   container-type: inline-size;
   container-name: simulator-workspace;
   /* One centered workspace for the editor and the complete chart group. */
-  --workspace-max-width: 1976px;
+  --workspace-max-width: 2200px;
   --text-primary: var(--color-text);
   --text-muted: var(--color-text-muted);
   display: flex;
   flex-direction: column;
   gap: 0;
   width: 100%;
-  min-height: 100vh;
+  height: 100dvh;
+  min-height: 0;
   background: var(--color-bg);
   font-family:
     "Helvetica Neue",
@@ -2622,79 +1936,6 @@ watch(
 
 .app-main :deep(:focus-visible) {
   outline: none;
-}
-
-.app-main.is-exporting-stop-loss :deep(.histogram-tooltip) {
-  display: none !important;
-}
-
-.app-main.is-exporting-strategy .workspace-container {
-  box-sizing: border-box;
-  width: 1504px;
-  max-width: 1504px;
-  padding-right: 24px;
-  padding-left: 24px;
-}
-
-.app-main.is-exporting-strategy .simulation-main {
-  grid-template-columns: 190px minmax(0, 1fr);
-}
-
-.app-main.is-exporting-strategy .metrics-column,
-.app-main.is-exporting-strategy .outcome-summary,
-.app-main.is-exporting-strategy .chart-stats-row {
-  gap: 22px;
-}
-
-.app-main.is-exporting-strategy .outcome-value,
-.app-main.is-exporting-strategy .outcome-range,
-.app-main.is-exporting-strategy .chart-stats-value {
-  font-size: 24px;
-}
-
-.app-main.is-exporting-strategy .chart-meta {
-  gap: 16px;
-  font-size: 13px;
-}
-
-.app-main.is-exporting-strategy .chart-meta-key,
-.app-main.is-exporting-strategy .chart-horizon-label {
-  font-size: 12px;
-}
-
-.app-main.is-exporting-strategy .chart-meta-input {
-  width: 52px;
-}
-
-.app-main.is-exporting-strategy .builder-section :deep(.index-summary) {
-  font-size: 14px;
-}
-
-.app-main.is-exporting-strategy .builder-section :deep(.index-label),
-.app-main.is-exporting-strategy .builder-section :deep(.field-header) {
-  font-size: 12px;
-}
-
-.app-main.is-exporting-strategy .builder-section :deep(.tte-cell) {
-  font-size: 12px;
-}
-
-.app-main.is-exporting-strategy .builder-section :deep(.side-pill),
-.app-main.is-exporting-strategy .builder-section :deep(.qty-input),
-.app-main.is-exporting-strategy .builder-section :deep(.type-pill),
-.app-main.is-exporting-strategy
-  .builder-section
-  :deep(.styled-select-trigger) {
-  font-size: 14px;
-}
-
-.app-main.is-exporting-strategy .histogram-legend {
-  gap: 18px;
-  font-size: 10px;
-}
-
-.app-main.is-exporting-strategy .histogram-legend-title {
-  font-size: 9px;
 }
 
 :deep(input),
@@ -2716,12 +1957,70 @@ watch(
   box-shadow: none;
 }
 
-.builder-section {
-  box-sizing: border-box;
-  grid-area: selector;
-  width: 100%;
+.instrument-dropdown {
+  flex: 1;
   min-width: 0;
-  padding: 16px var(--chart-content-right) 8px var(--chart-content-left);
+}
+
+.instrument-dropdown > summary {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding-inline: 5px;
+  color: #e8eaed;
+  cursor: pointer;
+  list-style: none;
+}
+
+.instrument-dropdown > summary::-webkit-details-marker {
+  display: none;
+}
+
+.instrument-dropdown > summary > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.instrument-dropdown > summary::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid #898e97;
+  border-bottom: 1px solid #898e97;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.instrument-dropdown[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.instrument-dropdown > summary:focus-visible {
+  outline: 1px solid #898e97;
+  outline-offset: 3px;
+}
+
+.instrument-editor {
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline: max(16px, calc((100% - 1180px) / 2));
+  z-index: 1;
+  padding: 0 12px;
+  max-height: min(460px, 62dvh);
+  overflow: auto;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  background: #131316;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
+}
+
+.strategy-configure {
+  flex: none;
 }
 
 .top-bar {
@@ -2748,53 +2047,16 @@ watch(
   width: 100%;
   max-width: var(--workspace-max-width);
   margin: 0 auto;
-  padding: 0 36px 28px 28px;
-}
-
-.workspace-container--stop-loss {
-  box-sizing: border-box;
-  max-width: 2200px;
-  padding-right: clamp(20px, 2vw, 40px);
-  padding-left: clamp(20px, 2vw, 40px);
+  padding: 0 clamp(16px, 1.7vw, 36px) 16px;
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
 
 .wordmark {
   font-size: 14px;
   font-weight: 600;
   color: var(--color-text);
-}
-
-.top-divider {
-  display: none;
-}
-
-.top-spacer {
-  flex: 1;
-}
-
-.simulator-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.simulator-tabs button {
-  height: var(--top-control-height);
-  padding: 0 11px;
-  border-radius: 7px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.simulator-tabs button:hover:not(.is-active) {
-  color: var(--color-text);
-  background: rgba(255, 255, 255, 0.035);
-}
-
-.simulator-tabs button.is-active {
-  color: var(--color-text);
-  background: var(--color-surface);
 }
 
 .underlying-toggle {
@@ -2862,142 +2124,186 @@ watch(
 }
 
 .simulation-main {
+  --chart-label-color: #898e97;
+  --chart-label-size: 11px;
+  container-type: size;
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.simulation-frame {
+  --input-rail-width: clamp(64px, 6cqw, 94px);
+  --outcome-rail-width: clamp(96px, 8cqw, 116px);
+  --frame-top: clamp(14px, 2.4vh, 30px);
+  --frame-row-gap: 4px;
+  --distribution-row-height: 28px;
+  --timeline-row-height: 25px;
+  --available-chart-height: max(180px, 100cqh - var(--frame-top) - var(--distribution-row-height) - var(--timeline-row-height) - 2 * var(--frame-row-gap));
   display: grid;
-  grid-template-columns: 170px minmax(0, 1fr);
+  flex: none;
+  width: 100%;
+  max-width: calc(var(--available-chart-height) * var(--chart-aspect-ratio) + var(--input-rail-width) + var(--outcome-rail-width));
+  grid-template-columns: var(--input-rail-width) minmax(0, 1fr) var(--outcome-rail-width);
+  grid-template-rows: var(--distribution-row-height) auto var(--timeline-row-height);
   grid-template-areas:
-    ". selector"
-    ". assumptions"
-    "metrics chart";
-  align-items: start;
-  gap: 8px;
-  min-width: 0;
+    ". distributions ."
+    "inputs chart outcomes"
+    ". timeline .";
+  margin: var(--frame-top) auto 0;
+  row-gap: var(--frame-row-gap);
 }
 
-.simulator-column {
-  display: contents;
-}
-
-.chart-header {
-  position: absolute;
-  inset: 0;
-  z-index: 8;
-  pointer-events: none;
-}
-
-.metrics-column {
-  grid-area: metrics;
-  display: flex;
-  flex-direction: column;
-  gap: 26px;
-  width: 100%;
-  padding-top: 44px;
-}
-
-.outcome-summary {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 27px;
-  width: 100%;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.outcome-metric {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  min-width: 0;
-}
-
-.outcome-label {
-  order: 2;
-  color: #70767d;
+.chart-inputs {
+  grid-area: inputs;
+  position: relative;
   font-size: 12px;
-  font-weight: 400;
-  letter-spacing: 1.2px;
-  line-height: 1;
-  text-transform: uppercase;
+  line-height: 16px;
 }
 
-.outcome-value {
-  order: 1;
-  color: #e8eaed;
-  font-size: 20px;
-  font-weight: 300;
-  letter-spacing: -0.3px;
-  line-height: 1.1;
+.chart-inputs > * {
+  position: absolute;
+  inset-inline-end: 0;
+  top: var(--chart-origin-y, 50%);
+  transform: translateY(-8px);
 }
 
-.outcome-range {
-  order: 1;
-  color: #e8eaed;
-  font-size: 20px;
-  font-weight: 300;
-  letter-spacing: -0.3px;
-  line-height: 1.1;
+.chart-inputs > .chart-drift {
+  top: calc(var(--chart-origin-y, 50%) - 50px);
 }
 
-.outcome-summary .is-pos,
-.outcome-summary .is-neg,
-.outcome-summary .is-zero,
-.chart-stats-row .is-pos,
-.chart-stats-row .is-neg,
-.chart-stats-row .is-zero {
-  color: #e8eaed;
+.chart-inputs > .chart-volatility {
+  top: calc(var(--chart-origin-y, 50%) + 50px);
 }
 
-.chart-stats-row {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 27px;
-  width: 100%;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.chart-stats-item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+.chart-inputs .chart-meta-index,
+.chart-inputs .chart-meta-assumption {
+  flex-direction: column-reverse;
+  align-items: flex-end;
   gap: 3px;
+  margin: 0;
 }
 
-.chart-stats-label {
-  order: 2;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 400;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
+.chart-meta-edit-value {
+  display: inline-flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
 }
 
-.chart-stats-value {
-  order: 1;
-  color: #e8eaed;
-  font-size: 20px;
-  font-weight: 300;
+.chart-inputs .chart-meta-input {
+  width: 7ch;
+  padding: 1px 3px;
 }
 
-.chart-detail-row {
-  position: static;
+.chart-inputs .chart-meta-unit {
+  margin-left: 0;
 }
 
-.chart-meta {
-  position: absolute;
-  top: 5px;
-  right: 18%;
-  left: 0;
+.chart-time-axis {
+  grid-area: timeline;
+  box-sizing: border-box;
+  width: var(--time-axis-width);
+  margin: 0 0 0 var(--chart-content-left);
+  padding: 10px 0 0;
   display: flex;
+  justify-content: space-between;
+  list-style: none;
+  border-top: 1px solid var(--color-border-subtle);
+  color: var(--chart-label-color);
+  font-size: var(--chart-label-size);
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chart-time-axis li:last-child {
+  color: #e8eaed;
+}
+
+.histogram-switch {
+  --extra-gutter: max(0px, var(--cone-label-gutter) - var(--histogram-base-gap));
+  grid-area: distributions;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-items: center;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: calc(var(--chart-header-height) - 5px);
+  width: max(228px, var(--histogram-width) - var(--extra-gutter));
+  margin-inline-start: calc(var(--histogram-left) + (var(--histogram-width) + var(--extra-gutter)) / 2);
+  transform: translateX(-50%);
+}
+
+.simulation-status {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 3;
+  margin: 0;
+  text-align: center;
+}
+
+.histogram-switch button {
+  min-height: var(--distribution-row-height);
+  padding: 2px 0;
+  color: #898e97;
   font-size: 11px;
   white-space: nowrap;
-  pointer-events: auto;
+  border-bottom: 1px solid transparent;
+}
+
+.histogram-switch button:hover,
+.histogram-switch button[aria-pressed="true"] {
+  color: #f1f2f5;
+}
+
+.histogram-switch button[aria-pressed="true"] {
+  border-bottom-color: #727780;
+}
+
+.histogram-switch button:focus-visible {
+  outline: 1px solid #898e97;
+  outline-offset: 3px;
+}
+
+.headline-metrics {
+  grid-area: outcomes;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: clamp(12px, 2.4vh, 24px);
+  margin: 0;
+  padding-inline-start: clamp(8px, 1cqw, 14px);
+  border-inline-start: 1px solid var(--color-border-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.headline-metric {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 4px;
+}
+
+.headline-metric dt {
+  color: #898e97;
+  font-size: 11px;
+}
+
+.headline-metric dd {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.2;
+}
+
+.headline-metric--expected dd {
+  font-weight: 600;
+}
+
+.headline-metric--break-even {
+  display: none;
 }
 
 .chart-meta-index {
@@ -3013,13 +2319,6 @@ watch(
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.5px;
-}
-
-.chart-meta-key i,
-.chart-horizon-label i {
-  color: #e8eaed;
-  font-style: normal;
-  font-weight: 600;
 }
 
 .chart-meta-value {
@@ -3070,155 +2369,48 @@ watch(
   font-weight: 500;
 }
 
-.chart-meta-n {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  padding: 4px 6px;
-  margin: -4px -6px;
-  border-radius: 4px;
-}
-
-.chart-meta-n:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.chart-meta-setting {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: help;
-  outline: none;
-}
-
-.chart-meta-setting.is-inactive > .chart-meta-key,
-.chart-meta-setting.is-inactive > .chart-meta-value {
-  opacity: 0.42;
-}
-
-.chart-horizon-label {
-  color: #70767d;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-}
-
-.save-png-button {
-  box-sizing: border-box;
-  flex-shrink: 0;
-  height: var(--top-control-height);
-  padding: 0 13px;
-  border-radius: 8px;
-  border: 1px solid var(--color-border);
-  background: transparent;
-  color: var(--color-text);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.save-png-button:hover:not(:disabled) {
-  border-color: var(--color-border-strong);
-  background: var(--color-surface);
-}
-
-.save-png-button:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.top-settings-wrap {
+.chart-export-actions {
   position: relative;
   display: flex;
-  align-items: center;
   flex-shrink: 0;
+  gap: 4px;
 }
 
-.top-settings-button {
+.chart-export-actions .chart-export-button {
+  display: grid;
+  place-items: center;
   width: 30px;
   height: 30px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
+  border-radius: 6px;
+  color: #a4a8af;
 }
 
-.top-settings-button svg {
-  width: 16px;
-  height: 16px;
-  color: #d8dce4;
+.chart-export-actions .chart-export-button:hover:not(:disabled) {
+  background: var(--color-surface);
+  color: #f1f2f5;
 }
 
-.top-settings-button:hover,
-.top-settings-button[aria-expanded="true"] {
-  background: rgba(255, 255, 255, 0.15);
-}
-
-.top-settings-button:focus-visible {
-  outline: 1px solid rgba(255, 255, 255, 0.7);
+.chart-export-actions .chart-export-button:focus-visible {
+  outline: 1px solid #898e97;
   outline-offset: 2px;
 }
 
-.sim-settings-popover {
+.chart-export-button:disabled {
+  opacity: 0.45;
+}
+
+.chart-export-error {
   position: absolute;
-  top: calc(100% + 10px);
+  top: calc(100% + 6px);
   right: 0;
-  z-index: 50;
-  width: min(344px, calc(100vw - 32px));
-  max-height: calc(100vh - 82px);
-  padding: 14px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  background: rgba(8, 10, 15, 0.98);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(12px);
-}
-
-.settings-popover-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 1px 12px;
-}
-
-.settings-popover-header > div {
-  display: grid;
-  gap: 3px;
-}
-
-.settings-popover-header strong {
+  width: max-content;
+  max-width: 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
   color: #e8eaed;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.settings-popover-header small {
-  color: var(--text-muted);
-  font-size: 9px;
-  font-weight: 500;
-}
-
-.settings-reset {
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  color: #8e959e;
-  font-size: 9px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.settings-reset:hover {
-  color: #e8eaed;
+  font-size: 11px;
 }
 
 .settings-section {
@@ -3252,7 +2444,6 @@ watch(
   font-weight: 500;
 }
 
-.path-model-toggle,
 .price-scale-toggle {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -3262,7 +2453,6 @@ watch(
   background: rgba(255, 255, 255, 0.055);
 }
 
-.path-model-toggle button,
 .price-scale-toggle button {
   height: 26px;
   border: none;
@@ -3273,12 +2463,10 @@ watch(
   font-weight: 600;
 }
 
-.path-model-toggle button:hover,
 .price-scale-toggle button:hover {
   color: #d8dde5;
 }
 
-.path-model-toggle button.is-active,
 .price-scale-toggle button.is-active {
   background: rgba(255, 255, 255, 0.105);
   color: #e8eaed;
@@ -3319,17 +2507,6 @@ watch(
     visibility 100ms ease;
 }
 
-.path-model-toggle .has-settings-tooltip::after {
-  top: calc(100% + 6px);
-  bottom: auto;
-  transform: translateY(-3px);
-}
-
-.path-model-toggle .has-settings-tooltip:last-child::after {
-  right: 0;
-  left: auto;
-}
-
 .has-settings-tooltip:hover::after,
 .has-settings-tooltip:focus-visible::after,
 .has-settings-tooltip:focus-within::after {
@@ -3339,22 +2516,10 @@ watch(
   transition-delay: 160ms;
 }
 
-.settings-model-note {
-  margin: 8px 2px 11px;
-  color: #676e77;
-  font-size: 8.5px;
-  font-weight: 500;
-  line-height: 1.45;
-}
-
 .settings-fields {
   display: grid;
   gap: 7px;
   transition: opacity 120ms ease;
-}
-
-.settings-fields.is-disabled {
-  opacity: 0.42;
 }
 
 .sim-settings-row {
@@ -3420,120 +2585,13 @@ watch(
   gap: 5px;
 }
 
-.settings-switch {
-  position: relative;
-  width: 28px;
-  height: 16px;
-  padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.13);
-}
-
-.settings-switch > i {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #8b929b;
-  transition:
-    left 120ms ease,
-    background 120ms ease;
-}
-
-.settings-switch.is-active {
-  background: rgba(255, 255, 255, 0.24);
-}
-
-.settings-switch.is-active > i {
-  left: 15px;
-  background: #f1f5f9;
-}
-
-.settings-switch:disabled {
-  cursor: default;
-}
-
-.settings-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 7px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.settings-action {
-  height: 29px;
-  padding: 0 11px;
-  border-radius: 6px;
-  font-size: 9px;
-  font-weight: 600;
-}
-
-.settings-action--cancel {
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: transparent;
-  color: #8d949d;
-}
-
-.settings-action--cancel:hover {
-  border-color: rgba(255, 255, 255, 0.2);
-  color: #d8dde5;
-}
-
-.settings-action--confirm {
-  border: 1px solid rgba(255, 255, 255, 0.82);
-  background: #eef1f5;
-  color: #111318;
-}
-
-.settings-action--confirm:hover {
-  background: #ffffff;
-}
-
 .chart-section {
   grid-area: chart;
   position: relative;
-  container-type: inline-size;
   width: 100%;
-  max-width: none;
-  min-width: 0;
-  margin: 0;
-  --chart-header-height: 40px;
-  /* The legend sits inside the SVG's existing lower plot margin. */
-  --chart-legend-height: 0px;
-  height: auto;
   min-height: 0;
-  aspect-ratio: 2 / 1;
-}
-
-.chart-section svg {
-  position: absolute;
-  top: var(--chart-header-height);
-  left: 0;
-  width: 100%;
-  height: calc(
-    100% - var(--chart-header-height) - var(--chart-legend-height)
-  );
-  display: block;
-  cursor: crosshair;
-  z-index: 2;
-}
-
-.chart-section canvas {
-  position: absolute;
-  top: var(--chart-header-height);
-  left: 0;
-  width: 100%;
-  height: calc(
-    100% - var(--chart-header-height) - var(--chart-legend-height)
-  );
-  display: block;
-  pointer-events: none;
-  z-index: 1;
+  aspect-ratio: var(--chart-aspect-ratio);
+  --chart-header-height: 0px;
 }
 
 .strategy-chart-loading {
@@ -3548,204 +2606,6 @@ watch(
   font-size: 10px;
 }
 
-.histogram-legend {
-  position: absolute;
-  right: 3.5%;
-  top: calc(
-    var(--chart-header-height) +
-      min(
-        46.4286cqw,
-        calc(100% - var(--chart-header-height))
-      ) -
-      50px
-  );
-  bottom: auto;
-  left: 3.5%;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  min-height: 20px;
-  color: #70767d;
-  font-size: 9px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.histogram-legend-title {
-  color: #858d95;
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-}
-
-.histogram-legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.histogram-legend-mark {
-  display: inline-block;
-  flex: 0 0 auto;
-  width: 14px;
-  height: 6px;
-}
-
-.histogram-legend-mark--axis {
-  height: 1px;
-  background: rgba(148, 163, 184, 0.7);
-}
-
-.histogram-legend-mark--cumulative {
-  height: 1.25px;
-  background: #fff;
-}
-
-.histogram-legend-mark--average {
-  height: 1px;
-  background: repeating-linear-gradient(
-    to right,
-    rgba(226, 232, 240, 0.65) 0 3px,
-    transparent 3px 6px
-  );
-}
-
-.histogram-legend-mark--median {
-  height: 1px;
-  background: repeating-linear-gradient(
-    to right,
-    rgba(148, 163, 184, 0.65) 0 7px,
-    transparent 7px 11px
-  );
-}
-
-.histogram-legend-mark--break-even {
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  background: rgba(100, 116, 139, 0.18);
-}
-
-.rows-popover {
-  position: absolute;
-  z-index: 12;
-  width: 220px;
-  padding: 10px 12px 8px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(9, 13, 20, 0.96);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
-  transform: translate(-50%, 8px);
-  backdrop-filter: blur(4px);
-}
-
-.rows-popover-head {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: end;
-  column-gap: 8px;
-  row-gap: 4px;
-  margin-bottom: 8px;
-}
-
-.rows-popover-label {
-  font-size: 9px;
-  color: var(--text-muted);
-  letter-spacing: 0.03em;
-}
-
-.rows-popover-value {
-  font-size: 10px;
-  color: #e8eaed;
-  font-variant-numeric: tabular-nums;
-}
-
-.rows-popover-slider {
-  width: 100%;
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  height: 16px;
-  cursor: pointer;
-}
-
-.rows-popover-slider::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.24);
-}
-
-.rows-popover-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1px solid rgba(2, 6, 23, 0.9);
-  background: #f8fafc;
-  margin-top: -4px;
-}
-
-.rows-popover-slider::-moz-range-track {
-  height: 4px;
-  border: none;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.24);
-}
-
-.rows-popover-slider::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1px solid rgba(2, 6, 23, 0.9);
-  background: #f8fafc;
-}
-
-.rows-popover-slider:focus-visible {
-  outline: none;
-}
-
-.rows-popover-slider:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 2px rgba(248, 250, 252, 0.28);
-}
-
-.rows-popover-slider:focus-visible::-moz-range-thumb {
-  box-shadow: 0 0 0 2px rgba(248, 250, 252, 0.28);
-}
-
-.rows-popover-scale {
-  margin-top: 2px;
-  display: flex;
-  justify-content: space-between;
-  font-size: 9px;
-  color: #8b9198;
-  font-variant-numeric: tabular-nums;
-}
-
-@media (max-width: 1280px) {
-  .outcome-summary {
-    gap: 23px;
-  }
-
-  .outcome-value {
-    font-size: 20px;
-  }
-
-  .outcome-range {
-    font-size: 20px;
-  }
-
-  .chart-stats-value {
-    font-size: 20px;
-  }
-
-  .chart-meta {
-    right: 21%;
-  }
-}
-
 @media (max-width: 900px) {
   .top-bar-content {
     padding: 0 16px;
@@ -3758,13 +2618,77 @@ watch(
   }
 }
 
-@container simulator-workspace (max-width: 1400px) {
-  .sim-market-settings {
+@container simulator-workspace (max-width: 1100px) {
+  .top-bar-content:has(.instrument-dropdown) {
     flex-wrap: wrap;
+    min-height: 58px;
+    height: auto;
+    row-gap: 4px;
+    padding-block: 8px 4px;
   }
 
-  .chart-meta {
-    right: 0;
+  .instrument-dropdown {
+    flex: 0 0 100%;
+    order: 1;
+  }
+}
+
+@container simulator-workspace (max-width: 720px) {
+  .simulation-frame {
+    max-width: none;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto var(--distribution-row-height) auto var(--timeline-row-height) auto;
+    grid-template-areas: "inputs" "distributions" "chart" "timeline" "outcomes";
+    row-gap: 12px;
+    margin-top: 16px;
+  }
+
+  .chart-inputs {
+    display: flex;
+  }
+
+  .chart-inputs > * {
+    position: static;
+    transform: none;
+  }
+
+  .histogram-switch {
+    width: min(100%, 248px);
+    margin-inline: auto;
+    transform: none;
+  }
+
+  .chart-inputs,
+  .headline-metrics {
+    flex-direction: row;
+    justify-content: space-evenly;
+    align-items: baseline;
+    gap: 10px 14px;
+    border: 0;
+    padding: 0;
+  }
+
+  .chart-inputs .chart-meta-index,
+  .chart-inputs .chart-meta-assumption,
+  .headline-metric {
+    align-items: center;
+  }
+
+  .headline-metrics {
+    flex-wrap: wrap;
+    text-align: center;
+  }
+
+  .headline-metric--break-even {
+    display: flex;
+  }
+
+  .chart-section :deep(.strategy-break-even-labels) {
+    display: none;
+  }
+
+  .chart-time-axis li:nth-child(even) {
+    display: none;
   }
 }
 
@@ -3777,108 +2701,16 @@ watch(
     padding-bottom: 10px;
   }
 
-  .top-divider {
-    display: none;
-  }
-
-  .top-spacer {
-    display: none;
-  }
-
-  .top-settings-wrap {
-    position: static;
-  }
-
-  .sim-settings-popover {
-    top: calc(100% + 8px);
-    right: 16px;
-    left: 16px;
-    width: auto;
-    max-height: calc(100vh - 128px);
-  }
-
   .trade-thalex-button {
     margin-left: 0;
   }
 
   .workspace-container {
-    display: block;
-    padding: 0 16px 28px;
+    padding-inline: 16px;
   }
 
-  .simulation-main {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "selector"
-      "assumptions"
-      "metrics"
-      "chart";
-  }
-
-  .chart-section {
-    height: auto;
-    min-height: 0;
-    aspect-ratio: 1.9 / 1;
-    flex: none;
-    width: 100%;
-    --chart-header-height: 48px;
-  }
-
-  .metrics-column {
-    display: flex;
-    width: 100%;
-    padding-top: 22px;
-    gap: 18px;
-  }
-
-  .outcome-summary {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 17px 24px;
-  }
-
-  .outcome-value {
-    font-size: 17px;
-  }
-
-  .outcome-range {
-    font-size: 17px;
-  }
-
-  .outcome-label {
-    font-size: 10px;
-    letter-spacing: 0.8px;
-  }
-
-  .chart-stats-value {
-    font-size: 17px;
-  }
-
-  .chart-stats-label {
-    font-size: 10px;
-    letter-spacing: 0.8px;
-  }
-
-  .chart-stats-row {
-    flex-direction: row;
-    gap: 24px;
-  }
-
-  .chart-meta {
-    right: 0;
-    justify-content: flex-start;
-    gap: 4px;
-    overflow: hidden;
-  }
-
-  .chart-horizon-label {
-    display: none;
-  }
-
-  .histogram-legend {
-    display: none;
-  }
 }
+
 </style>
 
 <style>

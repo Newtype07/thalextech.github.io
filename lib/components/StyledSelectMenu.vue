@@ -28,6 +28,8 @@ const selectedLabel = computed(
   () => props.options[selectedIndex.value]?.label ?? String(props.modelValue),
 );
 
+const enabledOptions = computed(() => props.options.filter((option) => !option.disabled));
+
 const updateMenuPosition = () => {
   const trigger = triggerRef.value;
   if (!trigger) return;
@@ -79,22 +81,24 @@ const addOverlayListeners = () => {
 };
 
 const focusOption = async (index) => {
-  if (!props.options.length) return;
+  const count = enabledOptions.value.length;
+  if (!count) return;
   if (!open.value) {
     open.value = true;
     addOverlayListeners();
   }
   await nextTick();
   updateMenuPosition();
-  const buttons = menuRef.value?.querySelectorAll('[role="option"]');
-  const safeIndex = Math.max(0, Math.min(props.options.length - 1, index));
+  const buttons = menuRef.value?.querySelectorAll('[role="option"]:not(:disabled)');
+  const safeIndex = Math.max(0, Math.min(count - 1, index));
   const button = buttons?.[safeIndex];
   button?.focus({ preventScroll: true });
   button?.scrollIntoView({ block: "nearest" });
 };
 
-const moveOption = (event, index) => {
-  const last = props.options.length - 1;
+const moveOption = (event, option) => {
+  const count = enabledOptions.value.length;
+  const index = enabledOptions.value.indexOf(option);
   const columns = props.columns;
   const offsets = { ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -1, ArrowRight: 1 };
   const offset = offsets[event.key];
@@ -104,14 +108,14 @@ const moveOption = (event, index) => {
   event.preventDefault();
   const next = index + offset;
   if (columns === 1) {
-    void focusOption((next + props.options.length) % props.options.length);
-  } else if (next >= 0 && next <= last) {
+    void focusOption((next + count) % count);
+  } else if (next >= 0 && next < count) {
     void focusOption(next);
   }
 };
 
 const openAtSelection = () => {
-  void focusOption(Math.max(0, selectedIndex.value));
+  void focusOption(enabledOptions.value.indexOf(props.options[selectedIndex.value]));
 };
 
 const selectOption = (option) => {
@@ -134,6 +138,14 @@ const handleFocusOut = (event) => {
   }
 };
 
+const handleEscape = (event) => {
+  if (!open.value) return;
+  event.stopPropagation();
+  event.preventDefault();
+  close();
+  triggerRef.value?.focus();
+};
+
 onBeforeUnmount(removeOverlayListeners);
 </script>
 
@@ -142,7 +154,7 @@ onBeforeUnmount(removeOverlayListeners);
     ref="rootRef"
     class="styledSelect"
     @focusout="handleFocusOut"
-    @keydown.esc.stop.prevent="close(); triggerRef?.focus()"
+    @keydown.esc="handleEscape"
   >
     <button
       :id="id"
@@ -175,20 +187,21 @@ onBeforeUnmount(removeOverlayListeners);
         role="listbox"
         :aria-label="label"
         @focusout="handleFocusOut"
-        @keydown.esc.stop.prevent="close(); triggerRef?.focus()"
+        @keydown.esc="handleEscape"
       >
         <button
           v-for="(option, index) in options"
           :key="String(option.value)"
           type="button"
           role="option"
+          :disabled="option.disabled"
           :aria-selected="index === selectedIndex"
           :aria-label="option.menuLabel ? option.label : undefined"
           :class="{ active: index === selectedIndex, toolbarOption: toolbar }"
           @click="selectOption(option)"
-          @keydown="moveOption($event, index)"
+          @keydown="moveOption($event, option)"
           @keydown.home.prevent="focusOption(0)"
-          @keydown.end.prevent="focusOption(options.length - 1)"
+          @keydown.end.prevent="focusOption(enabledOptions.length - 1)"
         >
           <span>{{ option.menuLabel ?? option.label }}</span>
           <span
@@ -320,7 +333,7 @@ onBeforeUnmount(removeOverlayListeners);
   overflow-wrap: anywhere;
 }
 
-.styledSelectMenu button:hover,
+.styledSelectMenu button:hover:not(:disabled),
 .styledSelectMenu button:focus-visible {
   background: rgba(255, 255, 255, 0.07);
   color: #fff;
@@ -330,6 +343,11 @@ onBeforeUnmount(removeOverlayListeners);
 .styledSelectMenu button.active {
   background: rgba(255, 255, 255, 0.1);
   color: #fff;
+}
+
+.styledSelectMenu button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .styledSelectCheck {

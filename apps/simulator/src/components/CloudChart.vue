@@ -2,7 +2,11 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import * as d3 from "d3";
 import { findPriceBinIndex } from "../lib/terminalHistogram";
-import { CLOUD_CHART_WIDTH, CLOUD_CHART_MARGIN } from "../lib/cloudChartLayout";
+import {
+  CLOUD_CHART_WIDTH, CLOUD_CHART_HEIGHT, CLOUD_CHART_MARGIN, CLOUD_CHART_PLOT_WIDTH,
+  CLOUD_CHART_HISTOGRAM_WIDTH, CLOUD_CHART_HISTOGRAM_GAP, CLOUD_CHART_CONE_LABEL_GUTTER_PX,
+  type HistogramMode,
+} from "../lib/cloudChartLayout";
 import type { GBMParams } from "../lib/gbm";
 import {
   sanitizePathModel,
@@ -13,11 +17,9 @@ import type { MarketModel } from "../../../../lib/market-model/path.js";
 import type { HedgePolicy } from "../../../../lib/delta-hedging/index.js";
 import type { OptionStopComparison } from "../lib/optionStopComparison";
 import {
-  buildBinnedCumulativeEV,
   buildPayoffDifferenceSummary,
   buildSharedTerminalCumulativeSeries,
   computePayoffBinValue,
-  findPayoffCrossingPrice,
   interpolatePayoffGaps,
   smoothSharedTerminalCumulativeSeries,
 } from "../lib/payoffComparison";
@@ -57,7 +59,7 @@ const props = defineProps<{
   muMax?: number;
   volMin?: number;
   volMax?: number;
-  histMode?: "payoff" | "prob";
+  histMode?: HistogramMode;
   histogramOpacity?: number;
   colorMin?: number;
   colorMax?: number;
@@ -85,6 +87,7 @@ const emit = defineEmits<{
   (event: "set-vol", value: number): void;
   (event: "guide-update", value: { mu: number; vol: number }): void;
   (event: "stats-update", value: SimulationStats): void;
+  (event: "origin-y", percent: number): void;
   (event: "simulation-start"): void;
   (event: "simulation-error", message: string): void;
   (event: "comparison-stats-update", value: SimulationStats): void;
@@ -99,6 +102,11 @@ const emit = defineEmits<{
 const svgRef = ref<SVGSVGElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const chartLayerRef = ref<HTMLDivElement | null>(null);
+let histogramResizeObserver: ResizeObserver | null = null;
+const coneLabelAnchor = `${100 * (CLOUD_CHART_MARGIN.left + CLOUD_CHART_PLOT_WIDTH) / CLOUD_CHART_WIDTH}%`;
+type ChartPriceLabel = { name: string; value: string; fullPrice: string; top: string };
+const conePrices = ref<ChartPriceLabel[]>([]);
+const breakEvenLabels = ref<ChartPriceLabel[]>([]);
 type HistogramTooltipState = {
   x: number;
   y: number;
@@ -106,7 +114,7 @@ type HistogramTooltipState = {
   paths: string;
   medianMaxDrawdown: string;
   medianRealizedVol: string;
-  medianPayoff: string;
+  payoff: string;
 };
 const histogramTooltip = ref<HistogramTooltipState | null>(null);
 let clearHistogramHover: (() => void) | null = null;
@@ -125,33 +133,23 @@ const SECONDS_PER_YEAR = 365.25 * 24 * 60 * 60;
 const RISK_FREE_RATE = 0.0;
 const MAX_CLOUD_RENDER_PATHS = 500;
 const REVEAL_DURATION_MS = 900;
+const REVEAL_FRAME_BUDGET_MS = 8;
 const HISTOGRAM_BIN_COUNT = 100;
 const COLOR_T_MIN = 0.15;
 const COLOR_T_MAX = 0.85;
 const COLOR_T_MID = 0.5;
 const CHART_WIDTH = CLOUD_CHART_WIDTH;
-const CHART_HEIGHT = 520;
+const CHART_HEIGHT = CLOUD_CHART_HEIGHT;
 const CUMUL_CHART_HEIGHT = 520;
 const TERMINAL_CHART_HEIGHT = 720;
 const CHART_MARGIN = CLOUD_CHART_MARGIN;
-const HISTOGRAM_WIDTH = 210;
-const HISTOGRAM_INNER_GAP = 28;
-// Two-column histogram gutter: left = price frequency (heatmap), right = payoff.
-const PRICE_HIST_WIDTH = 72;
-const PAYOFF_HIST_WIDTH =
-  HISTOGRAM_WIDTH - PRICE_HIST_WIDTH - HISTOGRAM_INNER_GAP;
-const PAYOFF_HIST_OFFSET = PRICE_HIST_WIDTH + HISTOGRAM_INNER_GAP;
-const HISTOGRAM_GAP = 54;
-const MAIN_WIDTH =
-  CHART_WIDTH -
-  CHART_MARGIN.left -
-  CHART_MARGIN.right -
-  HISTOGRAM_WIDTH -
-  HISTOGRAM_GAP;
+const HISTOGRAM_WIDTH = CLOUD_CHART_HISTOGRAM_WIDTH;
+const HISTOGRAM_GAP = CLOUD_CHART_HISTOGRAM_GAP;
+const MAIN_WIDTH = CLOUD_CHART_PLOT_WIDTH;
 const MAIN_HEIGHT = CHART_HEIGHT - CHART_MARGIN.top - CHART_MARGIN.bottom;
-const HISTOGRAM_TOOLTIP_WIDTH = 310;
+const HISTOGRAM_TOOLTIP_WIDTH = 264;
 const HISTOGRAM_TOOLTIP_HEIGHT = 126;
-const HISTOGRAM_TOOLTIP_GAP = 24;
+const HISTOGRAM_TOOLTIP_GAP = 12;
 const PAYOFF_BIN_TOOLTIP_WIDTH = 216;
 const PAYOFF_BIN_TOOLTIP_HEIGHT = 126;
 
@@ -160,6 +158,8 @@ const clamp = (value: number, min: number, max: number): number =>
 
 const formatTooltipPrice = (value: number): string =>
   `$${Math.round(value).toLocaleString("en-US")}`;
+const compactPrice = d3.format(".3~s");
+const formatCompactPrice = (value: number): string => `$${compactPrice(value)}`;
 
 const formatTooltipPayoff = (value: number): string => {
   if (!Number.isFinite(value)) return "—";
@@ -512,6 +512,7 @@ type InteractionHandlers = {
 };
 
 let cloudRevealRaf: number | null = null;
+let cloudRevealStartedAt: number | null = null;
 let drawScheduleTimer: ReturnType<typeof setTimeout> | null = null;
 let drawInFlight = false;
 let drawQueued = false;
@@ -639,6 +640,15 @@ const requestSimulation = (
   });
 };
 
+const positionHistogram = (group: SceneHandles["histogramGroup"], chartWidth: number): void => {
+  const gutter = chartWidth > 0
+    ? clamp(CLOUD_CHART_CONE_LABEL_GUTTER_PX * CHART_WIDTH / chartWidth,
+      HISTOGRAM_GAP, HISTOGRAM_GAP + HISTOGRAM_WIDTH - 1)
+    : HISTOGRAM_GAP;
+  const width = HISTOGRAM_WIDTH + HISTOGRAM_GAP - gutter;
+  group.attr("transform", `translate(${CHART_MARGIN.left + MAIN_WIDTH + gutter}, ${CHART_MARGIN.top}) scale(${width / HISTOGRAM_WIDTH}, 1)`);
+};
+
 const ensureScene = (): SceneHandles | null => {
   if (!svgRef.value) return null;
   if (scene != null && scene.svg.node() === svgRef.value) return scene;
@@ -676,12 +686,8 @@ const ensureScene = (): SceneHandles | null => {
       interactionHandlers?.pointerup(event as PointerEvent),
     )
     .on("click", (event) => interactionHandlers?.click(event as PointerEvent));
-  const histogramGroup = svg
-    .append("g")
-    .attr(
-      "transform",
-      `translate(${CHART_MARGIN.left + MAIN_WIDTH + HISTOGRAM_GAP}, ${CHART_MARGIN.top})`,
-    );
+  const histogramGroup = svg.append("g");
+  positionHistogram(histogramGroup, chartLayerRef.value?.clientWidth ?? 0);
 
   scene = {
     svg,
@@ -699,13 +705,13 @@ const clearDynamicScene = (sceneHandles: SceneHandles): void => {
   clearHistogramHover = null;
   histogramTooltip.value = null;
   payoffBinTooltip.value = null;
+  conePrices.value = [];
+  breakEvenLabels.value = [];
   emit("histogram-bin-hover", null);
   sceneHandles.defs.selectAll("*").remove();
   sceneHandles.plotGroup.selectAll("*").remove();
   sceneHandles.histogramGroup.selectAll("*").remove();
   // Forward/cone value labels are attached at root SVG level.
-  sceneHandles.svg.selectAll(".forward-value-label").remove();
-  sceneHandles.svg.selectAll(".price-scale-label").remove();
   sceneHandles.svg.selectAll(".break-even-region").remove();
   sceneHandles.svg.selectAll(".ev-contribution-chart").remove();
 };
@@ -766,7 +772,7 @@ const renderCumulativePayoffChart = (
 
   const optionColor = "#9bcdf3";
   const perpColor = "#f2ad67";
-  const chartMargin = { top: 94, right: 128, bottom: 60, left: 82 };
+  const chartMargin = { top: 94, right: 128, bottom: 60, left: 46 };
   const plotWidth = CHART_WIDTH - chartMargin.left - chartMargin.right;
   const plotHeight =
     CUMUL_CHART_HEIGHT - chartMargin.top - chartMargin.bottom;
@@ -882,15 +888,6 @@ const renderCumulativePayoffChart = (
       .attr("text-anchor", "middle")
       .text(formatTooltipPrice(tick));
   }
-  for (const tick of yTicks) {
-    axis
-      .append("text")
-      .attr("x", -12)
-      .attr("y", yScale(tick))
-      .attr("text-anchor", "end")
-      .attr("dominant-baseline", "middle")
-      .text(formatTooltipPayoff(tick));
-  }
   chart
     .append("text")
     .attr("class", "ev-axis-title")
@@ -901,7 +898,7 @@ const renderCumulativePayoffChart = (
   chart
     .append("text")
     .attr("class", "ev-axis-title")
-    .attr("transform", `translate(${-64}, ${plotHeight * 0.5}) rotate(-90)`)
+    .attr("transform", `translate(${-28}, ${plotHeight * 0.5}) rotate(-90)`)
     .attr("text-anchor", "middle")
     .text("Cumulative EV contribution");
 
@@ -1017,7 +1014,7 @@ const renderPayoffComparisonChart = (
 
   const optionColor = "#9bcdf3";
   const perpColor = "#f2ad67";
-  const chartMargin = { top: 102, right: 48, bottom: 60, left: 82 };
+  const chartMargin = { top: 102, right: 48, bottom: 60, left: 46 };
   const plotWidth = CHART_WIDTH - chartMargin.left - chartMargin.right;
   const plotHeight = 394 - chartMargin.top;
   const allPoints = [...optionPoints, ...perpPoints];
@@ -1036,7 +1033,6 @@ const renderPayoffComparisonChart = (
     .domain([rawYMin - yPadding, rawYMax + yPadding])
     .range([plotHeight, 0]);
   const xTicks = xScale.ticks(6);
-  const yTicks = yScale.ticks(5);
   const comparisonPoints: PayoffComparisonPoint[] = optionPoints.flatMap(
     (optionPoint, index) => {
       const perpPoint = perpPoints[index];
@@ -1167,15 +1163,6 @@ const renderPayoffComparisonChart = (
       .attr("text-anchor", "middle")
       .text(formatTooltipPrice(tick));
   }
-  for (const tick of yTicks) {
-    axis
-      .append("text")
-      .attr("x", -12)
-      .attr("y", yScale(tick))
-      .attr("text-anchor", "end")
-      .attr("dominant-baseline", "middle")
-      .text(formatTooltipPayoff(tick));
-  }
   axis
     .append("text")
     .attr("class", "ev-axis-title")
@@ -1186,7 +1173,7 @@ const renderPayoffComparisonChart = (
   chart
     .append("text")
     .attr("class", "ev-axis-title")
-    .attr("transform", `translate(${-64}, ${plotHeight * 0.5}) rotate(-90)`)
+    .attr("transform", `translate(${-28}, ${plotHeight * 0.5}) rotate(-90)`)
     .attr("text-anchor", "middle")
     .text(displayMode === "frequency" ? "EV contribution" : "Mean P&L");
 
@@ -1354,15 +1341,6 @@ const renderPayoffComparisonChart = (
     });
 
   const differenceAxis = differencePanel.append("g").attr("class", "ev-axis");
-  for (const tick of differenceY.ticks(4)) {
-    differenceAxis
-      .append("text")
-      .attr("x", -12)
-      .attr("y", differenceY(tick))
-      .attr("text-anchor", "end")
-      .attr("dominant-baseline", "middle")
-      .text(formatTooltipPayoff(tick));
-  }
   for (const tick of xTicks) {
     differenceAxis
       .append("text")
@@ -1387,6 +1365,7 @@ const updateDynamicScene = (
   canvasCtx: CanvasRenderingContext2D,
   sim: SimComputation,
   comparisonSim: SimComputation | null = null,
+  reveal = true,
 ): void => {
   const { svg, defs, plotGroup, interactionLayer, histogramGroup } =
     sceneHandles;
@@ -1396,6 +1375,9 @@ const updateDynamicScene = (
   let isPointerDown = false;
   let dragMu = 0;
   let driftHover = false;
+  // Switching histogram views must keep an active reveal.
+  const resumedRevealStart = reveal ? null : cloudRevealStartedAt;
+  cloudRevealStartedAt = null;
   if (cloudRevealRaf != null) {
     cancelAnimationFrame(cloudRevealRaf);
     cloudRevealRaf = null;
@@ -1415,12 +1397,13 @@ const updateDynamicScene = (
   const margin = CHART_MARGIN;
   const histogramWidth = HISTOGRAM_WIDTH;
   const mainWidth = MAIN_WIDTH;
-  const mainHeight = MAIN_HEIGHT;
+  const mainHeight = height - margin.top - margin.bottom;
+  interactionLayer.attr("height", mainHeight);
   const deviceScale = Math.max(1, window.devicePixelRatio || 1);
   const backingWidth = Math.max(1, Math.round(width * deviceScale));
   const backingHeight = Math.max(1, Math.round(height * deviceScale));
-  const scaleX = deviceScale;
-  const scaleY = deviceScale;
+  const scaleX = backingWidth / width;
+  const scaleY = backingHeight / height;
   const transformDirty =
     canvasTransformCache.canvas !== canvas ||
     canvasTransformCache.backingWidth !== backingWidth ||
@@ -1448,6 +1431,8 @@ const updateDynamicScene = (
 
   const baseline = props.params.s0;
   const histogramMode = props.histMode ?? "payoff";
+  const priceMode = histogramMode === "price";
+  const weightedMode = histogramMode === "weighted";
   const {
     steps,
     rows: totalPathCount,
@@ -1462,7 +1447,6 @@ const updateDynamicScene = (
     payoffMin,
     payoffMax,
     meanPayoff,
-    medianPayoff,
   } = sim;
   svg.attr(
     "viewBox",
@@ -1510,21 +1494,13 @@ const updateDynamicScene = (
     y.domain([Math.max(0, priceMin - padding), priceMax + padding]);
   }
   y.range([mainHeight, 0]);
+  emit("origin-y", (margin.top + y(baseline)) / height * 100);
   const x = d3.scaleLinear().domain([0, steps]).range([0, mainWidth]);
   // Worker boundaries are dollar prices, even when their spacing is logarithmic.
   const binMin = bins[0]?.x0 ?? priceMin;
   const binMax = bins[bins.length - 1]?.x1 ?? priceMax;
   const binPriceY = (price: number): number =>
     y(clamp(price, y.domain()[0], y.domain()[1]));
-  svg.append("text")
-    .attr("class", "price-scale-label")
-    .attr("x", margin.left + mainWidth)
-    .attr("y", margin.top + mainHeight + 24)
-    .attr("text-anchor", "end")
-    .attr("fill", "#70767d")
-    .attr("font-size", 10)
-    .text(useLogScale ? "Price · log scale" : "Price · linear scale");
-
   const negSpan = Math.abs(Math.min(payoffMin, 0));
   const posSpan = Math.max(payoffMax, 0);
   // Piecewise side scaling:
@@ -1555,7 +1531,8 @@ const updateDynamicScene = (
     return d3.interpolateRdBu(t);
   };
   const priceFormat = d3.format(".2s");
-  const payoffFormat = d3.format(".2s");
+  const pathX = Float64Array.from({ length: steps + 1 }, (_, step) => x(step));
+  const originY = y(baseline);
 
   const drawCloudPath = (
     path: Float64Array,
@@ -1566,13 +1543,13 @@ const updateDynamicScene = (
     canvasCtx.save();
     canvasCtx.translate(margin.left, margin.top);
     canvasCtx.beginPath();
-    canvasCtx.moveTo(x(0), y(baseline));
+    canvasCtx.moveTo(pathX[0], originY);
     for (let i = 0; i < path.length; i += 1) {
-      canvasCtx.lineTo(x(i + 1), y(path[i]));
+      canvasCtx.lineTo(pathX[i + 1], y(path[i]));
     }
     // Fill toward the cloud's center, avoiding a solid wedge back to spot.
     for (let i = path.length - 1; i >= 0; i -= 1) {
-      canvasCtx.lineTo(x(i + 1), y(cloudCenter[i]));
+      canvasCtx.lineTo(pathX[i + 1], cloudCenterY[i]);
     }
     canvasCtx.closePath();
     canvasCtx.fillStyle = fill;
@@ -1655,8 +1632,8 @@ const updateDynamicScene = (
   );
   const activeCloudIndices =
     props.pathFilter === "stopped" ? stoppedPathIndices : d3.range(paths.length);
-  const cloudCenter = Array.from({ length: steps }, (_, step) =>
-    d3.median(activeCloudIndices, (index: number) => paths[index][step]) ?? baseline,
+  const cloudCenterY = Float64Array.from({ length: steps }, (_, step) =>
+    y(d3.median(activeCloudIndices, (index: number) => paths[index][step]) ?? baseline),
   );
   if (
     props.pathFilter === "stopped" &&
@@ -1753,98 +1730,10 @@ const updateDynamicScene = (
     .attr("fill", "none");
   interactionLayer.raise();
 
-  // Meta labels (μ, σ, n) and horizon label are now rendered in HTML header
-
-  const forwardValueLabel = svg
-    .append("text")
-    .attr("class", "forward-value-label")
-    .attr("text-anchor", "start")
-    .attr("dominant-baseline", "middle");
-
-  const coneUpperLabel = svg
-    .append("text")
-    .attr("class", "forward-value-label")
-    .attr("text-anchor", "start")
-    .attr("dominant-baseline", "middle")
-    .style("display", "none");
-
-  const coneLowerLabel = svg
-    .append("text")
-    .attr("class", "forward-value-label")
-    .attr("text-anchor", "start")
-    .attr("dominant-baseline", "middle")
-    .style("display", "none");
-
-  const updateForwardLabels = (mu: number, vol: number): void => {
-    const forward = baseline * Math.exp(mu * maxElapsed);
-    const band = vol * Math.sqrt(maxElapsed);
-    const upper = forward * Math.exp(band);
-    const lower = forward * Math.exp(-band);
-
-    if (!Number.isFinite(forward) || forward <= 0) {
-      forwardValueLabel.style("display", "none");
-    } else {
-      const rawY = y(forward);
-      if (!Number.isFinite(rawY) || rawY < -50 || rawY > mainHeight + 50) {
-        forwardValueLabel.style("display", "none");
-      } else {
-        const forwardY = Math.max(6, Math.min(mainHeight - 6, rawY));
-        forwardValueLabel
-          .style("display", null)
-          .attr("x", margin.left + mainWidth + 6)
-          .attr("y", margin.top + forwardY)
-          .text(priceFormat(forward));
-      }
-    }
-
-    // Upper cone label (+1 std dev)
-    if (!Number.isFinite(upper) || upper <= 0) {
-      coneUpperLabel.style("display", "none");
-    } else {
-      const rawUpperY = y(upper);
-      if (
-        !Number.isFinite(rawUpperY) ||
-        rawUpperY < -50 ||
-        rawUpperY > mainHeight + 50
-      ) {
-        coneUpperLabel.style("display", "none");
-      } else {
-        const upperY = Math.max(6, Math.min(mainHeight - 6, rawUpperY));
-        coneUpperLabel
-          .style("display", null)
-          .attr("x", margin.left + mainWidth + 6)
-          .attr("y", margin.top + upperY)
-          .text(priceFormat(upper));
-      }
-    }
-
-    // Lower cone label (-1 std dev)
-    if (!Number.isFinite(lower) || lower <= 0) {
-      coneLowerLabel.style("display", "none");
-    } else {
-      const rawLowerY = y(lower);
-      if (
-        !Number.isFinite(rawLowerY) ||
-        rawLowerY < -50 ||
-        rawLowerY > mainHeight + 50
-      ) {
-        coneLowerLabel.style("display", "none");
-      } else {
-        const lowerY = Math.max(6, Math.min(mainHeight - 6, rawLowerY));
-        coneLowerLabel
-          .style("display", null)
-          .attr("x", margin.left + mainWidth + 6)
-          .attr("y", margin.top + lowerY)
-          .text(priceFormat(lower));
-      }
-    }
-  };
-
   // Keep sampled bins intact for statistics and hover details. Gap filling
   // applies only to the payoff column's rendered values below.
   const displayBins = bins;
   const comparisonDisplayBins = comparisonSim?.bins ?? [];
-  const countMax = d3.max(displayBins, (bin) => bin.count) || 1;
   const cloudFillOpacity = 0.5;
   const binCountMax = d3.max(bins, (bin) => bin.count) || 1;
   const opacityScale = d3
@@ -1852,111 +1741,56 @@ const updateDynamicScene = (
     .domain([0, binCountMax])
     .range([0.2, cloudFillOpacity])
     .clamp(true);
-  const activePayoffMin = Math.min(
-    payoffMin,
-    comparisonSim?.payoffMin ?? payoffMin,
-  );
-  const activePayoffMax = Math.max(
-    payoffMax,
-    comparisonSim?.payoffMax ?? payoffMax,
-  );
-  const activeMeanPayoff = meanPayoff;
-  const activeMedianPayoff = medianPayoff;
-  const maxAbsAvgPayoff = Math.max(
-    Math.abs(activePayoffMin),
-    Math.abs(activePayoffMax),
-  );
-  const payoffSpan =
-    Number.isFinite(maxAbsAvgPayoff) && maxAbsAvgPayoff > 0
-      ? maxAbsAvgPayoff * 1.1
-      : 1;
-  const weightedPayoffs = [
-    ...displayBins.map((value) =>
-      totalPathCount > 0 ? value.sumPayoff / totalPathCount : 0,
-    ),
-    ...comparisonDisplayBins.map((value) =>
-      comparisonSim && comparisonSim.rows > 0
-        ? value.sumPayoff / comparisonSim.rows
-        : 0,
-    ),
-  ];
-  const maxAbsWeightedPayoff =
-    d3.max(weightedPayoffs, (value) => Math.abs(value)) || 1;
-  const weightedPayoffSpan =
-    Number.isFinite(maxAbsWeightedPayoff) && maxAbsWeightedPayoff > 0
-      ? maxAbsWeightedPayoff * 1.1
-      : 1;
-  const xPriceHist = d3
-    .scaleLinear()
-    .domain([0, countMax])
-    .range([0, PRICE_HIST_WIDTH]);
-  const payoffDomainSpan =
-    histogramMode === "prob" ? weightedPayoffSpan : payoffSpan;
-  const xPayoffHist = d3
-    .scaleLinear()
-    .domain([-payoffDomainSpan, payoffDomainSpan])
-    .range([0, PAYOFF_HIST_WIDTH]);
-  const payoffXZero = xPayoffHist(0);
-  const getMedianPayoff = (bin: SimBin): number => bin.medianPayoff;
-  const getWeightedPayoff = (bin: SimBin, pathCount = totalPathCount): number =>
-    pathCount > 0 ? bin.sumPayoff / pathCount : 0;
-  const getSampledPayoffColumnValue = (
-    bin: SimBin,
-    pathCount = totalPathCount,
-  ): number =>
-    histogramMode === "prob"
-      ? getWeightedPayoff(bin, pathCount)
-      : getMedianPayoff(bin);
+  const comparisonPathCount = comparisonSim?.rows ?? totalPathCount;
+  const binPayoff = (bin: SimBin, pathCount: number): number =>
+    weightedMode ? (pathCount > 0 ? bin.sumPayoff / pathCount : 0) : bin.medianPayoff;
   const interpolatedPayoffs = new Map<SimBin, number>();
-  for (const [seriesBins, pathCount] of [
-    [displayBins, totalPathCount],
-    [comparisonDisplayBins, comparisonSim?.rows ?? totalPathCount],
-  ] as const) {
-    const values = interpolatePayoffGaps(seriesBins.map((bin) => ({
-      price: (bin.x0 + bin.x1) / 2,
-      value: bin.count > 0 ? getSampledPayoffColumnValue(bin, pathCount) : null,
-    })));
-    seriesBins.forEach((bin, index) => {
-      if (bin.count === 0 && values[index] != null) {
-        interpolatedPayoffs.set(bin, values[index]!);
-      }
-    });
+  if (histogramMode === "payoff") {
+    for (const seriesBins of [displayBins, comparisonDisplayBins]) {
+      const values = interpolatePayoffGaps(seriesBins.map((bin) => ({
+        price: (bin.x0 + bin.x1) / 2,
+        value: bin.count > 0 ? bin.medianPayoff : null,
+      })));
+      seriesBins.forEach((bin, index) => {
+        if (bin.count === 0 && values[index] != null) {
+          interpolatedPayoffs.set(bin, values[index]!);
+        }
+      });
+    }
   }
-  const getPayoffColumnValue = (bin: SimBin, pathCount = totalPathCount): number =>
-    interpolatedPayoffs.get(bin) ?? getSampledPayoffColumnValue(bin, pathCount);
+  const payoffValue = (bin: SimBin, pathCount: number): number =>
+    interpolatedPayoffs.get(bin) ?? binPayoff(bin, pathCount);
+  const histogramValue = (bin: SimBin, pathCount: number): number =>
+    priceMode ? bin.count : payoffValue(bin, pathCount);
+  const valueSpan = Math.max(
+    d3.max(displayBins, (bin) => Math.abs(histogramValue(bin, totalPathCount))) ?? 0,
+    d3.max(comparisonDisplayBins, (bin) => Math.abs(histogramValue(bin, comparisonPathCount))) ?? 0,
+    histogramMode === "payoff" ? Math.abs(meanPayoff) : 0,
+  ) || 1;
+  const xHistogram = d3.scaleLinear()
+    .domain([priceMode ? 0 : -valueSpan * 1.1, valueSpan * 1.1])
+    .range([0, histogramWidth]);
+  const histogramZero = xHistogram(0);
   const histogramPriceFill = (bin: SimBin): string => {
     const midpoint = (bin.x0 + bin.x1) * 0.5;
     const priceT =
       binMax > binMin ? clamp((midpoint - binMin) / (binMax - binMin), 0, 1) : 0.5;
     return d3.interpolateRdBu(priceT);
   };
-  // Each bin's weighted payoff is its change in cumulative EV. Give these
-  // contributions their own color domain; individual P&L is much larger and
-  // would wash the EV bars out toward the neutral midpoint.
   const evContributionColorT = d3
     .scaleLinear()
-    .domain([-maxAbsWeightedPayoff, 0, maxAbsWeightedPayoff])
+    .domain([-valueSpan, 0, valueSpan])
     .range([resolvedMin, colorMid, resolvedMax])
     .clamp(true);
-  const histogramPayoffFill = (bin: SimBin, pathCount = totalPathCount): string => {
-    const value = getPayoffColumnValue(bin, pathCount);
-    return histogramMode === "prob"
+  const histogramBarFill = (bin: SimBin, pathCount: number): string => {
+    if (priceMode) return histogramPriceFill(bin);
+    const value = payoffValue(bin, pathCount);
+    return weightedMode
       ? d3.interpolateRdBu(evContributionColorT(value))
       : payoffColorRamp(value);
   };
   const histogramOpacity = clamp(props.histogramOpacity ?? 0.9, 0, 1);
   const findBinIndex = (value: number): number => findPriceBinIndex(bins, value);
-  const cloudFillForPath = (pathIndex: number): string => {
-    if (histogramMode !== "prob") {
-      return payoffColorRamp(sampledPayoffs[pathIndex] ?? 0);
-    }
-    // Match the EV bar at this path's terminal price, including its sign and
-    // contribution magnitude, rather than coloring by individual path P&L.
-    const bin = bins[findBinIndex(sampledFinalPrices[pathIndex])];
-    return bin
-      ? histogramPayoffFill(bin)
-      : d3.interpolateRdBu(colorMid);
-  };
   const opacityForPath = (pathIndex: number): number => {
     const finalPrice = sampledFinalPrices[pathIndex];
     if (!Number.isFinite(finalPrice)) return cloudFillOpacity;
@@ -1965,36 +1799,6 @@ const updateDynamicScene = (
     return opacityScale(bins[binIndex]?.count ?? 0);
   };
   const totalCloud = paths.length;
-  // Price column: bars grow rightward from x=0, scaled by bin count.
-  const priceBarX = (): number => 0;
-  const priceBarWidth = (bin: SimBin, progress: number): number =>
-    xPriceHist(bin.count * progress);
-  // Payoff column: bars extend from the payoff-zero baseline in either
-  // direction depending on sign.
-  const payoffBarX = (
-    bin: SimBin,
-    progress: number,
-    pathCount = totalPathCount,
-  ): number => {
-    const value = getPayoffColumnValue(bin, pathCount) * progress;
-    const clamped = Math.min(
-      payoffDomainSpan,
-      Math.max(-payoffDomainSpan, value),
-    );
-    return PAYOFF_HIST_OFFSET + Math.min(payoffXZero, xPayoffHist(clamped));
-  };
-  const payoffBarWidth = (
-    bin: SimBin,
-    progress: number,
-    pathCount = totalPathCount,
-  ): number => {
-    const value = getPayoffColumnValue(bin, pathCount) * progress;
-    const clamped = Math.min(
-      payoffDomainSpan,
-      Math.max(-payoffDomainSpan, value),
-    );
-    return Math.abs(xPayoffHist(clamped) - payoffXZero);
-  };
   // Round shared boundaries identically. Floor/ceil expands adjacent bars
   // into each other, creating bright seams where translucent fills overlap.
   const histBarTopY = (bin: SimBin): number =>
@@ -2015,146 +1819,34 @@ const updateDynamicScene = (
   const dataTopY = y(safeFinalMax); // max price -> top of histogram data
   const dataBottomY = y(safeFinalMin); // min price -> bottom of histogram data
 
-  const comparisonPathCount = comparisonSim?.rows ?? totalPathCount;
-  const cumulativeEV = histogramMode === "prob" && !comparisonSim
-    ? buildBinnedCumulativeEV(bins, totalPathCount)
-    : [];
-
-  const primaryPriceBars = histogramGroup
-    .selectAll(".hist-bar--price-primary")
-    .data(displayBins)
+  const drawHistogramBars = (
+    seriesBins: SimBin[],
+    pathCount: number,
+    opacity: number,
+    series: "primary" | "comparison",
+  ) => histogramGroup
+    .selectAll(`.hist-bar--${series}`)
+    .data(seriesBins)
     .join("rect")
-    .attr("class", "hist-bar hist-bar--price-primary")
-    .attr("x", priceBarX())
-    .attr("y", (d) => histBarY(d))
-    .attr("height", (d) => histBarHeight(d))
-    .attr("width", 0)
-    .attr("fill", (d) => histogramPriceFill(d))
-    .attr("fill-opacity", histogramOpacity)
+    .attr("class", `hist-bar hist-bar--${series}`)
+    .attr("y", (bin) => histBarY(bin))
+    .attr("height", (bin) => histBarHeight(bin))
+    .attr("fill", (bin) => histogramBarFill(bin, pathCount))
+    .attr("fill-opacity", opacity)
     .attr("shape-rendering", "crispEdges");
 
-  const comparisonPriceBars = histogramGroup
-    .selectAll(".hist-bar--price-comparison")
-    .data(comparisonDisplayBins)
-    .join("rect")
-    .attr("class", "hist-bar hist-bar--price-comparison")
-    .attr("x", priceBarX())
-    .attr("y", (d) => histBarY(d))
-    .attr("height", (d) => histBarHeight(d))
-    .attr("width", 0)
-    .attr("fill", (d) => histogramPriceFill(d))
-    .attr("fill-opacity", histogramOpacity * 0.55)
-    .attr("shape-rendering", "crispEdges");
+  const primaryBars = drawHistogramBars(displayBins, totalPathCount, histogramOpacity, "primary");
+  const comparisonBars = drawHistogramBars(comparisonDisplayBins, comparisonPathCount, histogramOpacity * 0.55, "comparison");
 
-  const primaryPayoffBars = histogramGroup
-    .selectAll(".hist-bar--payoff-primary")
-    .data(displayBins)
-    .join("rect")
-    .attr("class", "hist-bar hist-bar--payoff-primary")
-    .attr("x", (d) => payoffBarX(d, 0))
-    .attr("y", (d) => histBarY(d))
-    .attr("height", (d) => histBarHeight(d))
-    .attr("width", 0)
-    .attr("fill", (d) => histogramPayoffFill(d))
-    .attr("fill-opacity", histogramOpacity)
-    .attr("shape-rendering", "crispEdges");
-
-  const comparisonPayoffBars = histogramGroup
-    .selectAll(".hist-bar--payoff-comparison")
-    .data(comparisonDisplayBins)
-    .join("rect")
-    .attr("class", "hist-bar hist-bar--payoff-comparison")
-    .attr("x", (d) => payoffBarX(d, 0, comparisonPathCount))
-    .attr("y", (d) => histBarY(d))
-    .attr("height", (d) => histBarHeight(d))
-    .attr("width", 0)
-    .attr("fill", (d) => histogramPayoffFill(d, comparisonPathCount))
-    .attr("fill-opacity", histogramOpacity * 0.55)
-    .attr("shape-rendering", "crispEdges");
-
-  // Payoff-zero baseline in the payoff column.
-  histogramGroup
-    .append("line")
-    .attr("class", "hist-payoff-baseline")
-    .attr("x1", PAYOFF_HIST_OFFSET + payoffXZero)
-    .attr("x2", PAYOFF_HIST_OFFSET + payoffXZero)
-    .attr("y1", Math.min(dataTopY, dataBottomY))
-    .attr("y2", Math.max(dataTopY, dataBottomY));
-
-  // Match the histogram's median payoff contour to the overall mean payoff.
-  const meanTerminalPrice = histogramMode === "payoff" && !comparisonSim
-    ? d3.mean(sim.terminalPrices)
-    : undefined;
-  const averagePayoffPrice = meanTerminalPrice != null
-    ? findPayoffCrossingPrice(displayBins, meanPayoff, meanTerminalPrice)
-    : null;
-  const averagePayoffY = averagePayoffPrice != null
-    ? y(averagePayoffPrice)
-    : null;
-  if (averagePayoffY != null) {
-    const markerX = PAYOFF_HIST_OFFSET + Math.max(
-      payoffXZero,
-      xPayoffHist(meanPayoff),
-    ) + 4;
-    const averageLayer = histogramGroup.append("g")
-      .attr("class", "hist-average-payoff")
-      .style("pointer-events", "none");
-    averageLayer.append("line")
-      .attr("x1", markerX)
-      .attr("x2", markerX + 18)
-      .attr("y1", averagePayoffY)
-      .attr("y2", averagePayoffY)
-      .attr("stroke", "#fff")
-      .attr("stroke-width", 1.25);
-    averageLayer.append("text")
-      .attr("x", markerX + 24)
-      .attr("y", averagePayoffY)
-      .attr("text-anchor", "start")
-      .attr("dominant-baseline", "middle")
-      .attr("fill", "#fff")
-      .attr("font-size", 10)
-      .text(formatTooltipPayoff(meanPayoff));
+  if (!priceMode) {
+    histogramGroup.append("line")
+      .attr("class", "hist-payoff-baseline")
+      .attr("x1", histogramZero)
+      .attr("x2", histogramZero)
+      .attr("y1", Math.min(dataTopY, dataBottomY))
+      .attr("y2", Math.max(dataTopY, dataBottomY));
   }
 
-  if (cumulativeEV.length) {
-    // Scale cumulative totals separately so they do not shrink the bars.
-    const cumulativeSpan =
-      (d3.max(cumulativeEV, (point) => Math.abs(point.contribution)) || 1) * 1.1;
-    const xCumulative = d3.scaleLinear()
-      .domain([-cumulativeSpan, cumulativeSpan])
-      .range([PAYOFF_HIST_OFFSET, HISTOGRAM_WIDTH]);
-    const cumulativeLayer = histogramGroup.append("g")
-      .attr("class", "hist-cumulative-ev")
-      .style("pointer-events", "none");
-    cumulativeLayer.append("path")
-      .datum(cumulativeEV)
-      .attr("d", d3.line<(typeof cumulativeEV)[number]>()
-        .x((point) => xCumulative(point.contribution))
-        .y((point) => binPriceY(point.terminalPrice)))
-      .attr("fill", "none")
-      .attr("stroke", "#fff")
-      .attr("stroke-width", 1.25)
-      .attr("stroke-linejoin", "round");
-    const endpoint = cumulativeEV[cumulativeEV.length - 1];
-    cumulativeLayer.append("circle")
-      .attr("cx", xCumulative(endpoint.contribution))
-      .attr("cy", binPriceY(endpoint.terminalPrice))
-      .attr("r", 2)
-      .attr("fill", "#fff");
-    cumulativeLayer.append("text")
-      .attr("x", xCumulative(endpoint.contribution))
-      .attr("y", binPriceY(endpoint.terminalPrice) - 7)
-      .attr("text-anchor", "middle")
-      .attr("fill", "#fff")
-      .attr("font-size", 10)
-      .text(formatTooltipPayoff(endpoint.contribution));
-  }
-
-  // Axis: keep axis height aligned to histogram data range in every mode.
-  const axisGroup = histogramGroup
-    .append("g")
-    .attr("class", "axis")
-    .attr("transform", `translate(${histogramWidth + 4}, 0)`);
   const guideStartX = margin.left + mainWidth;
   const guideEndX =
     margin.left + mainWidth + HISTOGRAM_GAP + histogramWidth + 4;
@@ -2231,9 +1923,6 @@ const updateDynamicScene = (
       .attr("height", bandBottom - bandTop);
   }
 
-  // In stop-loss comparison mode we still label the SVG guides so the second
-  // (stop-loss) line reads clearly. In strategy mode the App renders break-even
-  // prices in the header stats row, so the SVG stays uncluttered.
   if (comparisonSim) {
     visibleBreakEvens.forEach((breakEven, index) => {
       const labelY =
@@ -2256,27 +1945,19 @@ const updateDynamicScene = (
         .attr("dominant-baseline", "middle")
         .text(`${label} · ${priceFormat(breakEven.price)}`);
     });
+  } else {
+    const ordered = [...visibleBreakEvens].sort((a, b) => a.y - b.y);
+    const midpoint = ordered.length === 2
+      ? `${50 * (ordered[0].y + ordered[1].y) / height}%`
+      : null;
+    breakEvenLabels.value = ordered.map(({ price, y }, index) => {
+      const endpoint = `${100 * y / height}%`;
+      const top = midpoint == null ? endpoint
+        : index === 0 ? `min(${endpoint}, calc(${midpoint} - 6px))`
+          : `max(${endpoint}, calc(${midpoint} + 6px))`;
+      return { name: "Break-even", value: formatCompactPrice(price), fullPrice: formatTooltipPrice(price), top };
+    });
   }
-
-  // Right-hand price axis: labels the vertical extent of both histogram columns.
-  const priceTicks = (useLogScale ? d3.scaleLog() : d3.scaleLinear())
-    .domain([safeFinalMin, safeFinalMax]).ticks(4);
-  let previousTickY = Infinity;
-  for (const tick of priceTicks) {
-    const tickY = y(tick);
-    if (tickY < dataTopY - 4 || tickY > dataBottomY + 4) continue;
-    if (Math.abs(tickY - previousTickY) < 24) continue;
-    // Leave room for the mean annotation while keeping its exact price anchor.
-    if (averagePayoffY != null && Math.abs(tickY - averagePayoffY) < 18) continue;
-    previousTickY = tickY;
-    axisGroup
-      .append("text")
-      .attr("x", 8)
-      .attr("y", tickY)
-      .attr("dominant-baseline", "middle")
-      .text(priceFormat(tick));
-  }
-
 
   const histogramHoverHighlight = histogramGroup
     .append("rect")
@@ -2351,29 +2032,20 @@ const updateDynamicScene = (
 
     const layerRect = layerNode.getBoundingClientRect();
     const localY = event.clientY - layerRect.top;
-    // Place the tooltip beyond the chart when the viewport has room. On
-    // narrower screens, keep it as far right as possible without clipping.
-    const preferredX = layerRect.width + HISTOGRAM_TOOLTIP_GAP;
-    const viewportMaxX =
-      window.innerWidth -
-      layerRect.left -
-      HISTOGRAM_TOOLTIP_WIDTH -
-      8;
-    const yPosition = clamp(
-      localY - HISTOGRAM_TOOLTIP_HEIGHT * 0.5,
-      48,
-      Math.max(48, layerRect.height - HISTOGRAM_TOOLTIP_HEIGHT - 8),
-    );
-    const compactPrice = (price: number): string => `$${(price / 1000).toFixed(1)}k`;
+    const viewportWidth = document.documentElement.clientWidth;
+    const tooltipWidth = Math.min(HISTOGRAM_TOOLTIP_WIDTH, viewportWidth - 16);
+    const preferredX = event.clientX - layerRect.left - tooltipWidth - HISTOGRAM_TOOLTIP_GAP;
+    const preferredY = localY - HISTOGRAM_TOOLTIP_HEIGHT * 0.5;
     histogramTooltip.value = {
-      x: clamp(preferredX, 8, Math.max(8, viewportMaxX)),
-      y: yPosition,
-      priceRange: `${compactPrice(bin.x0)}–${compactPrice(bin.x1)} at expiry`,
+      x: clamp(preferredX, 8 - layerRect.left, viewportWidth - layerRect.left - tooltipWidth - 8),
+      y: clamp(preferredY, 8 - layerRect.top, window.innerHeight - layerRect.top - HISTOGRAM_TOOLTIP_HEIGHT - 8),
+      priceRange: `${formatTooltipPrice(bin.x0)}–${formatTooltipPrice(bin.x1)}`,
       paths: `${bin.count.toLocaleString("en-US")} / ${totalPathCount.toLocaleString("en-US")} paths`,
       medianMaxDrawdown: bin.count > 0
         ? `${bin.medianMaxDrawdown > 0 ? "−" : ""}${(bin.medianMaxDrawdown * 100).toFixed(1)}%` : "—",
       medianRealizedVol: bin.count > 0 ? `${(bin.medianRealizedVol * 100).toFixed(0)}%` : "—",
-      medianPayoff: bin.count > 0 ? formatTooltipPayoff(bin.medianPayoff) : "—",
+      payoff: weightedMode ? formatTooltipContribution(binPayoff(bin, totalPathCount))
+        : bin.count > 0 ? formatTooltipPayoff(bin.medianPayoff) : "—",
     };
   };
 
@@ -2425,25 +2097,25 @@ const updateDynamicScene = (
 
   const drawMuGuide = (mu: number, vol: number): void => {
     muGuide.style("display", "block");
-    updateForwardLabels(mu, vol);
     muLine
       .style("stroke-width", driftHover ? 4.5 : 2.2)
       .style("stroke-opacity", driftHover ? 1 : 0.85);
     emit("guide-update", { mu, vol });
     const samples = 48;
-    const points: { t: number; lower: number; upper: number }[] = [];
+    const points: { t: number; forward: number; lower: number; upper: number }[] = [];
     const sigma = vol;
     for (let i = 0; i < samples; i += 1) {
       const t = (i / (samples - 1)) * maxElapsed;
-      const center = Math.max(1e-6, baseline * Math.exp(mu * t));
+      const forward = baseline * Math.exp(mu * t);
+      const center = Math.max(1e-6, forward);
       const band = sigma * Math.sqrt(t);
       const upper = center * Math.exp(band);
       const lower = center * Math.exp(-band);
-      points.push({ t, lower, upper });
+      points.push({ t, forward, lower, upper });
     }
     muLine.attr("d", muConeLine(points.map((point) => ({
       t: point.t,
-      value: baseline * Math.exp(mu * point.t),
+      value: point.forward,
     }))));
     muConeFill.attr("d", muConeArea(points));
     muConeUpper.attr(
@@ -2454,6 +2126,22 @@ const updateDynamicScene = (
       "d",
       muConeLine(points.map((point) => ({ t: point.t, value: point.lower }))),
     );
+
+    const terminal = points[points.length - 1];
+    const forwardY = 100 * (margin.top + y(terminal.forward)) / height;
+    conePrices.value = [
+      { name: "Upper one-standard-deviation price", price: terminal.upper, side: "upper" },
+      { name: "Forward price", price: terminal.forward, side: "forward" },
+      { name: "Lower one-standard-deviation price", price: terminal.lower, side: "lower" },
+    ].flatMap(({ name, price, side }) => {
+      const plotY = y(price);
+      if (!Number.isFinite(plotY) || plotY < 0 || plotY > mainHeight) return [];
+      const endpoint = `${100 * (margin.top + plotY) / height}%`;
+      // Separate values at short horizons while keeping each close to its endpoint.
+      const top = side === "upper" ? `min(${endpoint}, calc(${forwardY}% - 15px))`
+        : side === "lower" ? `max(${endpoint}, calc(${forwardY}% + 15px))` : endpoint;
+      return [{ name, value: formatCompactPrice(price), fullPrice: formatTooltipPrice(price), top }];
+    });
   };
 
   const getPointerSample = (
@@ -2642,69 +2330,52 @@ const updateDynamicScene = (
   };
 
   const updateHistogram = (progress: number): void => {
-    const clampedProgress = Math.max(0, Math.min(1, progress));
-    primaryPriceBars
-      .attr("x", priceBarX())
-      .attr("width", (d) => priceBarWidth(d, clampedProgress));
-    comparisonPriceBars
-      .attr("x", priceBarX())
-      .attr("width", (d) => priceBarWidth(d, clampedProgress));
-    primaryPayoffBars
-      .attr("x", (d) => payoffBarX(d, clampedProgress))
-      .attr("width", (d) => payoffBarWidth(d, clampedProgress));
-    comparisonPayoffBars
-      .attr("x", (d) =>
-        payoffBarX(d, clampedProgress, comparisonPathCount),
-      )
-      .attr("width", (d) =>
-        payoffBarWidth(d, clampedProgress, comparisonPathCount),
-      );
+    for (const [bars, pathCount] of [
+      [primaryBars, totalPathCount],
+      [comparisonBars, comparisonPathCount],
+    ] as const) {
+      bars.each(function (bin) {
+        const end = xHistogram(histogramValue(bin, pathCount) * progress);
+        this.setAttribute("x", String(Math.min(histogramZero, end)));
+        this.setAttribute("width", String(Math.abs(end - histogramZero)));
+      });
+    }
   };
 
   if (!totalCloud && bins.length === 0) return;
   const cloudRenderIndices = activeCloudIndices;
   const renderedCloudCount = cloudRenderIndices.length;
   let cloudCursor = 0;
+  const revealStart = reveal ? performance.now() : resumedRevealStart;
 
   const drawBatch = (now: number): void => {
-    const start = drawBatchStartTs ?? now;
-    drawBatchStartTs = start;
-    const progress = Math.min(1, (now - start) / REVEAL_DURATION_MS);
+    const progress = revealStart == null
+      ? 1
+      : clamp((now - revealStart) / REVEAL_DURATION_MS, 0, 1);
     const targetCloud = Math.floor(progress * renderedCloudCount);
-
-    updateHistogram(progress);
-
-    for (let i = cloudCursor; i < targetCloud; i += 1) {
-      const pathIndex = cloudRenderIndices[i];
+    const deadline = revealStart == null ? Infinity : performance.now() + REVEAL_FRAME_BUDGET_MS;
+    while (cloudCursor < targetCloud) {
+      const pathIndex = cloudRenderIndices[cloudCursor++];
       drawCloudPath(
         paths[pathIndex],
-        cloudFillForPath(pathIndex),
+        payoffColorRamp(sampledPayoffs[pathIndex] ?? 0),
         opacityForPath(pathIndex),
       );
+      if (performance.now() >= deadline) break;
     }
-    cloudCursor = targetCloud;
+    updateHistogram(renderedCloudCount ? Math.min(progress, cloudCursor / renderedCloudCount) : progress);
 
-    if (progress < 1) {
+    if (progress < 1 || cloudCursor < renderedCloudCount) {
       cloudRevealRaf = requestAnimationFrame(drawBatch);
       return;
     }
-    updateHistogram(1);
-
-    for (let i = cloudCursor; i < renderedCloudCount; i += 1) {
-      const pathIndex = cloudRenderIndices[i];
-      drawCloudPath(
-        paths[pathIndex],
-        cloudFillForPath(pathIndex),
-        opacityForPath(pathIndex),
-      );
-    }
-    cloudCursor = renderedCloudCount;
-    drawBatchStartTs = null;
+    cloudRevealStartedAt = null;
     cloudRevealRaf = null;
   };
 
-  let drawBatchStartTs: number | null = null;
-  cloudRevealRaf = requestAnimationFrame(drawBatch);
+  cloudRevealStartedAt = revealStart;
+  if (revealStart != null) cloudRevealRaf = requestAnimationFrame(drawBatch);
+  else drawBatch(0);
 };
 
 const draw = async (): Promise<void> => {
@@ -2898,6 +2569,12 @@ const runDrawQueue = async (): Promise<void> => {
 onMounted(() => {
   componentMounted = true;
   window.addEventListener("blur", resetHistogramHover);
+  if (!props.payoffDisplayMode && chartLayerRef.value) {
+    histogramResizeObserver = new ResizeObserver(([entry]) => {
+      if (scene) positionHistogram(scene.histogramGroup, entry.contentRect.width);
+    });
+    histogramResizeObserver.observe(chartLayerRef.value);
+  }
   scheduleDraw();
 });
 watch(
@@ -2917,7 +2594,6 @@ watch(
     props.histBins,
     props.histBinsMultiplier,
     props.samplePathLimit,
-    props.histMode,
     props.histogramOpacity,
     props.colorMin,
     props.colorMax,
@@ -2930,6 +2606,7 @@ watch(
     props.payoffDisplayMode,
     props.payoffChartMode,
     props.payoffChartContext,
+    props.histMode,
   ],
   () => {
     if (!componentMounted || !cachedSim || !canvasRef.value) return;
@@ -2942,6 +2619,7 @@ watch(
       canvasCtx,
       cachedSim,
       cachedComparisonSim,
+      false,
     );
   },
 );
@@ -2968,6 +2646,7 @@ watch(
   scheduleDraw,
 );
 onUnmounted(() => {
+  histogramResizeObserver?.disconnect();
   window.removeEventListener("blur", resetHistogramHover);
   resetHistogramHover();
   clearHistogramHover = null;
@@ -3008,9 +2687,27 @@ onUnmounted(() => {
       :aria-label="
         payoffDisplayMode
           ? `${payoffChartMode === 'cumulative' ? 'Cumulative expected value' : payoffDisplayMode === 'frequency' ? 'Frequency weighted' : 'Payoff'} option and perpetual comparison`
-          : `Brownian motion cloud chart, ${priceScale ?? 'log'} price scale`
+          : `Simulated price paths and ${histMode === 'price' ? 'terminal price distribution' : histMode === 'weighted' ? 'weighted payoff' : 'payoff distribution'}, ${priceScale ?? 'log'} price scale`
       "
     ></svg>
+    <div v-if="conePrices.length" class="chart-price-labels" :style="{ left: coneLabelAnchor }">
+      <span
+        v-for="price in conePrices"
+        :key="price.name"
+        class="chart-price-label cone-price-label"
+        :aria-label="`${price.name} ${price.fullPrice}`"
+        :style="{ top: price.top }"
+      >{{ price.value }}</span>
+    </div>
+    <div v-if="breakEvenLabels.length" class="chart-price-labels strategy-break-even-labels">
+      <span
+        v-for="(price, index) in breakEvenLabels"
+        :key="index"
+        class="chart-price-label strategy-break-even-label"
+        :aria-label="`${price.name} ${price.fullPrice}`"
+        :style="{ top: price.top }"
+      >{{ price.value }}</span>
+    </div>
     <Transition name="histogram-tooltip">
       <div
         v-if="histogramTooltip"
@@ -3021,12 +2718,13 @@ onUnmounted(() => {
           top: `${histogramTooltip.y}px`,
         }"
       >
+        <div class="histogram-tooltip-kicker">Terminal price</div>
         <div class="histogram-tooltip-range">{{ histogramTooltip.priceRange }}</div>
         <div class="histogram-tooltip-path-count">{{ histogramTooltip.paths }}</div>
         <dl class="histogram-tooltip-stats">
           <div>
-            <dt>Median payoff:</dt>
-            <dd>{{ histogramTooltip.medianPayoff }}</dd>
+            <dt>{{ histMode === 'weighted' ? 'Contribution to expected P&L' : 'Median payoff' }}:</dt>
+            <dd>{{ histogramTooltip.payoff }}</dd>
           </div>
           <div title="Median of each path’s largest peak-to-trough underlying-price decline, including the initial price.">
             <dt>Median max drawdown before expiry:</dt>
@@ -3107,6 +2805,35 @@ onUnmounted(() => {
   z-index: 1;
 }
 
+.chart-price-labels {
+  position: absolute;
+  inset-block: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.chart-price-label {
+  position: absolute;
+  transform: translateY(-50%);
+  color: var(--chart-label-color, #898e97);
+  font-size: 9px;
+  line-height: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cone-price-label {
+  left: 5px;
+}
+
+.strategy-break-even-labels {
+  right: 5px;
+}
+
+.strategy-break-even-label {
+  right: 0;
+}
+
 .histogram-tooltip {
   position: absolute;
   z-index: 12;
@@ -3123,10 +2850,27 @@ onUnmounted(() => {
 }
 
 .path-summary-tooltip {
-  width: 310px;
+  width: min(264px, calc(100vw - 16px));
+  padding: 11px 12px;
+  border-color: rgba(255, 255, 255, 0.09);
+  border-radius: 6px;
+  background: #131316;
+  box-shadow: none;
 }
 
-.path-summary-tooltip .histogram-tooltip-range { margin-top: 0; }
+.path-summary-tooltip .histogram-tooltip-kicker {
+  color: #898e97;
+  font: inherit;
+  font-size: 10px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.path-summary-tooltip .histogram-tooltip-range {
+  margin-top: 5px;
+  color: #f1f2f5;
+  font-size: 13px;
+}
 .path-summary-tooltip .histogram-tooltip-stats dt,
 .path-summary-tooltip .histogram-tooltip-stats dd { font-size: 11px; }
 .histogram-tooltip-path-count {
@@ -3578,13 +3322,7 @@ onUnmounted(() => {
   shape-rendering: geometricPrecision;
 }
 
-:deep(.forward-value-label) {
-  fill: #8b9198;
-  font-size: 11px;
-  font-family: inherit;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
+
 
 :deep(.axis path),
 :deep(.axis line),

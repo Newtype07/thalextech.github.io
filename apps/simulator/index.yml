@@ -1,3 +1,3 @@
 title: "Simulator"
-description: "Simulate multi-leg strategies or compare an ATM option with a risk-matched perpetual stop across the same price paths."
+description: "Simulate multi-leg option strategies and explore their payoff distributions."
 image: "/images/simulator.png"

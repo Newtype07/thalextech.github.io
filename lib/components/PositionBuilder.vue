@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   vol: number;
   T: number;
   showTte?: boolean;
+  showCombinationTitle?: boolean;
   instruments?: ThalexInstrument[];
   tickerByInstrument?: Record<string, { data: unknown; fetchedAt: number }>;
   indexName?: string | null;
@@ -25,7 +26,7 @@ const props = withDefaults(defineProps<{
     iv: number;
     greeks: ReturnType<typeof blackScholesGreeks>;
   }>;
-}>(), { showIndexSummary: true });
+}>(), { showIndexSummary: true, showCombinationTitle: true });
 
 const emit = defineEmits<{
   (event: "update:legs", value: PositionLeg[]): void;
@@ -657,7 +658,7 @@ const totalMarkPrice = computed<number | null>(() => {
   }">
     <div v-if="isMinimal" class="builder-heading">
       <div class="combination-heading">
-        <h1 v-if="combinationTitle">{{ combinationTitle }}</h1>
+        <h1 v-if="props.showCombinationTitle && combinationTitle">{{ combinationTitle }}</h1>
         <div class="maturity-summary">
           <StyledSelectMenu
             class="maturity-select"

@@ -1,14 +1,26 @@
 <script setup>
-import { computed, ref, watch, onBeforeUnmount } from "vue";
+import { computed, getCurrentInstance, ref, watch, onBeforeUnmount } from "vue";
 import { loadCalibrationProfile } from "../market-model/profiles.js";
+import StyledSelectMenu from "./StyledSelectMenu.vue";
 const props = defineProps({ modelValue: { type: Object, required: true }, asset: { type: String, required: true },
   forwardAvailable: { type: Boolean, default: false }, showManual: { type: Boolean, default: true },
-  showForwardRatio: { type: Boolean, default: true },
+  showForwardRatio: { type: Boolean, default: true }, showHeading: { type: Boolean, default: true },
   manualDefaults: { type: Object, default: () => ({ volOfVol: .5, correlation: 0, jumpIntensity: 0, jumpMean: 0, jumpVol: 0 }) } });
 const emit = defineEmits(["update:modelValue"]);
 const loading = ref(false), message = ref(""), estimate = ref(null);
 const settings = computed(() => props.modelValue);
 const manual = computed(() => ({ ...props.manualDefaults, ...settings.value.manual }));
+const fieldId = `market-assumptions-${getCurrentInstance().uid}`;
+const shapeOptions = computed(() => [
+  { value: "flat", label: "Flat RV" },
+  { value: "forward", label: "Live forward curve", disabled: !props.forwardAvailable },
+]);
+const dynamicsOptions = [
+  { value: "constant", label: "Deterministic variance" },
+  { value: "stochastic", label: "Stochastic variance" },
+  { value: "jumps", label: "Stochastic variance + jumps" },
+];
+const lookbackOptions = [30, 90, 180, 365].map(days => ({ value: days, label: `${days} days` }));
 let controller;
 function update(key, value) { emit("update:modelValue", { ...settings.value, [key]: value }); }
 async function load() {
@@ -37,22 +49,28 @@ const date = ts => new Date(ts * 1000).toISOString().slice(0, 10);
 </script>
 
 <template>
-  <section class="market-assumptions" aria-label="Market assumptions">
-    <h3>Market assumptions</h3>
+  <section class="market-assumptions" :class="{ 'has-heading': showHeading }" aria-label="Market assumptions">
+    <h3 v-if="showHeading">Market assumptions</h3>
     <div class="market-fields">
-      <label>Volatility shape<select :value="settings.shape" @change="update('shape', $event.target.value)">
-        <option value="flat">Flat RV</option><option value="forward" :disabled="!forwardAvailable">Live forward curve</option>
-      </select></label>
-      <label>Path dynamics<select :value="settings.dynamics" @change="update('dynamics', $event.target.value)">
-        <option value="constant">Deterministic variance</option><option value="stochastic">Stochastic variance</option><option value="jumps">Stochastic variance + jumps</option>
-      </select></label>
+      <div class="market-field">
+        <label :for="`${fieldId}-shape`">Volatility shape</label>
+        <StyledSelectMenu :id="`${fieldId}-shape`" label="Volatility shape" :model-value="settings.shape"
+          :options="shapeOptions" @update:model-value="update('shape', $event)" />
+      </div>
+      <div class="market-field">
+        <label :for="`${fieldId}-dynamics`">Path dynamics</label>
+        <StyledSelectMenu :id="`${fieldId}-dynamics`" label="Path dynamics" :model-value="settings.dynamics"
+          :options="dynamicsOptions" @update:model-value="update('dynamics', $event)" />
+      </div>
       <label v-if="settings.shape === 'flat'">Flat RV · %<input :value="Number.isFinite(settings.rv) ? Number((settings.rv * 100).toFixed(2)) : ''" type="number" min="0" step="0.01" required
         @input="update('rv', $event.target.value === '' ? NaN : Number($event.target.value) / 100)" /></label>
       <label v-else-if="showForwardRatio">RV / forward IV<input :value="settings.rvMultiplier" type="number" min="0" step="any" required
         @input="update('rvMultiplier', $event.target.value === '' ? NaN : Number($event.target.value))" /></label>
-      <label>Historical lookback<select :value="settings.lookbackDays ?? 90" @change="update('lookbackDays', Number($event.target.value))">
-        <option v-for="days in [30, 90, 180, 365]" :key="days" :value="days">{{ days }} days</option>
-      </select></label>
+      <div class="market-field">
+        <label :for="`${fieldId}-lookback`">Historical lookback</label>
+        <StyledSelectMenu :id="`${fieldId}-lookback`" label="Historical lookback" :model-value="settings.lookbackDays ?? 90"
+          :options="lookbackOptions" @update:model-value="update('lookbackDays', $event)" />
+      </div>
     </div>
     <p v-if="loading">Loading historical estimates…</p>
     <template v-if="estimate && estimate.status !== 'unavailable'">
@@ -86,11 +104,45 @@ const date = ts => new Date(ts * 1000).toISOString().slice(0, 10);
 </template>
 
 <style scoped>
-.market-assumptions { color: #ddd; font-size: 12px; border-top: 1px solid #292929; padding-top: 14px; margin-top: 18px; }
+.market-assumptions { color: #e8eaed; font-size: 12px; }
+.market-assumptions.has-heading { border-top: 1px solid #292929; padding-top: 14px; margin-top: 18px; }
 h3 { font-size: 12px; font-weight: 600; margin: 0 0 12px; }
-.market-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-label { display: flex; flex-direction: column; gap: 6px; color: #aaa; }
-input, select, button { box-sizing: border-box; min-width: 0; color: #ddd; background: #111; border: 1px solid #333; border-radius: 4px; padding: 7px; font: inherit; }
-button { cursor: pointer; } p { color: #999; line-height: 1.6; font-size: 11px; }
+.market-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
+.market-field, label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+label { color: #a4a8af; font-size: 11px; }
+input, .market-field :deep(.styledSelectTrigger) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-bottom-color: #3a3b40;
+  border-radius: 4px;
+  background: #1a1b1f;
+  color: #f1f2f5;
+  font: inherit;
+  font-size: 12px;
+}
+.market-field :deep(.styledSelectTrigger) { gap: 6px; text-align: left; }
+input { appearance: textfield; text-align: right; font-variant-numeric: tabular-nums; }
+input::-webkit-inner-spin-button, input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+input:hover, .market-field :deep(.styledSelectTrigger:hover) { background: #202126; }
+input:focus, .market-field :deep(.styledSelectTrigger[aria-expanded="true"]) {
+  border-color: #666b75;
+  outline: none;
+}
+button {
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+  color: #d3d5da;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+button:hover { color: #fff; }
+p, :slotted(p) { color: #999; line-height: 1.6; font-size: 11px; }
 .market-message { color: #e6be7c; }
 </style>
