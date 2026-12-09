@@ -1,6 +1,6 @@
 <script setup>
 import * as d3 from "d3";
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { snapTradeWindow } from "../trade-window.js";
 import { copyChartToClipboard, exportChartToPng } from "../../../../lib/export-png.js";
 
@@ -16,18 +16,18 @@ const props = defineProps({
   comboTitle: { type: String, default: "" },
   subtitle: { type: String, default: "" },
   loading: { type: Boolean, default: false },
-  resolutionKey: { type: String, default: "900" },
-  resolutionOptions: { type: Array, default: () => [] },
+  lowerMode: { type: String, default: "mark" },
   greekEvolutionData: { type: Array, default: () => [] },
 });
 const emit = defineEmits([
-  "update:resolutionKey",
   "update:timeAnchorTs",
   "update:timeRangeTs",
   "update:lowerMode",
 ]);
 
 const svgRef = ref(null);
+const chartWidth = ref(0);
+let chartObserver;
 const SVG_FONT_FAMILY =
   'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"';
 const CHART_COLORS = Object.freeze({
@@ -51,14 +51,12 @@ const CHART_COLORS = Object.freeze({
 
 let brushedDomain = null;
 let hiddenDetailSeriesKeys = new Set();
-let bottomMode = "mark";
-let resolutionMenuOpen = false;
 let lastEmittedTimeAnchorTs = null;
 let lastEmittedTimeRangeKey = null;
 
 const layout = {
   width: 1200,
-  headerHeight: 84,
+  headerHeight: 60,
   topPanelHeight: 300,
   bottomPanelHeight: 420,
   greekEvolutionPanelHeight: 860,
@@ -67,15 +65,23 @@ const layout = {
 };
 
 const BOTTOM_TOP_INSET = 36;
-const RESOLUTION_TOGGLE_X = 8;
-const RESOLUTION_TOGGLE_Y = 6;
-const LOWER_MODE_TOGGLE_X = 12;
 const BOTTOM_MODE_OPTIONS = [
   { key: "mark", label: "Mark" },
   { key: "greeks", label: "Greeks P&L" },
   { key: "hedge", label: "Hedge P&L" },
-  { key: "greekEvolution", label: "Greek evol" },
+  { key: "greekEvolution", label: "Evolution", accessibleLabel: "Greek evolution" },
 ];
+// Reserve enough room for the HTML controls even when the SVG scales down.
+const panelGap = computed(() => chartWidth.value > 0
+  ? Math.max(layout.panelGap, Math.ceil(32 * layout.width / chartWidth.value))
+  : layout.panelGap);
+const bottomPanelY = computed(() => layout.headerHeight + layout.topPanelHeight + panelGap.value);
+const activeBottomPanelHeight = computed(() => props.lowerMode === "greekEvolution"
+  ? layout.greekEvolutionPanelHeight
+  : layout.bottomPanelHeight);
+const svgHeight = computed(() => bottomPanelY.value + activeBottomPanelHeight.value);
+const lowerToolbarTop = computed(() => `${100 * (bottomPanelY.value - panelGap.value / 2) / svgHeight.value}%`);
+
 const GREEK_EVOLUTION_OPTIONS = [
   { key: "delta", label: "Delta", color: CHART_COLORS.delta },
   { key: "gamma", label: "Gamma", color: CHART_COLORS.gammaTheta },
@@ -436,194 +442,6 @@ const toggleDetailSeries = (key) => {
   render();
 };
 
-const getResolutionLabel = () => {
-  const options = Array.isArray(props.resolutionOptions)
-    ? props.resolutionOptions
-    : [];
-  const match = options.find(
-    (option) => String(option?.key) === String(props.resolutionKey),
-  );
-  return match?.label ?? String(props.resolutionKey ?? "");
-};
-
-const drawResolutionControl = (svg) => {
-  const options = Array.isArray(props.resolutionOptions)
-    ? props.resolutionOptions
-    : [];
-  if (!options.length) return;
-
-  const label = `Resolution ${getResolutionLabel()}`;
-  const buttonHeight = 24;
-  const buttonWidth = Math.max(112, Math.round(24 + label.length * 6.3));
-
-  const trigger = svg
-    .append("g")
-    .attr("data-export-exclude", "")
-    .attr(
-      "transform",
-      `translate(${RESOLUTION_TOGGLE_X},${RESOLUTION_TOGGLE_Y})`,
-    )
-    .style("cursor", "pointer")
-    .on("click", (event) => {
-      event.stopPropagation();
-      resolutionMenuOpen = !resolutionMenuOpen;
-      render();
-    });
-
-  trigger
-    .append("rect")
-    .attr("x", 0)
-    .attr("y", 0)
-    .attr("width", buttonWidth)
-    .attr("height", buttonHeight)
-    .attr("rx", 12)
-    .attr("fill", "#12161e")
-    .attr("stroke", "#2a2f3b")
-    .attr("stroke-width", 1);
-
-  trigger
-    .append("text")
-    .attr("x", buttonWidth / 2)
-    .attr("y", buttonHeight / 2 + 0.5)
-    .attr("text-anchor", "middle")
-    .attr("dominant-baseline", "middle")
-    .attr("fill", CHART_COLORS.secondaryText)
-    .style("font-size", "10px")
-    .style("font-weight", 600)
-    .text(label);
-
-  if (!resolutionMenuOpen) return;
-
-  const rowHeight = 24;
-  const menuWidth = Math.max(buttonWidth, 96);
-  const menuY = buttonHeight + 6;
-  const menuHeight = options.length * rowHeight;
-
-  const menu = svg
-    .append("g")
-    .attr("data-export-exclude", "")
-    .attr(
-      "transform",
-      `translate(${RESOLUTION_TOGGLE_X},${RESOLUTION_TOGGLE_Y + menuY})`,
-    );
-
-  menu
-    .append("rect")
-    .attr("x", 0)
-    .attr("y", 0)
-    .attr("width", menuWidth)
-    .attr("height", menuHeight)
-    .attr("rx", 6)
-    .attr("fill", "#0a0d12")
-    .attr("stroke", "#2a2f3b")
-    .attr("stroke-width", 1);
-
-  for (let i = 0; i < options.length; i += 1) {
-    const option = options[i];
-    const rowRectFillDefault = "#0f131b";
-    const rowRectFillHover = "#1a212d";
-    const row = menu
-      .append("g")
-      .attr("transform", `translate(0,${i * rowHeight})`)
-      .style("cursor", "pointer")
-      .on("mouseover", function () {
-        d3.select(this).select("rect").attr("fill", rowRectFillHover);
-        d3.select(this)
-          .select("text")
-          .attr("fill", "#f2f4ff")
-          .style("font-weight", 700);
-      })
-      .on("mouseout", function () {
-        d3.select(this).select("rect").attr("fill", rowRectFillDefault);
-        d3.select(this)
-          .select("text")
-          .attr("fill", CHART_COLORS.secondaryText)
-          .style("font-weight", 600);
-      })
-      .on("click", (event) => {
-        event.stopPropagation();
-        resolutionMenuOpen = false;
-        const nextKey = String(option?.key ?? "");
-        if (nextKey && nextKey !== String(props.resolutionKey)) {
-          emit("update:resolutionKey", nextKey);
-          return;
-        }
-        render();
-      });
-
-    row
-      .append("rect")
-      .attr("x", 0)
-      .attr("y", 0)
-      .attr("width", menuWidth)
-      .attr("height", rowHeight)
-      .attr("fill", rowRectFillDefault);
-
-    row
-      .append("text")
-      .attr("x", menuWidth / 2)
-      .attr("y", rowHeight / 2 + 0.5)
-      .attr("text-anchor", "middle")
-      .attr("dominant-baseline", "middle")
-      .attr("fill", CHART_COLORS.secondaryText)
-      .style("font-size", "10px")
-      .style("font-weight", 600)
-      .text(option?.label ?? "");
-  }
-};
-
-const drawLowerModeToggle = (group) => {
-  const toggleGroup = group
-    .append("g")
-    .attr("data-export-exclude", "")
-    .attr("transform", `translate(${LOWER_MODE_TOGGLE_X},6)`);
-
-  let xOffset = 0;
-  for (const option of BOTTOM_MODE_OPTIONS) {
-    const isActive = bottomMode === option.key;
-    const width = Math.max(56, Math.round(18 + String(option.label).length * 6.1));
-    const height = 24;
-    const item = toggleGroup
-      .append("g")
-      .attr("transform", `translate(${xOffset},0)`)
-      .style("cursor", "pointer")
-      .on("click", (event) => {
-        event.stopPropagation();
-        if (bottomMode === option.key) return;
-        bottomMode = option.key;
-        emit("update:lowerMode", bottomMode);
-        render();
-      });
-
-    item
-      .append("rect")
-      .attr("x", 0)
-      .attr("y", 0)
-      .attr("width", width)
-      .attr("height", height)
-      .attr("rx", 12)
-      .attr("fill", isActive ? "#2b2f38" : "#12161e")
-      .attr("stroke", isActive ? "#3d4452" : "#2a2f3b")
-      .attr("stroke-width", 1);
-
-    item
-      .append("text")
-      .attr("x", width / 2)
-      .attr("y", 12.5)
-      .attr("text-anchor", "middle")
-      .attr("dominant-baseline", "middle")
-      .attr(
-        "fill",
-        isActive ? CHART_COLORS.primaryText : CHART_COLORS.secondaryText,
-      )
-      .style("font-size", "10px")
-      .style("font-weight", 600)
-      .text(option.label);
-
-    xOffset += width + 8;
-  }
-};
-
 const emitTimeAnchorIfChanged = (
   indexPoints,
   domain = null,
@@ -960,21 +778,9 @@ const render = () => {
   const innerWidth = layout.width - layout.margin.left - layout.margin.right;
   const topInnerHeight =
     layout.topPanelHeight - layout.margin.top - layout.margin.bottom;
-  const activeBottomPanelHeight =
-    bottomMode === "greekEvolution"
-      ? layout.greekEvolutionPanelHeight
-      : layout.bottomPanelHeight;
-  const bottomInnerHeight =
-    activeBottomPanelHeight - layout.margin.top - layout.margin.bottom;
-  const totalHeight =
-    layout.headerHeight +
-    layout.topPanelHeight +
-    layout.panelGap +
-    activeBottomPanelHeight;
-
+  const bottomInnerHeight = activeBottomPanelHeight.value - layout.margin.top - layout.margin.bottom;
+  const totalHeight = svgHeight.value;
   const topPanelY = layout.headerHeight;
-  const bottomPanelY =
-    layout.headerHeight + layout.topPanelHeight + layout.panelGap;
 
   const svg = d3
     .select(svgRef.value)
@@ -989,12 +795,6 @@ const render = () => {
       : "Index price and combination analytics.");
 
   svg.selectAll("*").remove();
-  svg.on("click.resolution-menu", () => {
-    if (!resolutionMenuOpen) return;
-    resolutionMenuOpen = false;
-    render();
-  });
-
   svg
     .append("rect")
     .attr("x", 0)
@@ -1005,6 +805,7 @@ const render = () => {
 
   if (!index.length) {
     emitTimeAnchorIfChanged([], null, true);
+    if (props.loading) return;
     svg
       .append("text")
       .attr("x", layout.width / 2)
@@ -1012,7 +813,7 @@ const render = () => {
       .attr("text-anchor", "middle")
       .attr("fill", CHART_COLORS.secondaryText)
       .style("font-size", "14px")
-      .text(props.loading ? "Loading..." : "No data for this range.");
+      .text("No data for this range.");
     return;
   }
 
@@ -1110,11 +911,10 @@ const render = () => {
 
   const bottomPanelGroup = svg
     .append("g")
-    .attr("transform", `translate(0,${bottomPanelY})`);
+    .attr("transform", `translate(0,${bottomPanelY.value})`);
 
   const drawBottom = (domain = null) => {
     bottomPanelGroup.selectAll("*").remove();
-    drawLowerModeToggle(bottomPanelGroup);
 
     const domainStart = domain?.[0] ?? xDomain?.[0];
     const domainEnd = domain?.[1] ?? xDomain?.[1];
@@ -1130,7 +930,7 @@ const render = () => {
         `translate(${layout.margin.left},${layout.margin.top})`,
       );
 
-    if (bottomMode === "greekEvolution") {
+    if (props.lowerMode === "greekEvolution") {
       drawGreekEvolutionPanels({
         plotGroup,
         innerWidth,
@@ -1154,7 +954,7 @@ const render = () => {
         .attr("text-anchor", "middle")
         .attr("fill", CHART_COLORS.secondaryText)
         .style("font-size", "10px")
-        .text(emptyMessageByMode[bottomMode] || "No data in selected range");
+        .text(emptyMessageByMode[props.lowerMode] || "No data in selected range");
       return;
     }
 
@@ -1167,7 +967,7 @@ const render = () => {
       subtitle = `${formatDate(titleDateFrom)} - ${formatDate(titleDateTo)} (${days.toFixed(1)} days)`;
     }
 
-    if (bottomMode === "mark") {
+    if (props.lowerMode === "mark") {
       const markPoints = comboFiltered.filter(point => Number.isFinite(point.mark_price_close));
       const firstMarkPoint = markPoints[0];
       const lastVisibleMarkPoint = markPoints[markPoints.length - 1];
@@ -1414,7 +1214,7 @@ const render = () => {
       return;
     }
 
-    if (bottomMode === "hedge") {
+    if (props.lowerMode === "hedge") {
       const hedgePoints = comboFiltered.map((point) => {
         const realized = Number.isFinite(point.hedge_realized_cumulative)
           ? point.hedge_realized_cumulative
@@ -2060,7 +1860,6 @@ const render = () => {
   drawTradeSpotlight(brushedDomain);
   drawBottom(brushedDomain);
   emitTimeAnchorIfChanged(index, brushedDomain, false);
-  drawResolutionControl(svg);
 };
 
 watch(
@@ -2075,8 +1874,8 @@ watch(
     props.comboTitle,
     props.subtitle,
     props.loading,
-    props.resolutionKey,
-    props.resolutionOptions,
+    props.lowerMode,
+    panelGap.value,
     props.showHigherOrderGreeks,
     props.greekEvolutionData,
   ],
@@ -2086,17 +1885,62 @@ watch(
 );
 
 onMounted(() => {
+  chartObserver = new ResizeObserver(([entry]) => {
+    chartWidth.value = entry.contentRect.width;
+  });
+  chartObserver.observe(svgRef.value.parentElement);
   render();
 });
+
+onUnmounted(() => chartObserver?.disconnect());
 </script>
 
 <template>
-  <div class="chartContainer">
-    <svg ref="svgRef" class="chartSvg" />
+  <div class="chartFrame">
+    <div v-if="$slots['index-controls']" class="indexToolbar">
+      <slot name="index-controls" />
+    </div>
+    <div class="chartContainer">
+      <svg ref="svgRef" class="chartSvg" />
+      <div v-if="indexData.length" class="lowerToolbar" :style="{ top: lowerToolbarTop }">
+        <div class="toolbar-asset-switch chartModes" role="group" aria-label="Lower chart">
+          <button
+            v-for="mode in BOTTOM_MODE_OPTIONS"
+            :key="mode.key"
+            type="button"
+            class="toolbarOption"
+            :class="{ active: lowerMode === mode.key }"
+            :aria-label="mode.accessibleLabel"
+            :aria-pressed="lowerMode === mode.key"
+            @click="emit('update:lowerMode', mode.key)"
+          >{{ mode.label }}</button>
+        </div>
+        <slot name="lower-controls" />
+      </div>
+    </div>
   </div>
 </template>
 
+<style scoped src="../../../../lib/components/toolbar.css"></style>
+
 <style scoped>
+.chartFrame { position: relative; }
+
+.indexToolbar {
+  position: relative;
+  z-index: 2;
+  min-height: 28px;
+  padding-inline: 5px;
+}
+
+@container combo-workspace (min-width: 681px) {
+  .indexToolbar {
+    position: absolute;
+    top: 0;
+    inset-inline-start: 0;
+  }
+}
+
 .chartContainer {
   width: 100%;
   margin: 0;
@@ -2111,5 +1955,25 @@ onMounted(() => {
   height: auto;
   display: block;
   background: #000;
+}
+.lowerToolbar {
+  position: absolute;
+  inset-inline: 8px;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  pointer-events: none;
+}
+
+.lowerToolbar > * { pointer-events: auto; }
+.chartModes { gap: clamp(8px, 2cqi, 20px); }
+.chartModes .toolbarOption { padding-inline: 0; cursor: pointer; }
+
+@container combo-workspace (max-width: 550px) {
+  .lowerToolbar { inset-inline: 0; }
+  .chartModes .toolbarOption { font-size: 11px; }
 }
 </style>

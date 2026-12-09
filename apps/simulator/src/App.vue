@@ -7,6 +7,7 @@ import { fetchForwardSnapshot } from "../../../lib/market-model/live-curve.js";
 import type { MarketModel } from "../../../lib/market-model/path.js";
 import SettingsSidePanel from "../../../lib/components/SettingsSidePanel.vue";
 import CloudChart from "./components/CloudChart.vue";
+import PositionEditorDropdown from "../../../lib/components/PositionEditorDropdown.vue";
 import PositionBuilder from "../../../lib/components/PositionBuilder.vue";
 import { formatCombinationTitle } from "../../../lib/combination-title.js";
 import {
@@ -715,25 +716,8 @@ const onSettingsFieldEnter = (event: KeyboardEvent): void => {
   (event.target as HTMLInputElement).blur();
 };
 
-const instrumentEditor = ref<HTMLDetailsElement | null>(null);
-
-const handleSettingsPointerDown = (event: PointerEvent): void => {
-  const target = event.target;
-  if (!(target instanceof Element)) return;
-  const editor = instrumentEditor.value;
-  if (editor?.open && !editor.contains(target) && !target.closest(".styledSelectMenu")) {
-    editor.open = false;
-  }
-};
-
 const handleSettingsKeydown = (event: KeyboardEvent): void => {
-  if (event.key !== "Escape") return;
-  settingsFieldDraft.value = null;
-  const editor = instrumentEditor.value;
-  if (editor?.open) {
-    editor.open = false;
-    editor.querySelector("summary")?.focus();
-  }
+  if (event.key === "Escape") settingsFieldDraft.value = null;
 };
 
 const resetPathModel = (): void => {
@@ -1456,7 +1440,6 @@ watch(
 );
 
 onUnmounted(() => {
-  document.removeEventListener("pointerdown", handleSettingsPointerDown);
   document.removeEventListener("keydown", handleSettingsKeydown);
   for (const timer of markRetryTimers.values()) {
     clearTimeout(timer);
@@ -1467,7 +1450,6 @@ onUnmounted(() => {
 });
 
 onMounted(async () => {
-  document.addEventListener("pointerdown", handleSettingsPointerDown);
   document.addEventListener("keydown", handleSettingsKeydown);
   try {
     instruments.value = await fetchInstruments();
@@ -1543,26 +1525,21 @@ watch(
             {{ opt.label }}
           </button>
         </div>
-        <details ref="instrumentEditor" class="instrument-dropdown">
-          <summary :title="instrumentSummary">
-            <span>{{ instrumentSummary }}</span>
-          </summary>
-          <section class="instrument-editor" aria-label="Edit position">
-            <PositionBuilder
-              v-model:legs="positionLegs"
-              :spot="appliedParams.s0"
-              :vol="appliedParams.vol"
-              :T="appliedParams.T"
-              :instruments="instruments"
-              :tickerByInstrument="tickerByInstrument"
-              :indexName="activeIndexName"
-              :show-index-summary="false"
-              :show-combination-title="false"
-              :indexPrice="indexDisplay?.price ?? null"
-              :indexFetchedAt="activeIndexSnapshot?.fetchedAt ?? null"
-            />
-          </section>
-        </details>
+        <PositionEditorDropdown :summary="instrumentSummary">
+          <PositionBuilder
+            v-model:legs="positionLegs"
+            :spot="appliedParams.s0"
+            :vol="appliedParams.vol"
+            :T="appliedParams.T"
+            :instruments="instruments"
+            :tickerByInstrument="tickerByInstrument"
+            :indexName="activeIndexName"
+            :show-index-summary="false"
+            :show-combination-title="false"
+            :indexPrice="indexDisplay?.price ?? null"
+            :indexFetchedAt="activeIndexSnapshot?.fetchedAt ?? null"
+          />
+        </PositionEditorDropdown>
         <div class="strategy-configure">
           <SettingsSidePanel target="#simulator-settings-dock" title="Simulation settings">
             <div class="simulator-settings">
@@ -1908,68 +1885,6 @@ watch(
   background: none;
   cursor: pointer;
   box-shadow: none;
-}
-
-.instrument-dropdown {
-  flex: 1;
-  min-width: 0;
-}
-
-.instrument-dropdown > summary {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 9px;
-  min-height: 34px;
-  padding-inline: 5px;
-  color: #e8eaed;
-  cursor: pointer;
-  list-style: none;
-}
-
-.instrument-dropdown > summary::-webkit-details-marker {
-  display: none;
-}
-
-.instrument-dropdown > summary > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.instrument-dropdown > summary::after {
-  content: "";
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-right: 1px solid #898e97;
-  border-bottom: 1px solid #898e97;
-  transform: translateY(-2px) rotate(45deg);
-}
-
-.instrument-dropdown[open] > summary::after {
-  transform: translateY(2px) rotate(225deg);
-}
-
-.instrument-dropdown > summary:focus-visible {
-  outline: 1px solid #898e97;
-  outline-offset: 3px;
-}
-
-.instrument-editor {
-  position: absolute;
-  top: calc(100% + 6px);
-  inset-inline: max(16px, calc((100% - 1180px) / 2));
-  z-index: 1;
-  padding: 0 12px;
-  max-height: min(460px, 62dvh);
-  overflow: auto;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 6px;
-  background: #131316;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
 }
 
 .strategy-configure {

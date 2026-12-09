@@ -1,8 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { comboHistoryPlan, createComboHistoryLoader } from "./history.js";
+import { comboHistoryPlan, createComboHistoryLoader, defaultHistoryResolution, historyPointsForDays } from "./history.js";
 
 const defaults = { historyTo: 1794239940, points: 360, resolution: "15m", intervalSeconds: 900, hedgeEnabled: false };
+
+test("short, weekly and monthly history windows choose useful candle intervals", () => {
+  const presets = [[1, "60"], [3, "300"], [7, "300"], [30, "900"], [90, "900"]];
+  for (const [days, resolution] of presets) {
+    assert.equal(defaultHistoryResolution(historyPointsForDays(days)), resolution);
+  }
+  assert.equal(historyPointsForDays(1), 97);
+  assert.equal(historyPointsForDays(90), 8641);
+});
 
 function provider(calls) {
   return async query => {
@@ -16,13 +25,15 @@ function provider(calls) {
 test("the default unhedged chart loads native candles instead of a minute replay", async () => {
   const calls = [];
   const load = createComboHistoryLoader(provider(calls));
-  const plan = comboHistoryPlan(defaults);
+  const points = historyPointsForDays(3);
+  const intervalSeconds = Number(defaultHistoryResolution(points));
+  const plan = comboHistoryPlan({ ...defaults, points, resolution: "5m", intervalSeconds });
   const rows = await load({ ...plan, index_name: "BTCUSD" });
-  assert.equal(plan.resolution, "15m");
-  assert.ok(rows.length >= 359 && rows.length <= 360);
-  assert.ok(calls.length <= 2, "the old minute path needed six or seven pages per stream");
-  assert.ok(calls.every(query => query.resolution === "15m"));
-  assert.equal(calls.reduce((sum, query) => sum + (query.to - query.from) / 900, 0), rows.length,
+  assert.equal(plan.resolution, "5m");
+  assert.ok(rows.length >= 864 && rows.length <= 865);
+  assert.ok(calls.length <= 2);
+  assert.ok(calls.every(query => query.resolution === "5m"));
+  assert.equal(calls.reduce((sum, query) => sum + (query.to - query.from) / intervalSeconds, 0), rows.length,
     "no bars before the requested window are downloaded");
   assert.deepEqual(await load({ ...plan, index_name: "BTCUSD" }), rows);
   assert.ok(calls.length <= 2, "rebuilding a position reuses cached history");

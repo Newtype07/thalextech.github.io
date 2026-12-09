@@ -12,12 +12,22 @@ import {
 import DeltaHedgeControls from "../../../lib/components/DeltaHedgeControls.vue";
 import DeltaHedgeToggle from "../../../lib/components/DeltaHedgeToggle.vue";
 import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
+import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
 import SettingsSidePanel from "../../../lib/components/SettingsSidePanel.vue";
 import { DEFAULT_HEDGE_POLICY } from "../../../lib/delta-hedging/index.js";
 import { applyDeltaHedge, summarizeComboHedge } from "./delta-hedging.js";
 import { tradeChartResolution } from "./chart-resolution.js";
 import { tradeWindowRows } from "./trade-window.js";
-import { comboHistoryPlan, createComboHistoryLoader, HISTORY_PAGE_SIZE, HISTORY_WINDOW_UNIT_SECONDS } from "./history.js";
+import {
+  comboHistoryPlan,
+  createComboHistoryLoader,
+  defaultHistoryResolution,
+  historyPointsForDays,
+  HISTORY_PAGE_SIZE,
+  HISTORY_WINDOW_UNIT_SECONDS,
+} from "./history.js";
+import { formatCombinationTitle } from "../../../lib/combination-title.js";
+import PositionEditorDropdown from "../../../lib/components/PositionEditorDropdown.vue";
 import PositionBuilder from "../../../lib/components/PositionBuilder.vue";
 import IndexMarkComboChart from "./components/Chart.vue";
 import {
@@ -35,14 +45,21 @@ const RESOLUTION_CONFIG = {
   3600: { label: "1h", resolution: "1h", interval_seconds: 60 * 60 },
   86400: { label: "1d", resolution: "1d", interval_seconds: 24 * 60 * 60 },
 };
-const RESOLUTION_OPTIONS = Object.entries(RESOLUTION_CONFIG).map(
-  ([key, cfg]) => ({
-    key,
+const MANUAL_RESOLUTIONS = Object.entries(RESOLUTION_CONFIG).map(
+  ([value, cfg]) => ({
+    value,
     label: cfg.label,
   }),
 );
-const DEFAULT_MAX_POINTS_PER_FETCH = 360;
-const MIN_POINTS_PER_FETCH = 100;
+const HISTORY_PRESETS = [
+  { label: "1D", days: 1 },
+  { label: "3D", days: 3 },
+  { label: "1W", days: 7 },
+  { label: "1M", days: 30 },
+  { label: "3M", days: 90 },
+].map(({ label, days }) => ({ label, points: historyPointsForDays(days) }));
+const DEFAULT_MAX_POINTS_PER_FETCH = historyPointsForDays(3);
+const MIN_POINTS_PER_FETCH = historyPointsForDays(1);
 const MAX_POINTS_PER_FETCH = 10000;
 const DEFAULT_VOL = 0.4;
 const DEFAULT_T = 30 / 365.25;
@@ -59,7 +76,7 @@ const UNDERLYING_OPTIONS = [
 ];
 
 const ui = reactive({
-  resolutionKey: "900",
+  resolutionKey: "auto",
   maxPoints: DEFAULT_MAX_POINTS_PER_FETCH,
   showHigherOrderGreeks: false,
   loading: false,
@@ -113,18 +130,22 @@ const costMoney = value => Number.isFinite(value)
   : "—";
 const chartLowerMode = ref("mark");
 const chartRef = ref(null);
-const chartBlockRef = ref(null);
-const comboEditorScale = ref(1);
-const comboEditorHeight = ref(null);
-const builderMainRef = ref(null);
-const topSettingsMenuRef = ref(null);
-const bottomSettingsMenuRef = ref(null);
-const settingsOpenTarget = ref(null);
-const settingsLeftPx = ref(null);
+const historySettings = ref(null);
+const historySettingsOpen = ref(false);
+
+function closeHistorySettings(event) {
+  if (!historySettingsOpen.value || historySettings.value?.contains(event.target)) return;
+  historySettingsOpen.value = false;
+}
+
+function dismissHistorySettings() {
+  if (!historySettingsOpen.value) return;
+  historySettingsOpen.value = false;
+  historySettings.value.querySelector("button")?.focus();
+}
 
 let loadRequestId = 0;
 let loadTimer = null;
-let chartResizeObserver = null;
 
 const clampQty = (value) => {
   const n = Number(value);
@@ -238,6 +259,11 @@ const selectedLegInstruments = computed(() => {
 
   return result;
 });
+
+const instrumentSummary = computed(() => formatCombinationTitle(
+  selectedLegInstruments.value,
+  underlying.value === "BTCUSD" ? "Bitcoin" : "Ethereum",
+));
 
 const selectedInstrumentNames = computed(() =>
   Array.from(
@@ -456,74 +482,29 @@ const maxPointsPerFetch = computed(() => {
   return Math.max(MIN_POINTS_PER_FETCH, Math.min(MAX_POINTS_PER_FETCH, points));
 });
 
-const activeResolutionConfig = computed(
-  () => RESOLUTION_CONFIG[ui.resolutionKey] || null,
-);
+const historyDays = computed(() => (maxPointsPerFetch.value - 1) * HISTORY_WINDOW_UNIT_SECONDS / 86400);
+const historyLabel = computed(() => HISTORY_PRESETS.find(preset => preset.points === maxPointsPerFetch.value)?.label
+  ?? `${historyDays.value.toFixed(1)}d`);
 
-const activeResolutionSeconds = computed(() => {
-  const fromConfig = Number(activeResolutionConfig.value?.interval_seconds);
-  if (Number.isFinite(fromConfig) && fromConfig > 0) return fromConfig;
-  const fromKey = Number(ui.resolutionKey);
-  if (Number.isFinite(fromKey) && fromKey > 0) return fromKey;
-  return 900;
-});
+const autoResolutionKey = computed(() => defaultHistoryResolution(maxPointsPerFetch.value));
+const activeResolutionConfig = computed(() => RESOLUTION_CONFIG[ui.resolutionKey] ?? RESOLUTION_CONFIG[autoResolutionKey.value]);
+const activeResolutionSeconds = computed(() => activeResolutionConfig.value.interval_seconds);
+const activeResolutionLabel = computed(() => activeResolutionConfig.value.label);
+const resolutionOptions = computed(() => [
+  { value: "auto", label: `Auto · ${RESOLUTION_CONFIG[autoResolutionKey.value].label}` },
+  ...MANUAL_RESOLUTIONS,
+]);
 
-const activeResolutionLabel = computed(() => {
-  const label = activeResolutionConfig.value?.label;
-  if (label) return label;
-  const seconds = activeResolutionSeconds.value;
-  return Number.isFinite(seconds) && seconds > 0 ? `${seconds}s` : "n/a";
-});
+function selectHistoryPoints(points) {
+  ui.maxPoints = points;
+  ui.resolutionKey = "auto";
+}
 
 const getTimestampRange = () => comboHistoryPlan({
   historyTo: historyTo.value, points: maxPointsPerFetch.value,
   resolution: activeResolutionConfig.value.resolution, intervalSeconds: activeResolutionSeconds.value,
   hedgeEnabled: hedgePolicy.value.enabled,
 });
-
-const toggleSettings = (target) => {
-  settingsOpenTarget.value =
-    settingsOpenTarget.value === target ? null : target;
-};
-
-const alignSettingsToBuilderMinusX = async () => {
-  const chartBlockEl = chartBlockRef.value;
-  if (!chartBlockEl) return;
-  const chartRect = chartBlockEl.getBoundingClientRect();
-  // Match the SVG's 1200-unit viewBox scale without reflowing the leg table.
-  comboEditorScale.value = Math.min(1, Math.max(1, chartRect.width) / 1200);
-  await nextTick();
-  const editor = builderMainRef.value?.querySelector(".comboPositionBuilder");
-  if (editor) comboEditorHeight.value = editor.getBoundingClientRect().height;
-  const removeBtn = document.querySelector(".builderMain .remove-btn");
-  if (!(removeBtn instanceof HTMLElement)) return;
-  const removeRect = removeBtn.getBoundingClientRect();
-  const centeredLeft =
-    removeRect.left - chartRect.left + (removeRect.width - 22) / 2;
-  if (!Number.isFinite(centeredLeft)) return;
-  settingsLeftPx.value = Math.round(Math.max(0, Math.min(centeredLeft, chartRect.width - 22)));
-};
-
-const settingsWrapStyle = computed(() => {
-  if (!Number.isFinite(settingsLeftPx.value)) return {};
-  return {
-    left: `${settingsLeftPx.value}px`,
-    right: "auto",
-  };
-});
-
-const handleDocumentPointerDown = (event) => {
-  if (!settingsOpenTarget.value) return;
-  const target = event?.target;
-  if (!(target instanceof Node)) return;
-  const activeMenuRef =
-    settingsOpenTarget.value === "bottom"
-      ? bottomSettingsMenuRef.value
-      : topSettingsMenuRef.value;
-  if (!activeMenuRef?.contains(target)) {
-    settingsOpenTarget.value = null;
-  }
-};
 
 const runWithConcurrency = async (items, limit, worker) => {
   const safeLimit = Math.max(1, Math.floor(limit));
@@ -1112,13 +1093,12 @@ const scheduleLoad = () => {
   }, LOAD_DEBOUNCE_MS);
 };
 
-watch(
-  () => [maxPointsPerFetch.value, positionLegs.value],
-  () => {
-    scheduleLoad();
-  },
-  { deep: true },
-);
+watch(positionLegs, scheduleLoad, { deep: true });
+watch(maxPointsPerFetch, () => {
+  chartRangeTs.value = null;
+  chartAnchorTs.value = null;
+  scheduleLoad();
+});
 
 watch(
   () => hedgePolicy.value,
@@ -1171,16 +1151,10 @@ const switchUnderlying = async (next) => {
     loadTimer = null;
   }
   await loadSeries();
-  await nextTick();
-  alignSettingsToBuilderMinusX();
 };
 
 onMounted(async () => {
-  document.addEventListener("pointerdown", handleDocumentPointerDown);
-  window.addEventListener("resize", alignSettingsToBuilderMinusX);
-  chartResizeObserver = new ResizeObserver(alignSettingsToBuilderMinusX);
-  if (chartBlockRef.value) chartResizeObserver.observe(chartBlockRef.value);
-  if (builderMainRef.value?.firstElementChild) chartResizeObserver.observe(builderMainRef.value.firstElementChild);
+  document.addEventListener("pointerdown", closeHistorySettings);
   ui.loading = true;
   try {
     await loadInstrumentChoices();
@@ -1193,8 +1167,6 @@ onMounted(async () => {
       loadTimer = null;
     }
     await loadSeries();
-    await nextTick();
-    alignSettingsToBuilderMinusX();
   } catch (error) {
     ui.error = error instanceof Error ? error.message : String(error);
   } finally {
@@ -1205,199 +1177,190 @@ onMounted(async () => {
 onUnmounted(() => {
   loadRequestId++;
   if (loadTimer) clearTimeout(loadTimer);
-  document.removeEventListener("pointerdown", handleDocumentPointerDown);
-  window.removeEventListener("resize", alignSettingsToBuilderMinusX);
-  chartResizeObserver?.disconnect();
+  document.removeEventListener("pointerdown", closeHistorySettings);
 });
-
-watch(
-  () => positionLegs.value,
-  async () => {
-    await nextTick();
-    alignSettingsToBuilderMinusX();
-  },
-  { deep: true },
-);
 </script>
 
 <template>
   <div class="settings-workspace combo-workspace">
   <div class="appRoot">
-    <div class="underlyingRow">
-      <div class="underlyingActions">
-        <div class="underlyingToggle" role="group" aria-label="Underlying">
-          <button
-            v-for="opt in UNDERLYING_OPTIONS"
-            :key="opt.value"
-            type="button"
-            class="underlyingButton"
-            :class="{ underlyingButtonActive: underlying === opt.value }"
-            :disabled="ui.loading && underlying !== opt.value"
-            @click="switchUnderlying(opt.value)"
-          >
-            {{ opt.label }}
-          </button>
-        </div>
-        <a v-if="thalexUrl" :href="thalexUrl" class="tradeThalexButton" target="_blank" rel="noopener">
-          Trade on Thalex
-        </a>
-      </div>
-      <ScreenshotActions
-        :disabled="ui.loading || !comboSeries.length || !chartRef"
-        :save="handleSavePng"
-        :copy="handleCopyImage"
-      />
-    </div>
-    <div class="builderRow">
-      <div ref="builderMainRef" class="builderMain" :style="{ '--combo-editor-scale': comboEditorScale, height: comboEditorHeight === null ? undefined : `${comboEditorHeight}px` }">
+    <header class="comboHeader">
+      <PositionEditorDropdown class="comboPosition" :summary="instrumentSummary">
         <PositionBuilder
-          class="comboPositionBuilder"
-          title=""
-          :legs="positionLegs"
+          v-model:legs="positionLegs"
           :spot="spot"
           :vol="DEFAULT_VOL"
           :T="DEFAULT_T"
           :instruments="instruments"
           :ticker-by-instrument="tickerByInstrument"
           :index-name="activeIndexName"
+          :show-combination-title="false"
           :index-price="indexDisplay?.price ?? null"
           :index-fetched-at="indexDisplay?.fetchedAt ?? null"
-          @update:legs="positionLegs = $event"
         />
-
+      </PositionEditorDropdown>
+      <div class="primaryControls">
+        <div class="toolbar-asset-switch" role="group" aria-label="Underlying">
+          <button
+            v-for="opt in UNDERLYING_OPTIONS"
+            :key="opt.value"
+            type="button"
+            class="toolbarOption"
+            :class="{ active: underlying === opt.value }"
+            :aria-pressed="underlying === opt.value"
+            :disabled="ui.loading && underlying !== opt.value"
+            @click="switchUnderlying(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+        <div class="chartControls">
+          <button
+            class="toolbarTrigger"
+            type="button"
+            aria-label="Delta hedge"
+            :aria-pressed="hedgePolicy.enabled"
+            @click="hedgePolicy = { ...hedgePolicy, enabled: !hedgePolicy.enabled }"
+          >
+            <span class="pillLabel">Delta hedge</span>
+            <span class="hedgeState">{{ hedgePolicy.enabled ? "On" : "Off" }}</span>
+            <span class="historyLoadingDots" :class="{ 'is-loading': ui.loading }" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </span>
+          </button>
+          <span class="historyLoadingStatus" role="status">
+            {{ ui.loading ? (hedgePolicy.enabled && !hedgeReady ? "Loading hedge history" : "Loading mark history") : "" }}
+          </span>
+          <SettingsSidePanel target="#combo-settings-dock" title="Hedge settings">
+            <template #header-actions>
+              <DeltaHedgeToggle :model-value="hedgePolicy.enabled" @update:model-value="hedgePolicy = { ...hedgePolicy, enabled: $event }" />
+            </template>
+            <DeltaHedgeControls v-model="hedgePolicy" :asset="underlying.slice(0, 3)" :observation-seconds="HEDGE_OBSERVATION_SECONDS" :show-toggle="false">
+              <section v-if="hedgePolicy.enabled && hedgeSummary" class="hedge-run-summary" aria-label="Selected trade hedge results">
+                <dl class="hedge-pnl-breakdown">
+                  <div><dt>Option P&amp;L</dt><dd>{{ pnlMoney(hedgeSummary.optionPnl) }}</dd></div>
+                  <div><dt>Hedge P&amp;L · after execution costs</dt><dd>{{ pnlMoney(hedgeSummary.hedgePnl) }}</dd></div>
+                  <div class="hedge-pnl-total"><dt>Total P&amp;L</dt><dd>{{ pnlMoney(hedgeSummary.totalPnl) }}</dd></div>
+                </dl>
+                <p>{{ hedgeSummary.triggers.period }} hedges triggered by period · {{ hedgeSummary.triggers.tolerance }} by tolerance.</p>
+                <p>Modeled execution costs: {{ costMoney(hedgeSummary.executionCosts) }}.</p>
+              </section>
+              <template #explanation>
+                <div v-if="hedgePolicy.enabled && hedgeSummary" class="hedge-run-explanation">
+                  <p>Hedge trading P&amp;L before costs: {{ pnlMoney(hedgeSummary.grossHedgePnl) }}.
+                    Modeled execution costs: {{ costMoney(hedgeSummary.executionCosts) }}. Exchange trading fees are not separately itemized.</p>
+                  <p>Entry: {{ hedgeSummary.triggers.entry }} · Exit: {{ hedgeSummary.triggers.exit }}<template v-if="hedgeSummary.triggers.other"> · Other: {{ hedgeSummary.triggers.other }}</template> · {{ hedgeSummary.fills }} fills in total.</p>
+                  <p>For the selected trade window. Total P&amp;L = option P&amp;L + hedge P&amp;L after execution costs.
+                    Option P&amp;L is mark-to-mark; option execution costs, funding and basis are excluded.
+                    Chart {{ activeResolutionLabel }}; hedging stays on the one-minute replay.</p>
+                </div>
+              </template>
+              <p v-if="hedgePolicy.enabled && hedgeHistoryGaps" class="hedge-run-summary" role="status">
+                {{ hedgeHistoryGaps }} gaps or missing risk observations. The threshold timer restarts after each gap; missing prices or risk are not interpolated.
+              </p>
+            </DeltaHedgeControls>
+          </SettingsSidePanel>
+        </div>
       </div>
-    </div>
-
-    <div class="chartToolbar">
-    <div class="sharedHedgeSettings">
-      <DeltaHedgeToggle :model-value="hedgePolicy.enabled" @update:model-value="hedgePolicy = { ...hedgePolicy, enabled: $event }" />
-      <SettingsSidePanel target="#combo-settings-dock" title="Hedge settings">
-      <template #header-actions>
-        <DeltaHedgeToggle :model-value="hedgePolicy.enabled" @update:model-value="hedgePolicy = { ...hedgePolicy, enabled: $event }" />
-      </template>
-      <DeltaHedgeControls v-model="hedgePolicy" :asset="underlying.slice(0, 3)" :observation-seconds="HEDGE_OBSERVATION_SECONDS" :show-toggle="false">
-        <section v-if="hedgePolicy.enabled && hedgeSummary" class="hedge-run-summary" aria-label="Selected trade hedge results">
-          <dl class="hedge-pnl-breakdown">
-            <div><dt>Option P&amp;L</dt><dd>{{ pnlMoney(hedgeSummary.optionPnl) }}</dd></div>
-            <div><dt>Hedge P&amp;L · after execution costs</dt><dd>{{ pnlMoney(hedgeSummary.hedgePnl) }}</dd></div>
-            <div class="hedge-pnl-total"><dt>Total P&amp;L</dt><dd>{{ pnlMoney(hedgeSummary.totalPnl) }}</dd></div>
-          </dl>
-          <p>{{ hedgeSummary.triggers.period }} hedges triggered by period · {{ hedgeSummary.triggers.tolerance }} by tolerance.</p>
-          <p>Modeled execution costs: {{ costMoney(hedgeSummary.executionCosts) }}.</p>
-        </section>
-        <template #explanation>
-          <div v-if="hedgePolicy.enabled && hedgeSummary" class="hedge-run-explanation">
-            <p>Hedge trading P&amp;L before costs: {{ pnlMoney(hedgeSummary.grossHedgePnl) }}.
-              Modeled execution costs: {{ costMoney(hedgeSummary.executionCosts) }}. Exchange trading fees are not separately itemized.</p>
-            <p>Entry: {{ hedgeSummary.triggers.entry }} · Exit: {{ hedgeSummary.triggers.exit }}<template v-if="hedgeSummary.triggers.other"> · Other: {{ hedgeSummary.triggers.other }}</template> · {{ hedgeSummary.fills }} fills in total.</p>
-            <p>For the selected trade window. Total P&amp;L = option P&amp;L + hedge P&amp;L after execution costs.
-              Option P&amp;L is mark-to-mark; option execution costs, funding and basis are excluded.
-              Chart {{ activeResolutionLabel }}; hedging stays on the one-minute replay.</p>
-          </div>
-        </template>
-        <p v-if="hedgePolicy.enabled && hedgeHistoryGaps" class="hedge-run-summary" role="status">
-          {{ hedgeHistoryGaps }} gaps or missing risk observations. The threshold timer restarts after each gap; missing prices or risk are not interpolated.
-        </p>
-      </DeltaHedgeControls>
-      </SettingsSidePanel>
-    </div>
-      <div v-if="ui.loading" class="statusRow" role="status">{{ hedgePolicy.enabled && !hedgeReady ? 'Loading hedge history...' : 'Loading mark history...' }}</div>
-    </div>
+      <div class="headerActions">
+        <ScreenshotActions
+          toolbar
+          :disabled="ui.loading || !comboSeries.length || !chartRef"
+          :save="handleSavePng"
+          :copy="handleCopyImage"
+        />
+        <a v-if="thalexUrl" :href="thalexUrl" class="tradeThalexButton" target="_blank" rel="noopener">
+          Trade on Thalex
+        </a>
+      </div>
+    </header>
     <p v-if="hedgeError" class="error" role="alert">{{ hedgeError }}</p>
-
-
     <p v-if="!ui.loading && ui.error" class="error" role="alert">{{ ui.error }}</p>
 
-    <div class="chartBlock" ref="chartBlockRef">
-      <div
-        class="settingsWrap settingsWrap--chart"
-        ref="topSettingsMenuRef"
-        :style="settingsWrapStyle"
-      >
-        <button
-          class="settingsButton settingsButton--icon"
-          type="button"
-          title="Settings"
-          aria-label="Settings"
-          aria-haspopup="true"
-          :aria-expanded="settingsOpenTarget === 'top' ? 'true' : 'false'"
-          @click="toggleSettings('top')"
-        ></button>
-        <div v-if="settingsOpenTarget === 'top'" class="settingsDropdown">
-          <label class="settingsHint" for="combo-history-window">
-            <span>History window</span>
-            <output for="combo-history-window">{{ ((maxPointsPerFetch - 1) * HISTORY_WINDOW_UNIT_SECONDS / 86400).toFixed(1) }} days</output>
-          </label>
-          <input
-            id="combo-history-window"
-            v-model.number="ui.maxPoints"
-            class="settingsSlider"
-            type="range"
-            :min="MIN_POINTS_PER_FETCH"
-            :max="MAX_POINTS_PER_FETCH"
-            step="10"
-          />
-          <div class="settingsRange">
-            <span>{{ MIN_POINTS_PER_FETCH }}</span>
-            <span>{{ MAX_POINTS_PER_FETCH }}</span>
-          </div>
-        </div>
-      </div>
-      <div
-        v-if="chartLowerMode !== 'greekEvolution'"
-        class="settingsWrap settingsWrap--chart-lower"
-        ref="bottomSettingsMenuRef"
-        :style="settingsWrapStyle"
-      >
-        <button
-          class="settingsButton settingsButton--icon"
-          type="button"
-          title="Settings"
-          aria-label="Settings"
-          aria-haspopup="true"
-          :aria-expanded="settingsOpenTarget === 'bottom' ? 'true' : 'false'"
-          @click="toggleSettings('bottom')"
-        ></button>
-        <div v-if="settingsOpenTarget === 'bottom'" class="settingsDropdown">
-          <div class="settingsToggleRow">
-            <span class="settingsToggleLabel">Show higher-order greeks</span>
+    <IndexMarkComboChart
+      ref="chartRef"
+      :index-data="indexSeries"
+      :observation-data="sourceIndexSeries"
+      :time-range-ts="chartRangeTs"
+      :combo-data="comboSeries"
+      :hedge-trades="hedgeTrades"
+      :delta-hedge-enabled="hedgeReady"
+      :option-instrument-name="activeIndexName"
+      :subtitle="chartSubtitle"
+      :loading="ui.loading"
+      v-model:lower-mode="chartLowerMode"
+      :show-higher-order-greeks="ui.showHigherOrderGreeks"
+      :greek-evolution-data="greekEvolutionData"
+      @update:time-anchor-ts="chartAnchorTs = $event"
+      @update:time-range-ts="chartRangeTs = $event"
+    >
+      <template #index-controls>
+        <div class="indexControls" role="group" aria-label="Index chart controls">
+          <div ref="historySettings" class="settingsWrap" @keydown.esc.stop="dismissHistorySettings">
             <button
+              class="toolbarTrigger"
               type="button"
-              class="settingsToggleButton"
-              :class="{ settingsToggleButtonActive: ui.showHigherOrderGreeks }"
-              @click="ui.showHigherOrderGreeks = !ui.showHigherOrderGreeks"
+              :aria-expanded="historySettingsOpen"
+              :aria-controls="historySettingsOpen ? 'combo-history-settings' : undefined"
+              @click="historySettingsOpen = !historySettingsOpen"
             >
-              {{ ui.showHigherOrderGreeks ? "On" : "Off" }}
+              <span class="pillLabel">History</span>
+              <span>{{ historyLabel }}</span>
             </button>
+            <div v-if="historySettingsOpen" id="combo-history-settings" class="toolbarChoices settingsDropdown">
+              <div class="inst-choices historyPresets" role="group" aria-label="History presets">
+                <button
+                  v-for="preset in HISTORY_PRESETS"
+                  :key="preset.label"
+                  type="button"
+                  class="inst-choice"
+                  :class="{ active: maxPointsPerFetch === preset.points }"
+                  :aria-pressed="maxPointsPerFetch === preset.points"
+                  @click="selectHistoryPoints(preset.points)"
+                >{{ preset.label }}</button>
+              </div>
+              <label class="settingsHint" for="combo-history-window">
+                <span>Custom window</span>
+                <output for="combo-history-window">{{ Number(historyDays.toFixed(1)) }} days</output>
+              </label>
+              <input
+                id="combo-history-window"
+                :value="maxPointsPerFetch"
+                class="settingsSlider"
+                type="range"
+                :min="MIN_POINTS_PER_FETCH"
+                :max="MAX_POINTS_PER_FETCH"
+                :aria-valuetext="`${Number(historyDays.toFixed(1))} days`"
+                @input="selectHistoryPoints(Number($event.target.value))"
+              />
+            </div>
           </div>
+          <StyledSelectMenu
+            id="combo-resolution"
+            v-model="ui.resolutionKey"
+            label="Resolution"
+            :options="resolutionOptions"
+            toolbar
+          />
         </div>
-      </div>
-
-      <IndexMarkComboChart
-        ref="chartRef"
-        :index-data="indexSeries"
-        :observation-data="sourceIndexSeries"
-        :time-range-ts="chartRangeTs"
-        :combo-data="comboSeries"
-        :hedge-trades="hedgeTrades"
-        :delta-hedge-enabled="hedgeReady"
-        :option-instrument-name="activeIndexName"
-        :subtitle="chartSubtitle"
-        :loading="ui.loading"
-        :resolution-key="ui.resolutionKey"
-        :resolution-options="RESOLUTION_OPTIONS"
-        :show-higher-order-greeks="ui.showHigherOrderGreeks"
-        :greek-evolution-data="greekEvolutionData"
-        @update:resolution-key="ui.resolutionKey = $event"
-        @update:time-anchor-ts="chartAnchorTs = $event"
-        @update:time-range-ts="chartRangeTs = $event"
-        @update:lower-mode="chartLowerMode = $event"
-      />
-    </div>
+      </template>
+      <template #lower-controls>
+        <button
+          v-if="chartLowerMode === 'greeks'"
+          class="toolbarTrigger higherGreeks"
+          type="button"
+          aria-label="Show higher-order Greeks"
+          :aria-pressed="ui.showHigherOrderGreeks"
+          @click="ui.showHigherOrderGreeks = !ui.showHigherOrderGreeks"
+        >Higher order</button>
+      </template>
+    </IndexMarkComboChart>
   </div>
   <div id="combo-settings-dock" class="settings-dock"></div>
   </div>
 </template>
+
+<style scoped src="../../../lib/components/toolbar.css"></style>
 
 <style scoped>
 .combo-workspace { --settings-panel-width: 50vw; }
@@ -1408,159 +1371,88 @@ watch(
 .hedge-pnl-breakdown > div { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; }
 .hedge-pnl-breakdown dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .hedge-pnl-total { border-top: 1px solid #353539; margin-top: 4px; color: #fff; }
-.chartToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center;
-  width: calc(var(--selector-section-width) - 8px); margin: 12px 0 12px 8px; min-height: 34px; }
-.sharedHedgeSettings { grid-column: 1; display: flex; align-items: center; gap: 4px; padding-left: 20px; font-size: 12px; }
 .appRoot {
-  container-type: inline-size;
-  container-name: combo-workspace;
-  --selector-section-width: 100%;
+  container: combo-workspace / inline-size;
   max-width: 1320px;
-  margin: 0 auto;
-  padding: 28px 40px 40px;
-  color: #e8e8ea;
   min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
+  margin: 0 auto;
+  padding: 8px 32px 32px;
+  color: #e8e8ea;
 }
 
-.underlyingRow {
-  --top-control-height: 31px;
-  display: flex;
-  justify-content: space-between;
+.comboHeader {
+  display: grid;
+  grid-template-areas: "controls position actions";
+  grid-template-columns: minmax(315px, 1fr) minmax(0, 1.4fr) minmax(315px, 1fr);
   align-items: center;
-  gap: 8px;
-  width: calc(var(--selector-section-width) - 8px);
-  margin-left: 8px;
-  margin-bottom: 12px;
-}
-
-.underlyingActions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.underlyingToggle {
-  box-sizing: border-box;
-  height: var(--top-control-height);
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.05);
-}
-
-.underlyingButton {
-  box-sizing: border-box;
-  height: calc(var(--top-control-height) - 4px);
-  border: none;
-  background: transparent;
-  color: rgba(226, 232, 240, 0.55);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  padding: 0 14px;
-  border-radius: 999px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.underlyingButton:hover:not(:disabled):not(.underlyingButtonActive) {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.underlyingButtonActive {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
-}
-
-.underlyingButton:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
-.settingsWrap {
+  min-height: 46px;
   position: relative;
+  z-index: 30;
+  gap: 3px 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #ffffff0f;
+  font: 13px "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 
-.settingsButton {
-  border: none;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(226, 232, 240, 0.7);
-  cursor: pointer;
-  box-shadow: none;
-}
+.comboPosition { grid-area: position; }
+.comboPosition :deep(summary > span) { font-size: 14px; }
 
-.settingsButton:hover {
-  background: rgba(255, 255, 255, 0.15);
-  color: #fff;
-}
-
-.settingsButton--icon {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  display: inline-flex;
+.primaryControls, .chartControls, .headerActions {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  font-size: 14px;
-  line-height: 1;
+  gap: 10px;
 }
 
-.settingsButton--icon::before {
-  content: "";
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #e8ebf2;
+.primaryControls { grid-area: controls; justify-self: start; }
+.headerActions { grid-area: actions; justify-self: end; gap: 8px; }
+
+.chartControls .pillLabel, .indexControls .pillLabel { color: #898e97; }
+.chartControls :deep(.toolbarTrigger), .higherGreeks { padding-inline: 3px; }
+.chartControls :deep(.settings-panel-trigger) { font-size: 13px; padding-inline: 3px; }
+.settingsWrap { position: relative; }
+.indexControls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: 12px "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
+
+.indexControls :deep(.toolbarTrigger) { padding: 5px 3px; }
+
+.higherGreeks { color: #898e97; }
+.higherGreeks:hover, .higherGreeks[aria-pressed="true"] { color: #f1f2f5; }
 
 .settingsDropdown {
   position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 240px;
-  border: 1px solid #353539;
-  background: #141417;
-  border-radius: 6px;
-  padding: 16px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+  top: calc(100% + 6px);
+  inset-inline-start: 0;
   z-index: 20;
-  color: #aaa;
-  font-family: inherit;
+  width: 240px;
+  padding: 14px;
+  color: #a4a8af;
   font-size: 12px;
-  font-weight: 400;
 }
 
-.settingsWrap--chart {
-  position: absolute;
-  top: 5px;
-  right: 40px;
-  z-index: 25;
+.historyPresets {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 12px;
 }
 
-.settingsWrap--chart-lower {
-  position: absolute;
-  top: calc(47% + 8px);
-  right: 40px;
-  z-index: 25;
+.historyPresets button { cursor: pointer; }
+
+.higherGreeks {
+  font: 12px "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 
 .tradeThalexButton {
   box-sizing: border-box;
-  height: var(--top-control-height);
-  padding: 0 16px;
-  border: 1px solid #3d3d42;
-  border-radius: 999px;
-  background: #050506;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid #ffffff1a;
+  border-radius: 7px;
+  background: transparent;
   color: #f0f1f4;
   font-size: 11px;
   font-weight: 600;
@@ -1570,13 +1462,6 @@ watch(
   line-height: 1;
   text-decoration: none;
   white-space: nowrap;
-}
-
-.settingsTitle {
-  font-size: 10px;
-  color: #a9abb6;
-  font-weight: 600;
-  margin-bottom: 10px;
 }
 
 .settingsHint {
@@ -1638,65 +1523,6 @@ watch(
   border-radius: 50%;
   border: none;
   background: #ddd;
-}
-
-.settingsRange {
-  margin-top: 4px;
-  display: flex;
-  justify-content: space-between;
-  color: #aaa;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.settingsToggleRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.settingsToggleLabel {
-  color: #a9abb6;
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.settingsToggleButton {
-  min-width: 44px;
-  height: 20px;
-  border-radius: 999px;
-  border: 1px solid #2a2f3b;
-  background: #12161e;
-  color: #a9abb6;
-  font-size: 10px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.settingsToggleButtonActive {
-  border-color: #2f855a;
-  background: #163125;
-  color: #8ad5a1;
-}
-
-.builderRow {
-  display: flex;
-  align-items: flex-start;
-  gap: 16px;
-}
-
-.builderMain {
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-}
-
-.builderMain > .comboPositionBuilder {
-  padding-bottom: 0;
-  width: calc(100% / var(--combo-editor-scale, 1));
-  transform: scale(var(--combo-editor-scale, 1));
-  transform-origin: top left;
 }
 
 .hedgeControls {
@@ -1818,68 +1644,86 @@ watch(
 
 
 
-.chartBlock {
-  margin-top: 0;
-  width: calc(var(--selector-section-width) - 8px);
-  margin-left: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  position: relative;
+.hedgeState { min-width: 19px; }
+
+.historyLoadingDots {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  color: #a4a8af;
+  visibility: hidden;
 }
 
-.statusRow {
-  grid-column: 2;
-  min-width: 0;
-  color: #9ea5bc;
-  font-size: 12px;
-  text-align: center;
+.historyLoadingDots.is-loading { visibility: visible; }
+
+.historyLoadingDots span {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.65;
+}
+
+.historyLoadingDots.is-loading span { animation: history-loading-pulse 1.2s ease-in-out infinite; }
+.historyLoadingDots span:nth-child(2) { animation-delay: 150ms; }
+.historyLoadingDots span:nth-child(3) { animation-delay: 300ms; }
+
+@keyframes history-loading-pulse {
+  0%, 60%, 100% { opacity: 0.3; }
+  30% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .historyLoadingDots.is-loading span { animation: none; }
+}
+
+.historyLoadingStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .error {
   color: #ff8282;
 }
 
-@media (min-width: 1200px) {
-  .appRoot {
-    --selector-section-width: 95.5%;
-  }
-}
-
 @media (max-width: 900px) {
-  .appRoot {
-    padding: 18px 14px 20px;
-  }
+  .appRoot { padding: 6px 14px 20px; }
 }
 
 @container combo-workspace (max-width: 900px) {
-  .settingsWrap--chart {
-    right: 12px;
-  }
-
-  .settingsWrap--chart-lower {
-    right: 12px;
-  }
-
-  .builderRow {
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .underlyingRow {
-    width: 100%;
-    margin-left: 0;
-  }
-
-  .chartToolbar,
-  .chartBlock {
-    width: 100%;
-    margin-left: 0;
-  }
+  .comboHeader { grid-template-columns: auto minmax(0, 1fr) auto; }
 }
-@container combo-workspace (max-width: 650px) {
-  .chartToolbar { grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; }
-  .sharedHedgeSettings { padding-left: 0; }
-  .statusRow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@container combo-workspace (max-width: 680px) {
+  .comboHeader {
+    grid-template-areas:
+      "position position"
+      "controls actions";
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-bottom: 4px;
+  }
+
+  .chartControls { gap: clamp(2px, 1cqi, 8px); }
+  .chartControls :deep(.toolbarTrigger),
+  .chartControls :deep(.settings-panel-trigger) { font-size: 12px; }
+  .chartControls :deep(.toolbarTrigger) { gap: 5px; }
+  .higherGreeks { font-size: 11px; }
+}
+
+@container combo-workspace (max-width: 475px) {
+  .comboHeader {
+    grid-template-areas:
+      "position position"
+      "assets actions"
+      "hedge hedge";
+  }
+
+  .primaryControls { display: contents; }
+  .primaryControls > .toolbar-asset-switch { grid-area: assets; justify-self: start; }
+  .chartControls { grid-area: hedge; }
 }
 </style>

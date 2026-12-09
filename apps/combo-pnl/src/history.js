@@ -3,6 +3,14 @@ import { createCandleHistoryLoader } from "../../../lib/minute-history.js";
 export const HISTORY_PAGE_SIZE = 1000;
 export const HISTORY_WINDOW_UNIT_SECONDS = 900;
 
+export const historyPointsForDays = (days) => 1 + days * 86400 / HISTORY_WINDOW_UNIT_SECONDS;
+
+export function defaultHistoryResolution(points) {
+  if (points <= historyPointsForDays(1)) return "60";
+  if (points <= historyPointsForDays(7)) return "300";
+  return "900";
+}
+
 // Chart candles suffice until the user requests a minute-by-minute hedge replay.
 export function comboHistoryPlan({ historyTo, points, resolution, intervalSeconds, hedgeEnabled }) {
   const seconds = hedgeEnabled ? 60 : intervalSeconds;
