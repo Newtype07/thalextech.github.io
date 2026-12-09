@@ -68,7 +68,6 @@ const LOAD_DEBOUNCE_MS = 140;
 const HEDGE_OBSERVATION_SECONDS = 60;
 const loadIndexHistory = createComboHistoryLoader(fetchIndexHistory);
 const loadMarkHistory = createComboHistoryLoader(fetchMarkHistory);
-const GREEK_EVOLUTION_POINT_COUNT = 101;
 
 const UNDERLYING_OPTIONS = [
   { value: "BTCUSD", label: "BTC" },
@@ -297,23 +296,6 @@ const exportPageTitle = computed(() =>
 );
 
 const activeIndexName = computed(() => underlying.value);
-
-const chartSubtitle = computed(() => {
-  const rows = indexSeries.value;
-  if (!rows.length) return "";
-  const fmt = new Intl.DateTimeFormat("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-    timeZone: "UTC",
-  });
-  const from = fmt.format(rows[0].date);
-  const to = fmt.format(rows[rows.length - 1].date);
-  return `${from} - ${to}`;
-});
 
 const screenshotOptions = computed(() => ({
   filename: `combo-pnl-${activeResolutionLabel.value}.png`,
@@ -584,148 +566,6 @@ const getAnchorRow = (rows, anchorTs) => {
   );
   return firstAtOrAfter ?? rows[rows.length - 1] ?? null;
 };
-
-const getLastRowAtOrBefore = (rows, anchorTs) => {
-  const normalizedAnchorTs = normalizeTimestampSeconds(anchorTs);
-  if (!rows?.length || !Number.isFinite(normalizedAnchorTs)) return null;
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    const rowTs = normalizeTimestampSeconds(rows[i]?.ts);
-    if (Number.isFinite(rowTs) && rowTs <= normalizedAnchorTs) {
-      return rows[i];
-    }
-  }
-  return null;
-};
-
-const normalizeIv = (value) => {
-  const iv = Number(value);
-  if (!Number.isFinite(iv) || iv <= 0) return null;
-  return iv > 3 ? iv / 100 : iv;
-};
-
-const resolveGreekEvolutionState = (anchorTs, label) => {
-  const indexRow = getAnchorRow(indexHistoryRows.value, anchorTs);
-  const indexPrice = Number(
-    indexRow?.index_price_close ?? indexRow?.close ?? indexRow?.price,
-  );
-  const ts = normalizeTimestampSeconds(indexRow?.ts ?? anchorTs);
-  if (!Number.isFinite(indexPrice) || !Number.isFinite(ts)) return null;
-
-  const selected = selectedLegInstruments.value;
-  const legs = selected
-    .map((leg) => {
-      const markRow = getAnchorRow(
-        markHistoryByInstrument.value[leg.instrumentName] || [],
-        ts,
-      );
-      const iv = normalizeIv(
-        markRow?.iv_close ??
-          markRow?.iv ??
-          markRow?.mark_iv ??
-          markRow?.implied_volatility,
-      );
-      if (!Number.isFinite(iv)) return null;
-      return {
-        signedQty: Number(leg.signedQty),
-        strike: Number(leg.strike),
-        expirationTs: Number(leg.expirationTs),
-        optionType: leg.optionType,
-        iv,
-      };
-    })
-    .filter(Boolean);
-
-  if (!legs.length || legs.length !== selected.length) return null;
-  const hedgeRow = hedgeReady.value
-    ? getLastRowAtOrBefore(sourceComboSeries.value, ts)
-    : null;
-  const hedgeRatio = Number(hedgeRow?.hedge_ratio);
-  return {
-    label,
-    ts,
-    indexPrice,
-    legs,
-    hedgeRatio: Number.isFinite(hedgeRatio) ? hedgeRatio : 0,
-  };
-};
-
-const greekEvolutionData = computed(() => {
-  const history = indexHistoryRows.value || [];
-  if (!history.length || !selectedLegInstruments.value.length) return [];
-
-  const explicitRange = Array.isArray(chartRangeTs.value)
-    ? chartRangeTs.value.map(normalizeTimestampSeconds)
-    : [];
-  const firstTs = normalizeTimestampSeconds(history[0]?.ts);
-  const lastTs = normalizeTimestampSeconds(history[history.length - 1]?.ts);
-  const startTs = Number.isFinite(explicitRange[0])
-    ? explicitRange[0]
-    : firstTs;
-  const endTs = Number.isFinite(explicitRange[1]) ? explicitRange[1] : lastTs;
-  const states = [
-    resolveGreekEvolutionState(startTs, "Start"),
-    resolveGreekEvolutionState(endTs, "End"),
-  ].filter(Boolean);
-  if (states.length !== 2) return [];
-
-  const domainReferences = [
-    ...states.map((state) => state.indexPrice),
-    ...selectedLegInstruments.value.map((leg) => Number(leg.strike)),
-  ].filter((value) => Number.isFinite(value) && value > 0);
-  if (!domainReferences.length) return [];
-
-  const minReference = Math.min(...domainReferences);
-  const maxReference = Math.max(...domainReferences);
-  const minPrice = Math.max(1, minReference * 0.65);
-  const maxPrice = maxReference * 1.35;
-  const scenarioPrices = Array.from(
-    { length: GREEK_EVOLUTION_POINT_COUNT },
-    (_unused, index) =>
-      minPrice +
-      ((maxPrice - minPrice) * index) /
-        Math.max(1, GREEK_EVOLUTION_POINT_COUNT - 1),
-  );
-  scenarioPrices.push(...states.map((state) => state.indexPrice));
-  const uniquePrices = Array.from(
-    new Set(scenarioPrices.map((price) => Number(price.toFixed(8)))),
-  ).sort((a, b) => a - b);
-
-  return states.map((state) => {
-    const points = uniquePrices.map((price) => {
-      const totals = {
-        delta: state.hedgeRatio,
-        gamma: 0,
-        theta: 0,
-        vega: 0,
-      };
-      for (const leg of state.legs) {
-        const tteSeconds = leg.expirationTs - state.ts;
-        if (!Number.isFinite(tteSeconds) || tteSeconds <= 0) continue;
-        const greeks = calcGreeks(
-          price,
-          leg.strike,
-          tteSeconds,
-          leg.iv,
-          leg.optionType,
-        );
-        for (const key of Object.keys(totals)) {
-          const value = Number(greeks?.[key]);
-          if (Number.isFinite(value)) {
-            totals[key] += leg.signedQty * value;
-          }
-        }
-      }
-      return { price, ...totals };
-    });
-
-    return {
-      label: state.label,
-      ts: state.ts,
-      indexPrice: state.indexPrice,
-      points,
-    };
-  });
-});
 
 const resolveEffectiveAnchorTs = () => {
   const explicitAnchor = normalizeTimestampSeconds(chartAnchorTs.value);
@@ -1103,6 +943,7 @@ watch(maxPointsPerFetch, () => {
 watch(
   () => hedgePolicy.value,
   () => {
+    if (!hedgePolicy.value.enabled && chartLowerMode.value === "hedge") chartLowerMode.value = "mark";
     const required = hedgePolicy.value.enabled ? HEDGE_OBSERVATION_SECONDS : activeResolutionSeconds.value;
     if (sourceIntervalSeconds.value === null || sourceIntervalSeconds.value > required) scheduleLoad();
     rebuildDisplayedComboSeries();
@@ -1284,13 +1125,12 @@ onUnmounted(() => {
       :time-range-ts="chartRangeTs"
       :combo-data="comboSeries"
       :hedge-trades="hedgeTrades"
-      :delta-hedge-enabled="hedgeReady"
+      :hedge-enabled="hedgePolicy.enabled"
+      :hedge-ready="hedgeReady"
       :option-instrument-name="activeIndexName"
-      :subtitle="chartSubtitle"
       :loading="ui.loading"
       v-model:lower-mode="chartLowerMode"
       :show-higher-order-greeks="ui.showHigherOrderGreeks"
-      :greek-evolution-data="greekEvolutionData"
       @update:time-anchor-ts="chartAnchorTs = $event"
       @update:time-range-ts="chartRangeTs = $event"
     >

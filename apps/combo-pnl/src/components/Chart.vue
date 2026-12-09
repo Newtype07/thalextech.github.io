@@ -10,14 +10,12 @@ const props = defineProps({
   timeRangeTs: { type: Array, default: null },
   comboData: { type: Array, default: () => [] },
   hedgeTrades: { type: Array, default: () => [] },
-  deltaHedgeEnabled: { type: Boolean, default: false },
+  hedgeEnabled: { type: Boolean, default: false },
+  hedgeReady: { type: Boolean, default: false },
   showHigherOrderGreeks: { type: Boolean, default: false },
   optionInstrumentName: { type: String, default: "" },
-  comboTitle: { type: String, default: "" },
-  subtitle: { type: String, default: "" },
   loading: { type: Boolean, default: false },
   lowerMode: { type: String, default: "mark" },
-  greekEvolutionData: { type: Array, default: () => [] },
 });
 const emit = defineEmits([
   "update:timeAnchorTs",
@@ -29,11 +27,11 @@ const svgRef = ref(null);
 const chartWidth = ref(0);
 let chartObserver;
 const SVG_FONT_FAMILY =
-  'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"';
+  '"Helvetica Neue", Helvetica, Arial, sans-serif';
 const CHART_COLORS = Object.freeze({
   primaryText: "#ffffff",
   secondaryText: "#d7dae4",
-  axisText: "#f0f1f6",
+  axisText: "#898e97",
   index: "#ffe4e8",
   positive: "#32e68a",
   negative: "#ff5c6c",
@@ -56,38 +54,34 @@ let lastEmittedTimeRangeKey = null;
 
 const layout = {
   width: 1200,
-  headerHeight: 60,
+  headerHeight: 46,
   topPanelHeight: 300,
   bottomPanelHeight: 420,
-  greekEvolutionPanelHeight: 860,
   panelGap: 34,
-  margin: { top: 14, right: 38, bottom: 54, left: 74 },
+  margin: { top: 14, bottom: 46 },
 };
 
-const BOTTOM_TOP_INSET = 36;
 const BOTTOM_MODE_OPTIONS = [
   { key: "mark", label: "Mark" },
   { key: "greeks", label: "Greeks P&L" },
   { key: "hedge", label: "Hedge P&L" },
-  { key: "greekEvolution", label: "Evolution", accessibleLabel: "Greek evolution" },
 ];
+const visibleModes = computed(() => BOTTOM_MODE_OPTIONS.filter(mode => mode.key !== "hedge" || props.hedgeEnabled));
 // Reserve enough room for the HTML controls even when the SVG scales down.
 const panelGap = computed(() => chartWidth.value > 0
   ? Math.max(layout.panelGap, Math.ceil(32 * layout.width / chartWidth.value))
   : layout.panelGap);
+const endpointFontSize = computed(() => Math.max(12, Math.min(42,
+  Math.round(10 * layout.width / (chartWidth.value || layout.width)),
+)));
+const sideMargin = computed(() => Math.max(76, Math.ceil(endpointFontSize.value * 4.5)));
+const timeTickCount = computed(() => {
+  const plotWidth = (layout.width - 2 * sideMargin.value) * (chartWidth.value || layout.width) / layout.width;
+  return plotWidth < 480 ? 2 : 3;
+});
 const bottomPanelY = computed(() => layout.headerHeight + layout.topPanelHeight + panelGap.value);
-const activeBottomPanelHeight = computed(() => props.lowerMode === "greekEvolution"
-  ? layout.greekEvolutionPanelHeight
-  : layout.bottomPanelHeight);
-const svgHeight = computed(() => bottomPanelY.value + activeBottomPanelHeight.value);
+const svgHeight = computed(() => bottomPanelY.value + layout.bottomPanelHeight);
 const lowerToolbarTop = computed(() => `${100 * (bottomPanelY.value - panelGap.value / 2) / svgHeight.value}%`);
-
-const GREEK_EVOLUTION_OPTIONS = [
-  { key: "delta", label: "Delta", color: CHART_COLORS.delta },
-  { key: "gamma", label: "Gamma", color: CHART_COLORS.gammaTheta },
-  { key: "theta", label: "Theta", color: CHART_COLORS.charm },
-  { key: "vega", label: "Vega", color: CHART_COLORS.vega },
-];
 
 const DETAIL_SERIES_ORDER = [
   {
@@ -290,31 +284,73 @@ const buildMarkTrendSegments = (points, baselineMark) => {
 };
 
 const formatDate = d3.utcFormat("%d %b %y %H:%M");
-const formatBoundaryTime = d3.utcFormat("%H:%M UTC");
 const formatBoundaryPrice = d3.format("$,.2f");
-const formatPnl = d3.format("$,.0f");
-const formatMarkAxis = d3.format(",.0f");
-const formatMarkDelta = d3.format("+,.0f");
+const formatEndpointPrice = d3.format("$,.0f");
+const formatEndpointDate = d3.utcFormat("%-d %b %H:%M");
 const formatRoi = (pnl, initialMark) => {
   const roi = pnl / Math.abs(initialMark);
   return Number.isFinite(pnl) &&
     Number.isFinite(initialMark) &&
     initialMark !== 0 &&
     Number.isFinite(roi)
-    ? `ROI: ${d3.format("+.2%")(roi)}`
-    : "ROI: n/a";
+    ? `${d3.format("+.2%")(roi)} ROI`
+    : "";
 };
-const formatVol = d3.format(".1%");
+const formatAxisDay = d3.utcFormat("%-d %b");
+const formatAxisMonth = d3.utcFormat("%b %y");
 
-const axisStyle = (axisG) => {
-  axisG.selectAll("line").remove();
-  axisG.selectAll("path").remove();
-  axisG
-    .selectAll("text")
+function drawTimeAxis(group, x, baseline) {
+  const ticks = x.ticks(timeTickCount.value).filter(time => +time === +d3.utcDay.floor(time));
+  const format = ticks.some(time => time.getUTCDate() !== 1) ? formatAxisDay : formatAxisMonth;
+  group.append("g")
+    .attr("class", "chart-time-axis")
     .attr("fill", CHART_COLORS.axisText)
-    .style("font-size", "10px")
-    .style("font-family", SVG_FONT_FAMILY);
-};
+    .attr("font-size", endpointFontSize.value * .9)
+    .attr("text-anchor", "middle")
+    .selectAll("text")
+    .data(ticks)
+    .join("text")
+    .attr("x", x)
+    .attr("y", baseline + Math.max(15, endpointFontSize.value))
+    .text(format)
+    .append("title")
+    .text(time => `${formatDate(time)} UTC`);
+}
+
+function drawSeriesEndpoints(group, points, { x, y, value, caption = "", endCaption = "" }) {
+  const first = points[0];
+  const last = points.at(-1);
+  if (!first) return;
+  const annotations = [{ point: first, side: "start", caption }];
+  if (last !== first) annotations.push({ point: last, side: "end", caption: endCaption });
+  const fontSize = endpointFontSize.value;
+  const labels = group.append("g").attr("class", "series-endpoints");
+  annotations.forEach(({ point, side, caption: note }) => {
+    const start = side === "start";
+    const px = x(point.date);
+    const py = y(value(point));
+    const labelX = px + (start ? -1 : 1) * Math.max(8, fontSize * 0.45);
+    labels.append("circle")
+      .attr("cx", px).attr("cy", py).attr("r", Math.max(2.4, fontSize * .15))
+      .attr("fill", start ? CHART_COLORS.secondaryText : CHART_COLORS.primaryText)
+      .attr("pointer-events", "none");
+    const text = labels.append("text")
+      .attr("class", "series-endpoint")
+      .attr("data-side", side)
+      .attr("x", labelX).attr("y", py + fontSize * 0.32)
+      .attr("text-anchor", start ? "end" : "start")
+      .attr("fill", CHART_COLORS.primaryText)
+      .attr("font-size", fontSize);
+    text.append("tspan").text(formatEndpointPrice(value(point)));
+    if (note) {
+      text.append("tspan")
+        .attr("x", labelX).attr("dy", fontSize * 1.25)
+        .attr("fill", CHART_COLORS.axisText).attr("font-size", fontSize * .78)
+        .text(note);
+    }
+    text.append("title").text(`${formatBoundaryPrice(value(point))} · ${formatDate(point.date)} UTC${note ? ` · ${note}` : ""}`);
+  });
+}
 
 function truncateCanvasText(ctx, text, maxWidth) {
   if (ctx.measureText(text).width <= maxWidth) return text;
@@ -476,291 +512,6 @@ const emitTimeAnchorIfChanged = (
   }
 };
 
-const normalizeEvolutionGreek = (key, value) => {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return NaN;
-  if (key === "gamma") return numeric * 1e4;
-  if (key === "vega") return numeric / 100;
-  return numeric;
-};
-
-const drawGreekEvolutionPanels = ({
-  plotGroup,
-  innerWidth,
-  bottomInnerHeight,
-}) => {
-  const snapshots = (props.greekEvolutionData || [])
-    .slice(0, 2)
-    .map((snapshot) => ({
-      ...snapshot,
-      indexPrice: Number(snapshot?.indexPrice),
-      points: (snapshot?.points || [])
-        .map((point) => ({
-          ...point,
-          price: Number(point?.price),
-        }))
-        .filter((point) => Number.isFinite(point.price))
-        .sort((a, b) => a.price - b.price),
-    }))
-    .filter(
-      (snapshot) =>
-        Number.isFinite(snapshot.indexPrice) && snapshot.points.length > 1,
-    );
-
-  if (snapshots.length !== 2) {
-    plotGroup
-      .append("text")
-      .attr("x", innerWidth / 2)
-      .attr("y", bottomInnerHeight / 2)
-      .attr("text-anchor", "middle")
-      .attr("fill", CHART_COLORS.secondaryText)
-      .style("font-size", "10px")
-      .text("No Greek evolution data in selected range");
-    return;
-  }
-
-  const [startSnapshot, endSnapshot] = snapshots;
-  const xExtent = d3.extent(
-    snapshots.flatMap((snapshot) => snapshot.points),
-    (point) => point.price,
-  );
-  const columnGap = 64;
-  const rowGap = 38;
-  const gridTop = 40;
-  const panelWidth = (innerWidth - columnGap) / 2;
-  const panelHeight = (bottomInnerHeight - gridTop - rowGap) / 2;
-  const plotTop = 48;
-  const plotBottom = panelHeight - 42;
-  const xLabel =
-    String(props.optionInstrumentName || "Index").replace(/USD$/, "") + " Price";
-  const formatGreek = d3.format(".3~g");
-  const formatSpot = d3.format(",.0f");
-  const startDate = Number.isFinite(Number(startSnapshot.ts))
-    ? formatDate(new Date(Number(startSnapshot.ts) * 1000))
-    : "Start";
-  const endDate = Number.isFinite(Number(endSnapshot.ts))
-    ? formatDate(new Date(Number(endSnapshot.ts) * 1000))
-    : "End";
-
-  plotGroup
-    .append("g")
-    .attr("transform", `translate(${innerWidth - 386},5)`)
-    .call((legend) => {
-      const entries = [
-        {
-          label: `Start · ${startDate}`,
-          color: "#9196a2",
-          opacity: 0.7,
-        },
-        {
-          label: `End · ${endDate}`,
-          color: CHART_COLORS.primaryText,
-          opacity: 1,
-        },
-      ];
-      const items = legend
-        .selectAll("g")
-        .data(entries)
-        .join("g")
-        .attr("transform", (_entry, index) => `translate(${index * 195},0)`);
-      items
-        .append("line")
-        .attr("x1", 0)
-        .attr("x2", 18)
-        .attr("stroke", (entry) => entry.color)
-        .attr("stroke-opacity", (entry) => entry.opacity)
-        .attr("stroke-width", 1.8)
-        .attr("stroke-linecap", "round");
-      items
-        .append("text")
-        .attr("x", 25)
-        .attr("y", 3)
-        .attr("fill", CHART_COLORS.secondaryText)
-        .style("font-size", "10px")
-        .style("font-weight", 550)
-        .text((entry) => entry.label);
-    });
-
-  plotGroup
-    .append("line")
-    .attr("x1", panelWidth + columnGap / 2)
-    .attr("x2", panelWidth + columnGap / 2)
-    .attr("y1", gridTop)
-    .attr("y2", bottomInnerHeight)
-    .attr("stroke", "#242a34");
-
-  plotGroup
-    .append("line")
-    .attr("x1", 0)
-    .attr("x2", innerWidth)
-    .attr("y1", gridTop + panelHeight + rowGap / 2)
-    .attr("y2", gridTop + panelHeight + rowGap / 2)
-    .attr("stroke", "#242a34");
-
-  GREEK_EVOLUTION_OPTIONS.forEach((greekOption, panelIndex) => {
-    const column = panelIndex % 2;
-    const row = Math.floor(panelIndex / 2);
-    const panelX = column * (panelWidth + columnGap);
-    const panelY = gridTop + row * (panelHeight + rowGap);
-    const group = plotGroup
-      .append("g")
-      .attr("transform", `translate(${panelX},${panelY})`);
-    const series = snapshots.map((snapshot) => ({
-      ...snapshot,
-      values: snapshot.points
-        .map((point) => ({
-          price: point.price,
-          value: normalizeEvolutionGreek(
-            greekOption.key,
-            point?.[greekOption.key],
-          ),
-        }))
-        .filter((point) => Number.isFinite(point.value)),
-    }));
-    const yValues = series.flatMap((snapshot) =>
-      snapshot.values.map((point) => point.value),
-    );
-    const includeZero = greekOption.key !== "delta";
-    let yMin = includeZero ? Math.min(0, ...yValues) : Math.min(...yValues);
-    let yMax = includeZero ? Math.max(0, ...yValues) : Math.max(...yValues);
-    if (yMin === yMax) {
-      const pad = yMin === 0 ? 1 : Math.abs(yMin) * 0.1;
-      yMin -= pad;
-      yMax += pad;
-    } else {
-      const pad = (yMax - yMin) * 0.08;
-      yMin -= pad;
-      yMax += pad;
-    }
-    const x = d3
-      .scaleLinear()
-      .domain(xExtent)
-      .range([0, panelWidth]);
-    const y = d3
-      .scaleLinear()
-      .domain([yMin, yMax])
-      .nice()
-      .range([plotBottom, plotTop]);
-    const title =
-      greekOption.key === "gamma"
-        ? "Gamma (×10⁴)"
-        : greekOption.key === "vega"
-          ? "Vega (per 1 vol pt)"
-          : greekOption.label;
-
-    group
-      .append("text")
-      .attr("x", panelWidth / 2)
-      .attr("y", 20)
-      .attr("text-anchor", "middle")
-      .attr("fill", CHART_COLORS.primaryText)
-      .style("font-size", "13px")
-      .style("font-weight", 650)
-      .text(title);
-
-    group
-      .append("g")
-      .attr("transform", `translate(0,${plotBottom})`)
-      .call(
-        d3
-          .axisBottom(x)
-          .ticks(4)
-          .tickSize(0)
-          .tickPadding(10)
-          .tickFormat(formatSpot),
-      )
-      .call(axisStyle);
-
-    group
-      .append("g")
-      .call(
-        d3
-          .axisLeft(y)
-          .ticks(5)
-          .tickSize(0)
-          .tickPadding(10)
-          .tickFormat(formatGreek),
-      )
-      .call(axisStyle);
-
-    group
-      .append("text")
-      .attr("x", panelWidth / 2)
-      .attr("y", plotBottom + 38)
-      .attr("text-anchor", "middle")
-      .attr("fill", CHART_COLORS.axisText)
-      .style("font-size", "10px")
-      .style("font-weight", 700)
-      .text(xLabel);
-
-    const line = d3
-      .line()
-      .x((point) => x(point.price))
-      .y((point) => y(point.value))
-      .curve(d3.curveMonotoneX);
-
-    series.forEach((snapshot, snapshotIndex) => {
-      const isStart = snapshotIndex === 0;
-      const color = isStart ? "#9196a2" : greekOption.color;
-      const opacity = isStart ? 0.62 : 1;
-
-      group
-        .append("path")
-        .datum(snapshot.values)
-        .attr("fill", "none")
-        .attr("stroke", color)
-        .attr("stroke-opacity", opacity)
-        .attr("stroke-width", isStart ? 1.45 : 1.9)
-        .attr("stroke-linecap", "round")
-        .attr("stroke-linejoin", "round")
-        .attr("d", line);
-
-      const prevailingPoint = snapshot.values.reduce((closest, point) =>
-        Math.abs(point.price - snapshot.indexPrice) <
-        Math.abs(closest.price - snapshot.indexPrice)
-          ? point
-          : closest,
-      );
-      const markerX = x(prevailingPoint.price);
-      const markerY = y(prevailingPoint.value);
-
-      group
-        .append("line")
-        .attr("x1", markerX)
-        .attr("x2", markerX)
-        .attr("y1", markerY + 6)
-        .attr("y2", plotBottom)
-        .attr("stroke", color)
-        .attr("stroke-opacity", isStart ? 0.14 : 0.2)
-        .attr("stroke-dasharray", "2 4");
-
-      group
-        .append("circle")
-        .attr("cx", markerX)
-        .attr("cy", markerY)
-        .attr("r", isStart ? 6 : 8)
-        .attr("fill", color)
-        .attr("fill-opacity", isStart ? 0.12 : 0.16);
-
-      group
-        .append("circle")
-        .attr("cx", markerX)
-        .attr("cy", markerY)
-        .attr("r", isStart ? 3.3 : 4)
-        .attr("fill", color)
-        .attr("fill-opacity", opacity)
-        .attr("stroke", "#05070a")
-        .attr("stroke-width", 2)
-        .append("title")
-        .text(
-          `${isStart ? "Start" : "End"} index ${formatSpot(
-            snapshot.indexPrice,
-          )} · ${greekOption.label} ${formatGreek(prevailingPoint.value)}`,
-        );
-    });
-  });
-};
-
 const render = () => {
   const svgEl = svgRef.value;
   if (!svgEl) return;
@@ -769,16 +520,17 @@ const render = () => {
   lastEmittedTimeRangeKey = props.timeRangeTs?.join(":") ?? null;
 
   const index = normalizeSeriesPoints(props.indexData, "index_price_close");
-  const combo = normalizeComboPoints(props.comboData, props.deltaHedgeEnabled);
+  const combo = normalizeComboPoints(props.comboData, props.hedgeReady);
   const executions = (props.hedgeTrades.length
     ? props.hedgeTrades.map(fill => ({ date: new Date((fill.barTs ?? fill.time) * 1000), hedge_fill: fill }))
     : combo.filter(point => point.hedge_fill))
     .filter(point => Number.isFinite(point.date.getTime()) && Number.isFinite(point.hedge_fill?.price) && point.hedge_fill.price > 0);
 
-  const innerWidth = layout.width - layout.margin.left - layout.margin.right;
+  const margin = sideMargin.value;
+  const innerWidth = layout.width - 2 * margin;
   const topInnerHeight =
     layout.topPanelHeight - layout.margin.top - layout.margin.bottom;
-  const bottomInnerHeight = activeBottomPanelHeight.value - layout.margin.top - layout.margin.bottom;
+  const bottomInnerHeight = layout.bottomPanelHeight - layout.margin.top - layout.margin.bottom;
   const totalHeight = svgHeight.value;
   const topPanelY = layout.headerHeight;
 
@@ -790,7 +542,7 @@ const render = () => {
     .style("height", "auto")
     .style("font-family", SVG_FONT_FAMILY)
     .attr("role", "img")
-    .attr("aria-label", props.deltaHedgeEnabled
+    .attr("aria-label", props.hedgeReady
       ? "Index price and combination analytics. Green circles mark hedge buys; red circles mark hedge sells."
       : "Index price and combination analytics.");
 
@@ -817,30 +569,10 @@ const render = () => {
     return;
   }
 
-  const titleText = props.optionInstrumentName || "Options";
-  svg
-    .append("text")
-    .attr("x", layout.width / 2)
-    .attr("y", 16)
-    .attr("text-anchor", "middle")
-    .attr("fill", "#fff")
-    .style("font-size", "14px")
-    .style("font-weight", 650)
-    .text(titleText);
-
-  svg
-    .append("text")
-    .attr("x", layout.width / 2)
-    .attr("y", 36)
-    .attr("text-anchor", "middle")
-    .attr("fill", CHART_COLORS.secondaryText)
-    .style("font-size", "12px")
-    .text(props.subtitle || "");
-
   const xDomain = d3.extent(index, (point) => point.date);
   const yDomain = d3.extent([
     ...index.map(point => point.value),
-    ...(props.deltaHedgeEnabled ? executions.filter(point => point.date >= xDomain[0] && point.date <= xDomain[1]).map(point => point.hedge_fill.price) : []),
+    ...(props.hedgeReady ? executions.filter(point => point.date >= xDomain[0] && point.date <= xDomain[1]).map(point => point.hedge_fill.price) : []),
   ]);
 
   const xTop = d3.scaleUtc().domain(xDomain).range([0, innerWidth]);
@@ -854,46 +586,10 @@ const render = () => {
     .append("g")
     .attr(
       "transform",
-      `translate(${layout.margin.left},${topPanelY + layout.margin.top})`,
+      `translate(${margin},${topPanelY + layout.margin.top})`,
     );
 
-  topGroup
-    .append("g")
-    .attr("transform", `translate(0,${topInnerHeight})`)
-    .call(d3.axisBottom(xTop).ticks(10).tickSize(0).tickPadding(10))
-    .call(axisStyle);
-  topGroup
-    .append("g")
-    .call(
-      d3
-        .axisLeft(yTop)
-        .ticks(3)
-        .tickSize(0)
-        .tickPadding(10)
-        .tickFormat(d3.format(",.0f")),
-    )
-    .call(axisStyle);
-
-  topGroup
-    .append("text")
-    .attr("x", innerWidth / 2)
-    .attr("y", topInnerHeight + 42)
-    .attr("text-anchor", "middle")
-    .attr("fill", CHART_COLORS.axisText)
-    .style("font-size", "10px")
-    .style("font-weight", 700)
-    .text("Date (UTC)");
-
-  topGroup
-    .append("text")
-    .attr("transform", "rotate(-90)")
-    .attr("x", -topInnerHeight / 2)
-    .attr("y", -62)
-    .attr("text-anchor", "middle")
-    .attr("fill", CHART_COLORS.axisText)
-    .style("font-size", "10px")
-    .style("font-weight", 700)
-    .text("Index Price (Close)");
+  drawTimeAxis(topGroup, xTop, topInnerHeight);
 
   const topLine = d3
     .line()
@@ -927,25 +623,15 @@ const render = () => {
       .append("g")
       .attr(
         "transform",
-        `translate(${layout.margin.left},${layout.margin.top})`,
+        `translate(${margin},${layout.margin.top})`,
       );
 
-    if (props.lowerMode === "greekEvolution") {
-      drawGreekEvolutionPanels({
-        plotGroup,
-        innerWidth,
-        bottomInnerHeight,
-      });
-      return;
-    }
-
-    if (!comboFiltered.length) {
+    if (!comboFiltered.length || (props.lowerMode === "hedge" && !props.hedgeReady)) {
+      if (props.loading) return;
       const emptyMessageByMode = {
         mark: "No mark data in selected range",
         greeks: "No Greeks P&L data in selected range",
-        hedge: props.deltaHedgeEnabled
-          ? "No hedge P&L data in selected range"
-          : "Delta hedge is off. Enable it to view hedge P&L.",
+        hedge: "No hedge P&L data in selected range",
       };
       plotGroup
         .append("text")
@@ -958,43 +644,8 @@ const render = () => {
       return;
     }
 
-    const titleDateFrom = comboFiltered[0]?.date;
-    const titleDateTo = comboFiltered[comboFiltered.length - 1]?.date;
-    let subtitle = "";
-    if (titleDateFrom instanceof Date && titleDateTo instanceof Date) {
-      const msPerDay = 24 * 60 * 60 * 1000;
-      const days = (titleDateTo - titleDateFrom) / msPerDay;
-      subtitle = `${formatDate(titleDateFrom)} - ${formatDate(titleDateTo)} (${days.toFixed(1)} days)`;
-    }
-
     if (props.lowerMode === "mark") {
       const markPoints = comboFiltered.filter(point => Number.isFinite(point.mark_price_close));
-      const firstMarkPoint = markPoints[0];
-      const lastVisibleMarkPoint = markPoints[markPoints.length - 1];
-      const markRoi = formatRoi(
-        lastVisibleMarkPoint?.mark_price_close - firstMarkPoint?.option_mark_price_close,
-        firstMarkPoint?.option_mark_price_close,
-      );
-
-      bottomPanelGroup
-        .append("text")
-        .attr("x", layout.width / 2)
-        .attr("y", 24)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#fff")
-        .style("font-size", "14px")
-        .style("font-weight", 600)
-        .text(props.comboTitle || "Combination Mark Price");
-
-      bottomPanelGroup
-        .append("text")
-        .attr("x", layout.width / 2)
-        .attr("y", 44)
-        .attr("text-anchor", "middle")
-        .attr("fill", CHART_COLORS.secondaryText)
-        .style("font-size", "12px")
-        .text(`${subtitle} | ${markRoi}`);
-
       if (!markPoints.length) {
         plotGroup
           .append("text")
@@ -1027,48 +678,11 @@ const render = () => {
         .scaleLinear()
         .domain([yMin - yPad, yMax + yPad])
         .nice()
-        .range([bottomInnerHeight, BOTTOM_TOP_INSET]);
+        .range([bottomInnerHeight, 14]);
 
-      const xAxis = d3.axisBottom(xBottom).ticks(6).tickSize(0).tickPadding(10);
-      const yAxis = d3
-        .axisLeft(yBottom)
-        .ticks(3)
-        .tickSize(0)
-        .tickPadding(10)
-        .tickFormat(formatMarkAxis);
+      drawTimeAxis(plotGroup, xBottom, bottomInnerHeight);
 
-      plotGroup
-        .append("g")
-        .attr("transform", `translate(0,${bottomInnerHeight})`)
-        .call(xAxis)
-        .call(axisStyle);
-      plotGroup.append("g").call(yAxis).call(axisStyle);
-
-      plotGroup
-        .append("text")
-        .attr("x", innerWidth / 2)
-        .attr("y", bottomInnerHeight + 42)
-        .attr("text-anchor", "middle")
-        .attr("fill", CHART_COLORS.axisText)
-        .style("font-size", "10px")
-        .style("font-weight", 700)
-        .text("Date (UTC)");
-
-      plotGroup
-        .append("text")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -bottomInnerHeight / 2)
-        .attr("y", -62)
-        .attr("text-anchor", "middle")
-        .attr("fill", CHART_COLORS.axisText)
-        .style("font-size", "10px")
-        .style("font-weight", 700)
-        .text("Mark Price");
-
-      const firstFinitePoint = markPoints.find((point) =>
-        Number.isFinite(point.mark_price_close),
-      );
-      const initialMark = Number(firstFinitePoint?.option_mark_price_close);
+      const initialMark = Number(markPoints[0]?.option_mark_price_close);
       const baselineMark = Number.isFinite(initialMark) ? initialMark : 0;
 
       const gradientIdSuffix = Math.random().toString(36).slice(2, 9);
@@ -1181,35 +795,10 @@ const render = () => {
         .attr("stroke-linejoin", "round")
         .attr("d", (segment) => line(segment.points));
 
-      const lastMarkPoint = markPoints[markPoints.length - 1];
-      if (
-        lastMarkPoint?.date instanceof Date &&
-        Number.isFinite(lastMarkPoint.mark_price_close)
-      ) {
-        const pointX = xBottom(lastMarkPoint.date);
-        const placeLeft = pointX > innerWidth * 0.82;
-        const labelX = placeLeft ? pointX - 8 : pointX + 8;
-        const markDelta = lastMarkPoint.mark_price_close - baselineMark;
-        const deltaLabelY = Math.max(
-          BOTTOM_TOP_INSET + 10,
-          Math.min(bottomInnerHeight - 6, yBottom(baselineMark) - 6),
-        );
-        const deltaColor =
-          markDelta >= 0 ? CHART_COLORS.positive : CHART_COLORS.negative;
-
-        plotGroup
-          .append("text")
-          .attr("x", labelX)
-          .attr("y", deltaLabelY)
-          .attr("text-anchor", placeLeft ? "end" : "start")
-          .attr("fill", deltaColor)
-          .style("font-size", "11px")
-          .style("font-weight", 400)
-          .attr("paint-order", "stroke")
-          .attr("stroke", "#000")
-          .attr("stroke-width", 3)
-          .text(`Δ ${formatMarkDelta(markDelta)}`);
-      }
+      drawSeriesEndpoints(plotGroup, markPoints, {
+        x: xBottom, y: yBottom, value: point => point.mark_price_close,
+        endCaption: formatRoi(markPoints.at(-1).mark_price_close - initialMark, initialMark),
+      });
 
       return;
     }
@@ -1236,25 +825,6 @@ const render = () => {
       // against an older hedge would hide entry costs and inherit old exposure.
       const rebasedHedgePoints = hedgePoints;
 
-      bottomPanelGroup
-        .append("text")
-        .attr("x", layout.width / 2)
-        .attr("y", 24)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#fff")
-        .style("font-size", "14px")
-        .style("font-weight", 600)
-        .text(props.comboTitle || "Delta Hedge P&L");
-
-      bottomPanelGroup
-        .append("text")
-        .attr("x", layout.width / 2)
-        .attr("y", 44)
-        .attr("text-anchor", "middle")
-        .attr("fill", CHART_COLORS.secondaryText)
-        .style("font-size", "12px")
-        .text(subtitle);
-
       const xBottom = d3
         .scaleUtc()
         .domain(d3.extent(rebasedHedgePoints, (point) => point.date))
@@ -1275,43 +845,9 @@ const render = () => {
         .scaleLinear()
         .domain([yMin, yMax])
         .nice()
-        .range([bottomInnerHeight, BOTTOM_TOP_INSET]);
+        .range([bottomInnerHeight, 48]);
 
-      const xAxis = d3.axisBottom(xBottom).ticks(6).tickSize(0).tickPadding(10);
-      const yAxis = d3
-        .axisLeft(yBottom)
-        .ticks(5)
-        .tickSize(0)
-        .tickPadding(10)
-        .tickFormat(formatPnl);
-
-      plotGroup
-        .append("g")
-        .attr("transform", `translate(0,${bottomInnerHeight})`)
-        .call(xAxis)
-        .call(axisStyle);
-      plotGroup.append("g").call(yAxis).call(axisStyle);
-
-      plotGroup
-        .append("text")
-        .attr("x", innerWidth / 2)
-        .attr("y", bottomInnerHeight + 42)
-        .attr("text-anchor", "middle")
-        .attr("fill", CHART_COLORS.axisText)
-        .style("font-size", "10px")
-        .style("font-weight", 700)
-        .text("Date (UTC)");
-
-      plotGroup
-        .append("text")
-        .attr("transform", "rotate(-90)")
-        .attr("x", -bottomInnerHeight / 2)
-        .attr("y", -62)
-        .attr("text-anchor", "middle")
-        .attr("fill", CHART_COLORS.axisText)
-        .style("font-size", "10px")
-        .style("font-weight", 700)
-        .text("Cumulative Hedge P&L ($)");
+      drawTimeAxis(plotGroup, xBottom, bottomInnerHeight);
 
       const line = d3
         .line()
@@ -1366,6 +902,10 @@ const render = () => {
         .attr("stroke-dasharray", (series) => series.strokeDasharray)
         .attr("d", (series) => line(series.values));
 
+      drawSeriesEndpoints(plotGroup, rebasedHedgePoints, {
+        x: xBottom, y: yBottom, value: point => point.total,
+      });
+
       const legendLineLength = 18;
       const legendLabelOffset = 6;
       const legendColGap = 120;
@@ -1373,8 +913,8 @@ const render = () => {
       const legendItemWidth =
         legendLineLength + legendLabelOffset + legendTextMaxWidth;
       const legendTotalWidth = 2 * legendColGap + legendItemWidth;
-      const legendX = layout.width - layout.margin.right - legendTotalWidth;
-      const legendY = 24;
+      const legendX = layout.width - margin - legendTotalWidth;
+      const legendY = 16;
 
       const legendGroup = bottomPanelGroup
         .append("g")
@@ -1539,44 +1079,9 @@ const render = () => {
       .scaleLinear()
       .domain([yMin, yMax])
       .nice()
-      .range([bottomInnerHeight, BOTTOM_TOP_INSET]);
+      .range([bottomInnerHeight, 48]);
 
-    const xAxis = d3.axisBottom(xBottom).ticks(6).tickSize(0).tickPadding(10);
-    const yAxis = d3
-      .axisLeft(yBottom)
-      .ticks(5)
-      .tickSize(0)
-      .tickPadding(10)
-      .tickFormat(formatPnl);
-
-    plotGroup
-      .append("g")
-      .attr("transform", `translate(0,${bottomInnerHeight})`)
-      .call(xAxis)
-      .call(axisStyle);
-
-    plotGroup.append("g").call(yAxis).call(axisStyle);
-
-    plotGroup
-      .append("text")
-      .attr("x", innerWidth / 2)
-      .attr("y", bottomInnerHeight + 42)
-      .attr("text-anchor", "middle")
-      .attr("fill", CHART_COLORS.axisText)
-      .style("font-size", "10px")
-      .style("font-weight", 700)
-      .text("Date (UTC)");
-
-    plotGroup
-      .append("text")
-      .attr("transform", "rotate(-90)")
-      .attr("x", -bottomInnerHeight / 2)
-      .attr("y", -62)
-      .attr("text-anchor", "middle")
-      .attr("fill", CHART_COLORS.axisText)
-      .style("font-size", "10px")
-      .style("font-weight", 700)
-      .text("Cumulative P&L ($)");
+    drawTimeAxis(plotGroup, xBottom, bottomInnerHeight);
 
     const line = d3
       .line()
@@ -1658,26 +1163,12 @@ const render = () => {
       .attr("display", (series) => (!isHiddenSeries(series.key) ? null : "none"))
       .attr("d", (series) => line(series.points));
 
-    bottomPanelGroup
-      .append("text")
-      .attr("x", layout.width / 2)
-      .attr("y", 24)
-      .attr("text-anchor", "middle")
-      .attr("fill", "#fff")
-      .style("font-size", "14px")
-      .style("font-weight", 600)
-      .text(props.comboTitle || "Greeks P&L");
-
-    bottomPanelGroup
-      .append("text")
-      .attr("x", layout.width / 2)
-      .attr("y", 44)
-      .attr("text-anchor", "middle")
-      .attr("fill", CHART_COLORS.secondaryText)
-      .style("font-size", "12px")
-      .text(
-        `${subtitle} | ${formatRoi(cumulative.total, comboFiltered[0]?.option_mark_price_close)}`,
-      );
+    if (!isHiddenSeries("total")) {
+      drawSeriesEndpoints(plotGroup, seriesByKey.total, {
+        x: xBottom, y: yBottom, value: point => point.value,
+        endCaption: formatRoi(cumulative.total, comboFiltered[0]?.option_mark_price_close),
+      });
+    }
 
     const legendLineLength = 18;
     const legendLabelOffset = 6;
@@ -1688,8 +1179,8 @@ const render = () => {
     const legendItemWidth =
       legendLineLength + legendLabelOffset + legendTextMaxWidth;
     const legendTotalWidth = (legendCols - 1) * legendColGap + legendItemWidth;
-    const legendX = layout.width - layout.margin.right - legendTotalWidth;
-    const legendY = 24;
+    const legendX = layout.width - margin - legendTotalWidth;
+    const legendY = 16;
 
     const legendGroup = bottomPanelGroup
       .append("g")
@@ -1774,7 +1265,7 @@ const render = () => {
   });
   if (brushedDomain) brushGroup.call(brush.move, brushedDomain.map(xTop));
 
-  if (props.deltaHedgeEnabled) {
+  if (props.hedgeReady) {
     // History points use bar-start timestamps. Place each execution on the
     // corresponding closing-price observation, and show its actual fill time.
     const hedgeTrades = executions.filter((point) => {
@@ -1815,7 +1306,7 @@ const render = () => {
     });
     const legendBounds = legend.node().getBBox?.();
     const legendCenter = legendBounds?.width ? legendBounds.x + legendBounds.width / 2 : 80;
-    legend.attr("transform", `translate(${layout.width / 2 - legendCenter},56)`);
+    legend.attr("transform", `translate(${layout.width / 2 - legendCenter},20)`);
   }
 
   const tradeBackground = topGroup.insert("rect", ":first-child")
@@ -1825,7 +1316,12 @@ const render = () => {
   const spotlight = topGroup.append("g").attr("class", "trade-window-spotlight").attr("pointer-events", "none");
   const boundaryPrices = new Map((props.observationData.length ? props.observationData : index)
     .map(point => [Number(point.ts), Number(point.index_price_close ?? point.value)]));
+  const indexEndpoints = topGroup.append("g");
+  drawSeriesEndpoints(indexEndpoints, index, {
+    x: xTop, y: yTop, value: point => point.value, caption: "Index",
+  });
   function drawTradeSpotlight(domain) {
+    indexEndpoints.attr("display", domain ? "none" : null);
     spotlight.selectAll("*").remove();
     tradeBackground.attr("display", domain ? null : "none");
     if (!domain) return;
@@ -1844,14 +1340,14 @@ const render = () => {
     const times = snappedRange?.map(ts => new Date(ts * 1000)) ?? domain;
     const stackedLabels = exitX - entryX < 340;
     const stackedX = Math.min(entryX + 6, Math.max(0, innerWidth - 340));
-    [{ x: stackedLabels ? stackedX : entryX + 6, label: "Entry", time: times[0], anchor: "start", y: stackedLabels ? -24 : -8 },
+    [{ x: stackedLabels ? stackedX : entryX + 6, label: "Entry", time: times[0], anchor: "start", y: stackedLabels ? -21 : -8 },
       { x: stackedLabels ? stackedX : exitX - 6, label: "Exit", time: times[1], anchor: stackedLabels ? "start" : "end", y: -8 }].forEach(boundary => {
       const price = boundaryPrices.get(boundary.time.getTime() / 1000);
       const priceLabel = Number.isFinite(price) && price > 0 ? ` · ${formatBoundaryPrice(price)}` : "";
       spotlight.append("text").attr("class", "trade-boundary-label")
         .attr("x", boundary.x).attr("y", boundary.y)
         .attr("text-anchor", boundary.anchor).attr("fill", CHART_COLORS.secondaryText)
-        .style("font-size", "10px").text(`${boundary.label} · ${formatBoundaryTime(boundary.time)}${priceLabel}`)
+        .style("font-size", "10px").text(`${boundary.label} · ${formatEndpointDate(boundary.time)} UTC${priceLabel}`)
         .append("title").text(`${boundary.label} · ${formatDate(boundary.time)} UTC${priceLabel}`);
     });
   }
@@ -1869,15 +1365,14 @@ watch(
     props.timeRangeTs,
     props.comboData,
     props.hedgeTrades,
-    props.deltaHedgeEnabled,
+    props.hedgeReady,
     props.optionInstrumentName,
-    props.comboTitle,
-    props.subtitle,
     props.loading,
     props.lowerMode,
     panelGap.value,
+    endpointFontSize.value,
+    timeTickCount.value,
     props.showHigherOrderGreeks,
-    props.greekEvolutionData,
   ],
   () => {
     render();
@@ -1905,12 +1400,11 @@ onUnmounted(() => chartObserver?.disconnect());
       <div v-if="indexData.length" class="lowerToolbar" :style="{ top: lowerToolbarTop }">
         <div class="toolbar-asset-switch chartModes" role="group" aria-label="Lower chart">
           <button
-            v-for="mode in BOTTOM_MODE_OPTIONS"
+            v-for="mode in visibleModes"
             :key="mode.key"
             type="button"
             class="toolbarOption"
             :class="{ active: lowerMode === mode.key }"
-            :aria-label="mode.accessibleLabel"
             :aria-pressed="lowerMode === mode.key"
             @click="emit('update:lowerMode', mode.key)"
           >{{ mode.label }}</button>
