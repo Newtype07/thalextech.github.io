@@ -5,6 +5,7 @@ import StyledSelectMenu from "./StyledSelectMenu.vue";
 const props = defineProps({ modelValue: { type: Object, required: true }, asset: { type: String, required: true },
   forwardAvailable: { type: Boolean, default: false }, showManual: { type: Boolean, default: true },
   showForwardRatio: { type: Boolean, default: true }, showHeading: { type: Boolean, default: true },
+  compact: { type: Boolean, default: false },
   manualDefaults: { type: Object, default: () => ({ volOfVol: .5, correlation: 0, jumpIntensity: 0, jumpMean: 0, jumpVol: 0 }) } });
 const emit = defineEmits(["update:modelValue"]);
 const loading = ref(false), message = ref(""), estimate = ref(null);
@@ -72,16 +73,30 @@ const date = ts => new Date(ts * 1000).toISOString().slice(0, 10);
           :options="lookbackOptions" @update:model-value="update('lookbackDays', $event)" />
       </div>
     </div>
-    <p v-if="loading">Loading historical estimates…</p>
-    <template v-if="estimate && estimate.status !== 'unavailable'">
-      <p>{{ asset }} · {{ estimate.lookbackDays }} days through {{ date(estimate.asOf) }} · {{ (estimate.training.coverage * 100).toFixed(2) }}% coverage.</p>
-      <p>RV {{ (estimate.rv * 100).toFixed(1) }}%<template v-if="estimate.variance"> · Realized correlation {{ estimate.variance.rho.toFixed(2) }} ·
-        Vol of vol {{ estimate.variance.sigma.toFixed(1) }} · Jumps {{ estimate.jumps.intensity.toFixed(1) }}/year</template>.</p>
-      <button type="button" @click="applyEstimate">Use historical estimates</button>
+    <p v-if="loading" role="status">Loading historical estimates…</p>
+    <template v-if="compact">
+      <div v-if="settings.profile" class="calibration-summary">
+        <span>{{ settings.profile.lookbackDays }}-day estimates active</span>
+        <button type="button" @click="update('profile', null)">Use manual dynamics</button>
+      </div>
+      <div v-else-if="estimate && estimate.status !== 'unavailable'" class="calibration-summary">
+        <span :title="`Through ${date(estimate.asOf)} · ${(estimate.training.coverage * 100).toFixed(2)}% coverage`">
+          Estimated RV {{ (estimate.rv * 100).toFixed(1) }}%
+        </span>
+        <button type="button" @click="applyEstimate">Use historical estimates</button>
+      </div>
     </template>
-    <p v-if="settings.profile">Using {{ settings.profile.lookbackDays }}-day realized calibration through {{ date(settings.profile.asOf) }}.
-      <button type="button" @click="update('profile', null)">Use manual dynamics</button></p>
-    <p v-else>Manual dynamics. Historical estimates are applied only when selected.</p>
+    <template v-else>
+      <template v-if="estimate && estimate.status !== 'unavailable'">
+        <p>{{ asset }} · {{ estimate.lookbackDays }} days through {{ date(estimate.asOf) }} · {{ (estimate.training.coverage * 100).toFixed(2) }}% coverage.</p>
+        <p>RV {{ (estimate.rv * 100).toFixed(1) }}%<template v-if="estimate.variance"> · Realized correlation {{ estimate.variance.rho.toFixed(2) }} ·
+          Vol of vol {{ estimate.variance.sigma.toFixed(1) }} · Jumps {{ estimate.jumps.intensity.toFixed(1) }}/year</template>.</p>
+        <button type="button" @click="applyEstimate">Use historical estimates</button>
+      </template>
+      <p v-if="settings.profile">Using {{ settings.profile.lookbackDays }}-day realized calibration through {{ date(settings.profile.asOf) }}.
+        <button type="button" @click="update('profile', null)">Use manual dynamics</button></p>
+      <p v-else>Manual dynamics. Historical estimates are applied only when selected.</p>
+    </template>
     <div v-if="showManual && !settings.profile && settings.dynamics !== 'constant'" class="market-fields">
       <label>Vol of vol<input :value="Number.isFinite(manual.volOfVol) ? manual.volOfVol.toFixed(1) : ''" type="number" min="0" step="0.1"
         @input="update('manual', { ...manual, volOfVol: Number($event.target.value) })" /></label>
@@ -97,8 +112,8 @@ const date = ts => new Date(ts * 1000).toISOString().slice(0, 10);
       </template>
     </div>
     <p v-if="message" class="market-message">{{ message }}</p>
-    <p v-if="settings.dynamics === 'jumps'">Jump variance shares the RV budget with diffusion. Jump intensity is capped when it would use more than 35% of an interval's variance.</p>
-    <p>Correlation uses realized return and variance shocks. The volatility shape sets when variance occurs; option IV follows the app's marking assumptions.</p>
+    <p v-if="!compact && settings.dynamics === 'jumps'">Jump variance shares the RV budget with diffusion. Jump intensity is capped when it would use more than 35% of an interval's variance.</p>
+    <p v-if="!compact">Correlation uses realized return and variance shocks. The volatility shape sets when variance occurs; option IV follows the app's marking assumptions.</p>
     <slot />
   </section>
 </template>
@@ -145,4 +160,16 @@ button {
 button:hover { color: #fff; }
 p, :slotted(p) { color: #999; line-height: 1.6; font-size: 11px; }
 .market-message { color: #e6be7c; }
+.calibration-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 12px 0;
+  color: #a4a8af;
+  font-size: 11px;
+}
+.calibration-summary button { text-decoration: none; }
+.calibration-summary button:hover { text-decoration: underline; }
 </style>

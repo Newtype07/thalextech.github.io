@@ -11,7 +11,10 @@
   box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
 }
 
-.toolbarChoices .inst-choices .inst-choice, .toolbarChoices .toolbarOption { display: inline-block; flex: none; margin: 0; padding: 5px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 13px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
-.toolbarChoices .inst-choice.active, .toolbarChoices .inst-choice:hover:not(:disabled), .toolbarChoices .inst-choice:focus-visible, .toolbarChoices .toolbarOption.active, .toolbarChoices .toolbarOption:hover:not(:disabled), .toolbarChoices .toolbarOption:focus-visible { color: #f1f2f5; background: transparent; }
-.toolbarChoices .inst-choice:focus-visible, .toolbarChoices .toolbarOption:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
+.toolbarChoices .inst-choices .inst-choice, :is(.toolbarChoices, .toolbar-asset-switch) .toolbarOption { display: inline-block; flex: none; margin: 0; padding: 5px 0; border: 0; border-radius: 0; background: transparent; color: #858c97; box-shadow: none; font: inherit; font-size: 13px; font-weight: 400; line-height: 1.5; text-align: left; white-space: nowrap; transition: color 120ms ease; }
+.toolbarChoices .inst-choice.active, .toolbarChoices .inst-choice:hover:not(:disabled), .toolbarChoices .inst-choice:focus-visible, :is(.toolbarChoices, .toolbar-asset-switch) .toolbarOption.active, :is(.toolbarChoices, .toolbar-asset-switch) .toolbarOption:hover:not(:disabled), :is(.toolbarChoices, .toolbar-asset-switch) .toolbarOption:focus-visible { color: #f1f2f5; background: transparent; }
+.toolbarChoices .inst-choice:focus-visible, :is(.toolbarChoices, .toolbar-asset-switch) .toolbarOption:focus-visible { outline: 1px solid #898e97; outline-offset: 4px; }
 .toolbarChoices .inst-choice:disabled, .toolbarChoices .toolbarOption:disabled { opacity: .35; cursor: default; }
+.toolbar-asset-switch { display: inline-flex; gap: 4px; align-items: center; }
+.toolbar-asset-switch .toolbarOption { padding: 5px 6px; text-align: center; }
+.toolbar-asset-switch .toolbarOption:focus-visible { outline-offset: 0; }

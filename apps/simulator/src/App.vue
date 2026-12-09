@@ -1530,14 +1530,14 @@ watch(
   <main class="app-main">
     <header class="top-bar">
       <div class="top-bar-content">
-        <div class="wordmark">Simulator</div>
-        <div class="underlying-toggle" role="group" aria-label="Underlying">
+        <div class="toolbar-asset-switch" role="group" aria-label="Underlying">
           <button
             v-for="opt in UNDERLYING_OPTIONS"
             :key="opt.value"
             type="button"
-            class="underlying-button"
-            :class="{ 'underlying-button--active': underlying === opt.value }"
+            class="toolbarOption"
+            :class="{ active: underlying === opt.value }"
+            :aria-pressed="underlying === opt.value"
             @click="switchUnderlying(opt.value)"
           >
             {{ opt.label }}
@@ -1565,150 +1565,107 @@ watch(
         </details>
         <div class="strategy-configure">
           <SettingsSidePanel target="#simulator-settings-dock" title="Simulation settings">
-            <MarketAssumptions v-model="marketSettings" :asset="underlying.slice(0, 3)" :forward-available="true" :show-heading="false" :manual-defaults="effectiveMarketModel.manual">
-              <template v-if="marketSettings.shape === 'forward'">
-                <button class="market-action" type="button" :disabled="forwardLoading" @click="refreshForwardCurve">{{ forwardLoading ? 'Loading live curve…' : 'Refresh live curve' }}</button>
-                <p v-if="forwardSnapshot">Captured {{ new Date(forwardSnapshot.asOf * 1000).toISOString() }} · {{ forwardSnapshot.nodes.length }} expiries.</p>
-                <p v-if="forwardError" role="alert">{{ forwardError }}</p>
-              </template>
-            </MarketAssumptions>
-            <button type="button" class="market-action" @click="resetPathModel">Reset path model</button>
-            <div class="settings-section settings-section--graph">
-              <div class="settings-section-heading">
-                <span>Simulation and display</span>
-              </div>
-              <div class="settings-fields">
-                <div class="sim-settings-row">
+            <div class="simulator-settings">
+              <MarketAssumptions v-model="marketSettings" :asset="underlying.slice(0, 3)" :forward-available="true" :show-heading="false" :manual-defaults="effectiveMarketModel.manual" compact>
+                <template v-if="marketSettings.shape === 'forward'">
+                  <div class="forward-curve-settings">
+                    <span v-if="forwardSnapshot" :title="new Date(forwardSnapshot.asOf * 1000).toISOString()">{{ forwardSnapshot.nodes.length }} live expiries</span>
+                    <button class="market-action" type="button" :disabled="forwardLoading" @click="refreshForwardCurve">{{ forwardLoading ? 'Loading live curve…' : 'Refresh live curve' }}</button>
+                  </div>
+                  <p v-if="forwardError" role="alert">{{ forwardError }}</p>
+                </template>
+              </MarketAssumptions>
+              <section class="display-settings">
+                <h3>Simulation and display</h3>
+                <div class="settings-fields">
+                  <label>
+                    Simulated paths
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      autocomplete="off"
+                      :title="SETTINGS_TOOLTIPS.rows"
+                      :aria-description="SETTINGS_TOOLTIPS.rows"
+                      :value="settingsFieldValue('rows', appliedParams.rows)"
+                      @focus="beginSettingsFieldEdit('rows', $event)"
+                      @input="updateSettingsFieldDraft('rows', ($event.target as HTMLInputElement).value)"
+                      @blur="commitSettingsField('rows', applyRowsValue)"
+                      @keydown.enter="onSettingsFieldEnter"
+                    />
+                  </label>
+                  <label>
+                    Time steps
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :title="SETTINGS_TOOLTIPS.timeSteps"
+                      :aria-description="SETTINGS_TOOLTIPS.timeSteps"
+                      :value="settingsFieldValue('timeSteps', simTimeSteps)"
+                      @focus="beginSettingsFieldEdit('timeSteps', $event)"
+                      @input="updateSettingsFieldDraft('timeSteps', ($event.target as HTMLInputElement).value)"
+                      @blur="commitSettingsField('timeSteps', setSimTimeSteps)"
+                      @keydown.enter="onSettingsFieldEnter"
+                    />
+                  </label>
+                  <label>
+                    Paths drawn
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :title="SETTINGS_TOOLTIPS.pathLimit"
+                      :aria-description="SETTINGS_TOOLTIPS.pathLimit"
+                      :value="settingsFieldValue('pathLimit', cloudPathLimit)"
+                      @focus="beginSettingsFieldEdit('pathLimit', $event)"
+                      @input="updateSettingsFieldDraft('pathLimit', ($event.target as HTMLInputElement).value)"
+                      @blur="commitSettingsField('pathLimit', setCloudPathLimit)"
+                      @keydown.enter="onSettingsFieldEnter"
+                    />
+                  </label>
+                  <label>
+                    Histogram bins <span class="settings-unit">×</span>
+                    <input
+                      type="text"
+                      inputmode="decimal"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :title="SETTINGS_TOOLTIPS.binsMultiplier"
+                      :aria-description="SETTINGS_TOOLTIPS.binsMultiplier"
+                      :value="settingsFieldValue('binsMultiplier', histBinsMultiplier)"
+                      @focus="beginSettingsFieldEdit('binsMultiplier', $event)"
+                      @input="updateSettingsFieldDraft('binsMultiplier', ($event.target as HTMLInputElement).value)"
+                      @blur="commitSettingsField('binsMultiplier', setHistBinsMultiplier)"
+                      @keydown.enter="onSettingsFieldEnter"
+                    />
+                  </label>
+                </div>
+                <div class="price-scale-setting">
                   <span>Price scale</span>
-                  <div class="price-scale-toggle" role="group" aria-label="Price scale">
+                  <div class="toolbar-asset-switch price-scale-choices" role="group" aria-label="Price scale">
                     <button
                       v-for="mode in (['linear', 'log'] as const)"
                       :key="mode"
                       type="button"
-                      :class="{ 'is-active': priceScaleMode === mode }"
+                      class="toolbarOption"
+                      :class="{ active: priceScaleMode === mode }"
                       :aria-pressed="priceScaleMode === mode"
                       :title="mode === 'log' ? 'Equal percentage moves take equal vertical space' : 'Equal dollar moves take equal vertical space'"
                       @click="priceScaleMode = mode"
                     >{{ mode === 'log' ? 'Log' : 'Linear' }}</button>
                   </div>
                 </div>
-                <label class="sim-settings-row has-settings-tooltip" :data-tooltip="SETTINGS_TOOLTIPS.rows">
-                  <span>Simulated paths</span>
-                  <input
-                    class="sim-settings-input"
-                    type="text"
-                    inputmode="numeric"
-                    autocomplete="off"
-                    :aria-description="SETTINGS_TOOLTIPS.rows"
-                    :value="settingsFieldValue('rows', appliedParams.rows)"
-                    @focus="beginSettingsFieldEdit('rows', $event)"
-                    @input="updateSettingsFieldDraft('rows', ($event.target as HTMLInputElement).value)"
-                    @blur="commitSettingsField('rows', applyRowsValue)"
-                    @keydown.enter="onSettingsFieldEnter"
-                  />
-                </label>
-                <label
-                  class="sim-settings-row has-settings-tooltip"
-                  :data-tooltip="SETTINGS_TOOLTIPS.timeSteps"
-                >
-                  <span>Time steps</span>
-                  <input
-                    class="sim-settings-input"
-                    type="text"
-                    inputmode="numeric"
-                    autocomplete="off"
-                    spellcheck="false"
-                    :aria-description="SETTINGS_TOOLTIPS.timeSteps"
-                    :value="
-                      settingsFieldValue(
-                        'timeSteps',
-                        simTimeSteps,
-                      )
-                    "
-                    @focus="beginSettingsFieldEdit('timeSteps', $event)"
-                    @input="
-                      updateSettingsFieldDraft(
-                        'timeSteps',
-                        ($event.target as HTMLInputElement).value,
-                      )
-                    "
-                    @blur="
-                      commitSettingsField('timeSteps', setSimTimeSteps)
-                    "
-                    @keydown.enter="onSettingsFieldEnter"
-                  />
-                </label>
-                <label
-                  class="sim-settings-row has-settings-tooltip"
-                  :data-tooltip="SETTINGS_TOOLTIPS.pathLimit"
-                >
-                  <span>Paths drawn</span>
-                  <input
-                    class="sim-settings-input"
-                    type="text"
-                    inputmode="numeric"
-                    autocomplete="off"
-                    spellcheck="false"
-                    :aria-description="SETTINGS_TOOLTIPS.pathLimit"
-                    :value="
-                      settingsFieldValue(
-                        'pathLimit',
-                        cloudPathLimit,
-                      )
-                    "
-                    @focus="beginSettingsFieldEdit('pathLimit', $event)"
-                    @input="
-                      updateSettingsFieldDraft(
-                        'pathLimit',
-                        ($event.target as HTMLInputElement).value,
-                      )
-                    "
-                    @blur="
-                      commitSettingsField('pathLimit', setCloudPathLimit)
-                    "
-                    @keydown.enter="onSettingsFieldEnter"
-                  />
-                </label>
-                <label
-                  class="sim-settings-row has-settings-tooltip"
-                  :data-tooltip="SETTINGS_TOOLTIPS.binsMultiplier"
-                >
-                  <span>Histogram bins</span>
-                  <span class="settings-input-unit">
-                    <i>×</i>
-                    <input
-                      class="sim-settings-input"
-                      type="text"
-                      inputmode="decimal"
-                      autocomplete="off"
-                      spellcheck="false"
-                      :aria-description="SETTINGS_TOOLTIPS.binsMultiplier"
-                      :value="
-                        settingsFieldValue(
-                          'binsMultiplier',
-                          histBinsMultiplier,
-                        )
-                      "
-                      @focus="beginSettingsFieldEdit('binsMultiplier', $event)"
-                      @input="
-                        updateSettingsFieldDraft(
-                          'binsMultiplier',
-                          ($event.target as HTMLInputElement).value,
-                        )
-                      "
-                      @blur="
-                        commitSettingsField(
-                          'binsMultiplier',
-                          setHistBinsMultiplier,
-                        )
-                      "
-                      @keydown.enter="onSettingsFieldEnter"
-                    />
-                  </span>
-                </label>
-              </div>
+              </section>
+              <details class="advanced-settings">
+                <summary>Advanced</summary>
+                <div class="advanced-actions">
+                  <button class="market-action" type="button" @click="resetPathModel">Reset path model</button>
+                  <button class="market-action" type="button" @click="exportScenario">Export scenario settings</button>
+                </div>
+              </details>
             </div>
-            <button class="market-action scenario-export" type="button" @click="exportScenario">Export scenario settings</button>
           </SettingsSidePanel>
         </div>
         <div class="chart-export-actions">
@@ -1885,10 +1842,6 @@ watch(
 
 <style scoped>
 .simulation-status { color: #999; font-size: 11px; }
-.market-action { color: #d3d5da; background: transparent; border: 0; padding: 3px 0; cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
-.market-action:hover:not(:disabled) { color: #fff; }
-.market-action:disabled { opacity: 0.6; cursor: default; }
-.scenario-export { margin-top: 12px; }
 :global(:root) {
   --color-bg: #0a0b0e;
   --color-surface: #131316;
@@ -2051,54 +2004,6 @@ watch(
   display: flex;
   flex: 1;
   min-height: 0;
-}
-
-.wordmark {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text);
-}
-
-.underlying-toggle {
-  box-sizing: border-box;
-  height: var(--top-control-height);
-  display: inline-flex;
-  align-items: center;
-  overflow: hidden;
-  padding: 0;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: transparent;
-}
-
-.underlying-button {
-  box-sizing: border-box;
-  height: 100%;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  padding: 0 14px;
-  border-radius: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.underlying-button + .underlying-button {
-  border-left: 1px solid var(--color-border);
-}
-
-.underlying-button:hover:not(.underlying-button--active) {
-  color: var(--color-text);
-  background: var(--color-surface);
-}
-
-.underlying-button--active {
-  background: var(--color-surface);
-  color: var(--color-text);
-  font-weight: 600;
 }
 
 .trade-thalex-button {
@@ -2413,177 +2318,104 @@ watch(
   font-size: 11px;
 }
 
-.settings-section {
-  padding: 12px 1px 2px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.settings-section--graph {
-  margin-top: 10px;
-}
-
-.settings-section-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 9px;
-}
-
-.settings-section-heading > span {
-  color: #d8dde5;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
-
-.settings-section-heading small {
-  color: #666d76;
-  font-size: 8px;
-  font-weight: 500;
-}
-
-.price-scale-toggle {
+.simulator-settings {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 3px;
-  padding: 3px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.055);
-}
-
-.price-scale-toggle button {
-  height: 26px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: #777f89;
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.price-scale-toggle button:hover {
-  color: #d8dde5;
-}
-
-.price-scale-toggle button.is-active {
-  background: rgba(255, 255, 255, 0.105);
-  color: #e8eaed;
-}
-
-.has-settings-tooltip {
-  position: relative;
-}
-
-.has-settings-tooltip::after {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 90;
-  width: 224px;
-  padding: 8px 9px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 6px;
-  background: #15181e;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-  color: #c9cfd8;
-  content: attr(data-tooltip);
-  font-size: 9px;
-  font-style: normal;
-  font-weight: 500;
-  line-height: 1.45;
-  letter-spacing: 0;
-  text-align: left;
-  text-transform: none;
-  white-space: normal;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(3px);
-  transition:
-    opacity 100ms ease,
-    transform 100ms ease,
-    visibility 100ms ease;
-}
-
-.has-settings-tooltip:hover::after,
-.has-settings-tooltip:focus-visible::after,
-.has-settings-tooltip:focus-within::after {
-  opacity: 1;
-  visibility: visible;
-  transform: translateY(0);
-  transition-delay: 160ms;
+  gap: 16px;
+  font-size: 12px;
 }
 
 .settings-fields {
   display: grid;
-  gap: 7px;
-  transition: opacity 120ms ease;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 12px;
 }
 
-.sim-settings-row {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  column-gap: 10px;
-  min-height: 28px;
-  color: #969da7;
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0;
+.settings-fields label {
+  display: block;
+  min-width: 0;
+  color: #a4a8af;
+  font-size: 11px;
 }
 
-.sim-settings-row > span:first-child {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
+.settings-fields input,
+.simulator-settings :deep(.market-fields input),
+.simulator-settings :deep(.market-fields .styledSelectTrigger) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #2b2d32;
+  border-radius: 6px;
+  background: #1b1c20;
+  color: #f1f2f5;
+  font: inherit;
+  font-size: 12px;
 }
 
-.sim-settings-row i {
-  color: #666d76;
-  font-size: 8px;
-  font-style: normal;
-  font-weight: 500;
-}
-
-.sim-settings-input {
-  width: 84px;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  background: rgba(255, 255, 255, 0.045);
-  color: #e5e9ef;
-  font-size: 10px;
+.settings-fields input, .simulator-settings :deep(.market-fields input) {
+  text-align: left;
   font-variant-numeric: tabular-nums;
-  text-align: right;
-  appearance: textfield;
-  -moz-appearance: textfield;
 }
 
-.sim-settings-input:focus {
-  border-color: rgba(255, 255, 255, 0.32);
+.settings-fields input { margin-top: 5px; }
+
+.settings-fields input:hover,
+.simulator-settings :deep(.market-fields input:hover),
+.simulator-settings :deep(.market-fields .styledSelectTrigger:hover) {
+  background: #202126;
+}
+
+.settings-fields input:focus-visible,
+.simulator-settings :deep(.market-fields input:focus-visible),
+.simulator-settings :deep(.market-fields .styledSelectTrigger:focus-visible),
+.simulator-settings :deep(.market-fields .styledSelectTrigger[aria-expanded="true"]) {
+  border-color: #777d86;
   outline: none;
 }
 
-.sim-settings-input:disabled {
-  cursor: default;
-  color: #777e87;
+.display-settings, .advanced-settings {
+  border-top: 1px solid #2b2d32;
+  padding-top: 14px;
 }
 
-.sim-settings-input::-webkit-inner-spin-button,
-.sim-settings-input::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
+.display-settings h3 {
+  margin: 0 0 12px;
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.settings-input-unit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 5px;
+.price-scale-setting, .forward-curve-settings {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 12px;
+  color: #a4a8af;
+  font-size: 11px;
 }
+
+.price-scale-choices { gap: 14px; }
+.price-scale-choices .toolbarOption { padding: 5px 0; font-size: 12px; }
+.settings-unit { color: #898e97; }
+
+.market-action {
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: #d3d5da;
+  font: inherit;
+  cursor: pointer;
+}
+
+.market-action:hover:not(:disabled) { color: #fff; text-decoration: underline; }
+.market-action:disabled { opacity: 0.6; cursor: default; }
+.advanced-settings summary { width: fit-content; color: #a4a8af; cursor: pointer; }
+.advanced-settings summary:hover { color: #f1f2f5; }
+.advanced-actions { display: none; }
+.advanced-settings[open] .advanced-actions { display: grid; justify-items: start; gap: 5px; margin-top: 8px; }
+
 
 .chart-section {
   grid-area: chart;
@@ -2712,6 +2544,8 @@ watch(
 }
 
 </style>
+
+<style scoped src="../../../lib/components/toolbar.css"></style>
 
 <style>
 body {
