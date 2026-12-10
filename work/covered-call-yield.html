@@ -1,0 +1,150 @@
+<div class="viz-dotted-background ccy-preview">
+  <section id="covered-call-yield" aria-labelledby="ccy-title">
+    <header class="ccy-header">
+      <h1 id="ccy-title">Covered Call Yield</h1>
+      <p>1 BTC <span aria-hidden="true">·</span> Spot $100,000</p>
+    </header>
+    <div class="ccy-grid-label" id="ccy-grid-label">
+      <h2>Premium through expiry</h2>
+      <p>Illustrative bids · % of spot · Before fees</p>
+    </div>
+    <table aria-labelledby="ccy-grid-label">
+      <thead><tr><th scope="col">Strike</th><th scope="col">7 days</th><th scope="col">14 days</th><th scope="col">30 days</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <section class="ccy-detail" aria-labelledby="ccy-selection">
+      <div aria-live="polite" aria-atomic="true">
+        <h2 id="ccy-selection"></h2>
+        <dl>
+          <div><dt>Premium</dt><dd data-metric="premium"></dd></div>
+          <div><dt>Break-even</dt><dd data-metric="breakEven"></dd></div>
+          <div><dt>Max. return</dt><dd data-metric="maxReturn"></dd></div>
+        </dl>
+      </div>
+      <div class="ccy-chart-header">
+        <p>Return at expiry</p>
+        <div class="ccy-legend" aria-hidden="true"><span>Covered call</span><span>Hold BTC</span></div>
+      </div>
+      <svg class="ccy-payoff" role="img" aria-labelledby="ccy-chart-title"></svg>
+      <p class="ccy-axis-label">BTC price at expiry</p>
+    </section>
+  </section>
+</div>
+<style>
+  .ccy-preview { padding: clamp(8px, 2.4vw, 22px); }
+  #covered-call-yield {
+    color-scheme: dark;
+    --ccy-bg: #000;
+    --ccy-ink: #f5f5f5;
+    --ccy-muted: #a4a4a4;
+    --ccy-line: #2b2b2b;
+    --ccy-hold: #828282;
+    background: var(--ccy-bg);
+    color: var(--ccy-ink);
+    padding: clamp(12px, 3vw, 26px);
+    border: 1px solid var(--ccy-line);
+    border-radius: 12px;
+    font: 400 14px/1.35 'Helvetica Neue', Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  #covered-call-yield h1, #covered-call-yield h2, #covered-call-yield p, #covered-call-yield dl, #covered-call-yield dd { margin: 0; }
+  #covered-call-yield h1 { font-size: 23px; font-weight: 500; }
+  #covered-call-yield h2 { font-size: 15px; font-weight: 500; }
+  #covered-call-yield .ccy-header { display: grid; gap: 5px; }
+  #covered-call-yield .ccy-header p, #covered-call-yield .ccy-grid-label p,
+  #covered-call-yield dt, #covered-call-yield .ccy-axis-label { color: var(--ccy-muted); font-size: 12px; }
+  #covered-call-yield .ccy-grid-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 12px; margin: 21px 0 6px; }
+  #covered-call-yield table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+  #covered-call-yield th, #covered-call-yield td { padding: 3px 1px; border-bottom: 1px solid var(--ccy-line); text-align: center; }
+  #covered-call-yield th { font-weight: 400; }
+  #covered-call-yield th:first-child { text-align: left; }
+  #covered-call-yield thead th { color: var(--ccy-muted); padding-block: 7px; font-size: 12px; }
+  #covered-call-yield button {
+    width: 100%; min-height: 36px; border-radius: 5px; border: 1px solid transparent;
+    padding: 2px; color: inherit; background: transparent; font: inherit;
+  }
+  #covered-call-yield button:hover { border-color: var(--ccy-hold); }
+  #covered-call-yield button[aria-pressed="true"] { background: var(--ccy-ink); color: var(--ccy-bg); }
+  #covered-call-yield .ccy-detail { margin-top: 21px; }
+  #covered-call-yield dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 11px 0 18px; }
+  #covered-call-yield dd { font-size: clamp(16px, 3.2vw, 21px); margin-top: 3px; }
+  #covered-call-yield .ccy-chart-header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; }
+  #covered-call-yield .ccy-legend { display: flex; gap: 12px; }
+  #covered-call-yield .ccy-legend span { display: inline-flex; gap: 5px; align-items: center; }
+  #covered-call-yield .ccy-legend span::before { content: ''; width: 13px; border-top: 2px solid var(--ccy-ink); }
+  #covered-call-yield .ccy-legend span:last-child::before { border-top: 1px dashed var(--ccy-hold); }
+  #covered-call-yield .ccy-payoff { display: block; width: 100%; height: 184px; overflow: hidden; }
+  #covered-call-yield .ccy-payoff text { fill: var(--ccy-muted); font-size: 11px; }
+  #covered-call-yield .ccy-axis-label { text-align: center; }
+  @media (pointer: coarse) { #covered-call-yield button { min-height: 44px; } }
+</style>
+<script>
+  (() => {
+    const root = document.getElementById('covered-call-yield');
+    const spot = 100000;
+    const expiries = [7, 14, 30];
+    const quotes = [
+      { strike: 102000, bids: [1040, 1890, 3400] },
+      { strike: 105000, bids: [340, 900, 2160] },
+      { strike: 108000, bids: [110, 420, 1310] },
+      { strike: 112000, bids: [25, 155, 650] },
+    ];
+    const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+    const percent = new Intl.NumberFormat('en-US', { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const payoff = root.querySelector('.ccy-payoff');
+    let selected = { row: 1, col: 1 };
+    const tbody = root.querySelector('tbody');
+    tbody.innerHTML = quotes.map(({ strike, bids }, row) => `
+      <tr><th scope="row">${usd.format(strike)}</th>${bids.map((bid, col) => `
+        <td><button class="cursor-interaction" type="button" data-row="${row}" data-col="${col}"
+          aria-label="${usd.format(strike)} strike, ${expiries[col]} days, ${percent.format(bid / spot)} premium yield"
+          aria-pressed="false">${percent.format(bid / spot)}</button></td>`).join('')}</tr>`).join('');
+    const buttons = [...tbody.querySelectorAll('button')];
+
+    function drawPayoff() {
+      const { strike, bids } = quotes[selected.row];
+      const premium = bids[selected.col];
+      const cap = (strike + premium - spot) / spot;
+      const width = Math.max(1, payoff.clientWidth);
+      const x = (price) => 38 + (price - 90000) * (width - 63) / 30000;
+      const y = (ret) => 146 - (ret + 0.1) * 132 / 0.3;
+      const hold = (price) => (price - spot) / spot;
+      const path = (points) => points.map(([price, ret]) => `${x(price)},${y(ret)}`).join(' ');
+      const prices = width < 360 ? [90000, 100000, 110000, 120000] : [90000, 97500, 105000, 112500, 120000];
+      const compactPrice = (price) => `$${price / 1000}k`;
+      payoff.setAttribute('viewBox', `0 0 ${width} 184`);
+      payoff.innerHTML = `
+        <title id="ccy-chart-title">Covered call and holding BTC returns at expiry. Covered call break-even ${usd.format(spot - premium)}. Return caps at ${percent.format(cap)} at and above ${usd.format(strike)}.</title>
+        <line x1="${x(90000)}" x2="${x(120000)}" y1="${y(0)}" y2="${y(0)}" stroke="var(--ccy-line)" />
+        <line x1="${x(strike)}" x2="${x(strike)}" y1="${y(cap)}" y2="${y(-0.1)}" stroke="var(--ccy-line)" />
+        <polyline points="${path([[90000, hold(90000)], [120000, hold(120000)]])}" fill="none" stroke="var(--ccy-hold)" stroke-width="1.5" stroke-dasharray="5 4" />
+        <polyline points="${path([[90000, hold(90000) + premium / spot], [strike, cap], [120000, cap]])}" fill="none" stroke="var(--ccy-ink)" stroke-width="2" />
+        ${[-10, 0, 10, 20].map((tick) => `<text x="30" y="${y(tick / 100) + 4}" text-anchor="end">${tick}%</text>`).join('')}
+        ${prices.map((price) => `<text x="${x(price)}" y="171" text-anchor="middle">${compactPrice(price)}</text>`).join('')}`;
+    }
+
+    function render() {
+      const { strike, bids } = quotes[selected.row];
+      const premium = bids[selected.col];
+      root.querySelector('#ccy-selection').textContent = `${usd.format(strike)} call · ${expiries[selected.col]} days`;
+      for (const [metric, value] of Object.entries({
+        premium: usd.format(premium),
+        breakEven: usd.format(spot - premium),
+        maxReturn: percent.format((strike + premium - spot) / spot),
+      })) root.querySelector(`[data-metric="${metric}"]`).textContent = value;
+      buttons.forEach((button) => {
+        button.setAttribute('aria-pressed', Number(button.dataset.row) === selected.row && Number(button.dataset.col) === selected.col);
+      });
+      drawPayoff();
+    }
+
+    tbody.addEventListener('click', (event) => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      selected = { row: Number(button.dataset.row), col: Number(button.dataset.col) };
+      render();
+    });
+    new ResizeObserver(drawPayoff).observe(payoff);
+    render();
+  })();
+</script>

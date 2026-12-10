@@ -1,8 +1,8 @@
 import { scaleLinear, tickFormat, tickStep } from "d3";
 
 const TICK_COUNT = 4;
-const RESPONSE_MS = 65;
-export const PLAYBACK_SETTLE_MS = 280;
+const RESPONSE_MS = 150;
+export const PLAYBACK_SETTLE_MS = 4 * RESPONSE_MS;
 
 export function createPlaybackAxis(render) {
   let domain;
