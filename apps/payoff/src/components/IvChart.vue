@@ -30,7 +30,7 @@ const findNearest = bisector(({ strike }) => strike).center;
 
 const layout = computed(() => {
   const w = width.value;
-  const height = Math.max(240, w / 2);
+  const height = Math.max(200, Math.min(280, w / 2));
   return {
     height,
     left: Math.max(44, w * 130 / 1800),

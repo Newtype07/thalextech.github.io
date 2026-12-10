@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
+import PositionEditorDropdown from "../../../lib/components/PositionEditorDropdown.vue";
+import ChartTimeline from "./components/ChartTimeline.vue";
 import PositionBuilder from "../../../lib/components/PositionBuilder.vue";
 import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
 import Greeks from "./components/Greeks.vue";
@@ -42,7 +44,6 @@ const CHART_OPTIONS = [
   { value: "vanna", label: "Vanna", symbol: "va" },
   { value: "charm", label: "Charm", symbol: "ch" },
   { value: "volga", label: "Volga", symbol: "vo" },
-  { value: "iv", label: "IV", symbol: "IV" },
 ];
 
 const LEG_COLOR_PALETTE = [
@@ -90,8 +91,7 @@ const ui = reactive({
 });
 
 const isPayoff = computed(() => ui.chart === "payoff");
-const isIv = computed(() => ui.chart === "iv");
-const isGreek = computed(() => !isPayoff.value && !isIv.value);
+const isGreek = computed(() => !isPayoff.value);
 
 const underlying = ref("BTCUSD");
 const positionLegs = ref([]);
@@ -106,13 +106,16 @@ const tickerByInstrument = ref({});
 const indexByName = ref({});
 const indexHistoryRows = ref([]);
 const markHistoryByInstrument = ref({});
-const simulationRows = ref([]);
+const simulationRows = shallowRef([]);
 const simulationAnchorTs = ref(null);
 const simulationAnchorSpot = ref(null);
 const chartRef = ref(null);
 const payoffChartRef = ref(null);
 const ivChartRef = ref(null);
 const ivMaturityChoice = ref(null);
+const showIvSkew = ref(false);
+const payoffTimeProgress = ref(0);
+const timelinePlaying = ref(false);
 const payoffQuotes = ref({});
 const payoffAtmIv = ref(null);
 let payoffController = null;
@@ -136,6 +139,9 @@ const payoffState = computed(() => {
   }
 });
 const payoff = computed(() => payoffState.value.data ?? null);
+const payoffFrame = computed(() => payoffTimeProgress.value === 0 ? null
+  : payoff.value?.pointsAtProgress(payoffTimeProgress.value / 100) ?? null);
+const payoffDuration = computed(() => payoff.value ? payoff.value.horizonTs - payoff.value.nowTs : 0);
 const formatPrice = (value) => new Intl.NumberFormat("en-US", {
   style: "currency", currency: "USD", maximumFractionDigits: 0,
 }).format(value);
@@ -253,12 +259,19 @@ const payoffExportMeta = computed(() => {
   const mixed = payoff.value.mixedMaturities;
   return {
     title: exportInstrumentTitle.value,
+    subtitle: payoffFrame.value ? payoffFrameLabel.value : "",
     stats: [
       { label: mixed ? "Max Loss · shown range" : "Max Loss", value: maxLossDisplay.value, fill: "#ff1654" },
       { label: mixed ? "P(win) · first expiry est." : "P(win)", value: pWinDisplay.value, preserveCase: true },
       { label: mixed ? "Max Return · shown range" : "Max Return", value: maxReturnDisplay.value, fill: "#16B98E" },
     ],
   };
+});
+
+const payoffFrameLabel = computed(() => {
+  if (payoffTimeProgress.value === 0) return "Now";
+  if (payoffTimeProgress.value === 100) return "First expiry";
+  return `${Math.floor(payoffTimeProgress.value)}% elapsed to first expiry`;
 });
 
 const isBootstrapping = ref(true);
@@ -721,6 +734,12 @@ const rebuildBuilderSnapshots = (anchorTs = null) => {
   }
 };
 
+const secondsToFirstExpiry = (legs, anchorTs) =>
+  Math.max(0, Math.min(...legs.map((leg) => leg.expirationTs)) - anchorTs);
+
+const greekDuration = computed(() => simulationAnchorTs.value === null || !selectedLegInstruments.value.length
+  ? 0 : secondsToFirstExpiry(selectedLegInstruments.value, simulationAnchorTs.value));
+
 const buildSimulationRows = (selected, indexRows, markByInstrument) => {
   if (!selected.length || !indexRows.length) {
     return {
@@ -730,8 +749,7 @@ const buildSimulationRows = (selected, indexRows, markByInstrument) => {
     };
   }
 
-  const sortedIndexRows = sortRowsByTs(indexRows);
-  const latestIndexRow = findLastRow(sortedIndexRows);
+  const latestIndexRow = findLastRow(indexRows);
   const latestIndexTs = extractIndexTs(latestIndexRow);
   const latestSpot = extractIndexClose(latestIndexRow);
   if (!Number.isFinite(latestIndexTs) || !Number.isFinite(latestSpot)) {
@@ -744,7 +762,7 @@ const buildSimulationRows = (selected, indexRows, markByInstrument) => {
 
   let anchorTs = latestIndexTs;
   for (const leg of selected) {
-    const markRows = sortRowsByTs(markByInstrument[leg.instrumentName] || []);
+    const markRows = markByInstrument[leg.instrumentName] || [];
     const latestMarkRow = findLastRow(markRows);
     const latestMarkTs = extractMarkTs(latestMarkRow);
     if (!Number.isFinite(latestMarkTs)) {
@@ -754,7 +772,7 @@ const buildSimulationRows = (selected, indexRows, markByInstrument) => {
   }
 
   const anchorIndexRow =
-    findLastAtOrBefore(sortedIndexRows, anchorTs) || latestIndexRow;
+    findLastAtOrBefore(indexRows, anchorTs) || latestIndexRow;
   const anchorSpotRaw = extractIndexClose(anchorIndexRow);
   const anchorSpot =
     Number.isFinite(anchorSpotRaw) && anchorSpotRaw > 0
@@ -764,6 +782,7 @@ const buildSimulationRows = (selected, indexRows, markByInstrument) => {
     0,
     Math.min(1, Number(ui.timeProgress) / 100),
   );
+  const elapsedSeconds = secondsToFirstExpiry(selected, anchorTs) * fastForwardRatio;
   const scenarios = buildScenarioSpotGrid({
     spot: anchorSpot,
     anchorTs,
@@ -771,7 +790,6 @@ const buildSimulationRows = (selected, indexRows, markByInstrument) => {
     pointCount: SCENARIO_POINT_COUNT,
     annualizedVol: DEFAULT_VOL,
     standardDeviations: SCENARIO_RANGE_STANDARD_DEVIATIONS,
-    remainingTimeFraction: 1 - fastForwardRatio,
   }).map((scenario) => {
     const scenarioSpot = Number(scenario.scenarioSpot);
     const scenarioM =
@@ -831,7 +849,7 @@ const buildSimulationRows = (selected, indexRows, markByInstrument) => {
 
   const rows = [];
   for (const leg of selected) {
-    const markRows = sortRowsByTs(markByInstrument[leg.instrumentName] || []);
+    const markRows = markByInstrument[leg.instrumentName] || [];
     const anchorMarkRow =
       findLastAtOrBefore(markRows, anchorTs) || findLastRow(markRows);
     if (!anchorMarkRow) {
@@ -855,8 +873,7 @@ const buildSimulationRows = (selected, indexRows, markByInstrument) => {
 
     const markTs = extractMarkTs(anchorMarkRow);
     const referenceTs = Number.isFinite(markTs) ? markTs : anchorTs;
-    const fullTteSeconds = Math.max(60, Number(leg.expirationTs) - referenceTs);
-    const tteSeconds = Math.max(60, fullTteSeconds * (1 - fastForwardRatio));
+    const tteSeconds = Math.max(60, leg.expirationTs - anchorTs - elapsedSeconds);
     for (let i = 0; i < scenarios.length; i += 1) {
       const scenario = scenarios[i];
       const scenarioSpot = Number(scenario.scenarioSpot);
@@ -1076,7 +1093,6 @@ const recomputeSimulationFromCache = () => {
     simulationRows.value = rows;
     simulationAnchorTs.value = anchorTs;
     simulationAnchorSpot.value = anchorSpot;
-    rebuildBuilderSnapshots(anchorTs);
     if (!rows.length) {
       ui.error = "No simulation data available for the selected legs.";
     }
@@ -1208,33 +1224,26 @@ const scheduleLoad = () => {
   }, LOAD_DEBOUNCE_MS);
 };
 
-const timeSliderStyle = computed(() => {
-  const progress = Math.max(0, Math.min(1, Number(ui.timeProgress) / 100));
-  const tone = Math.round(244 - progress * 184);
-  const borderAlpha = Math.max(0.18, 0.68 - progress * 0.5).toFixed(3);
-  return {
-    "--thumb-rgb": `${tone}, ${tone}, ${Math.min(255, tone + 6)}`,
-    "--thumb-border-alpha": borderAlpha,
-  };
-});
-
 const chartLoading = computed(
   () => ui.loading && simulationRows.value.length === 0,
 );
 
 const handleSavePng = () => {
   if (isPayoff.value) payoffChartRef.value?.exportPng({ meta: payoffExportMeta.value });
-  else if (isIv.value) ivChartRef.value?.exportPng();
   else chartRef.value?.exportPng({ filename: `payoff-${ui.chart}.png` });
 };
 
 const handleCopyImage = () => {
   if (isPayoff.value) return payoffChartRef.value.copyImage({ meta: payoffExportMeta.value });
-  if (isIv.value) return ivChartRef.value.copyImage();
   return chartRef.value.copyImage();
 };
 
-const handleRefresh = () => isIv.value ? ivChartRef.value?.refresh() : loadSeries();
+watch(positionLegs, () => { payoffTimeProgress.value = 0; });
+watch(() => ui.chart, () => {
+  timelinePlaying.value = false;
+  ui.timeProgress = 0;
+});
+const handleRefresh = loadSeries;
 
 watch(
   () => [isGreek.value, ui.resolutionKey, maxPointsPerFetch.value, positionLegs.value],
@@ -1367,58 +1376,29 @@ onUnmounted(() => {
 
 <template>
   <div class="appRoot">
-    <div v-if="(ui.error && (!isIv || !ivMaturity)) || (isPayoff && !ui.loading && payoffState.error)" class="error" role="alert">
+    <div v-if="ui.error || (isPayoff && !ui.loading && payoffState.error)" class="error" role="alert">
       {{ ui.error || payoffState.error }}
     </div>
 
     <main class="workspaceShell">
       <div class="topControlRow">
-        <div class="underlyingToggle" role="group" aria-label="Underlying">
+        <div class="toolbar-asset-switch" role="group" aria-label="Underlying">
           <button
             v-for="opt in UNDERLYING_OPTIONS"
             :key="opt.value"
             type="button"
-            class="underlyingButton"
-            :class="{ underlyingButtonActive: underlying === opt.value }"
+            class="toolbarOption"
+            :class="{ active: underlying === opt.value }"
+            :aria-pressed="underlying === opt.value"
             :disabled="ui.loading && underlying !== opt.value"
             @click="switchUnderlying(opt.value)"
           >
             {{ opt.label }}
           </button>
         </div>
-        <div class="greekSymbolGrid" role="group" aria-label="Chart">
-          <button v-for="option in CHART_OPTIONS" :key="option.value" type="button" class="greekSymbolButton" :class="{ active: ui.chart === option.value }" :aria-pressed="ui.chart === option.value" :aria-label="option.label" :title="option.label" @click="ui.chart = option.value">
-            <svg v-if="option.value === 'payoff'" class="payoffSymbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7 L11 17 L21 5" /></svg>
-            <template v-else>{{ option.symbol }}</template>
-          </button>
-        </div>
-        <PeriodRangePicker v-if="isPayoff" v-model="distributionPeriod" class="periodSlot" :coverage="distributionCoverage" />
-        <div v-if="isIv && ivMaturity" class="periodSlot ivMaturitySlot">
-          <label for="iv-maturity">Maturity</label>
-          <StyledSelectMenu
-            id="iv-maturity"
-            :label="`IV maturity: ${ivMaturity.label}`"
-            :options="ivMaturityOptions"
-            :model-value="ivMaturity.value"
-            @update:model-value="ivMaturityChoice = $event"
-          />
-        </div>
-        <ScreenshotActions
-          class="viewActions"
-          :disabled="isIv ? !ivChartRef?.hasData : ui.loading || (isPayoff ? !payoff : !simulationRows.length)"
-          :save="handleSavePng"
-          :copy="handleCopyImage"
-        >
-          <button type="button" class="iconButton" :disabled="isIv ? !ivMaturity || ivChartRef?.loading : ui.loading" @click="handleRefresh" aria-label="Refresh" title="Refresh">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 2v6h-6" /><path d="M3 12a9 9 0 0 1 15-6.7L21 8" /><path d="M3 22v-6h6" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" /></svg>
-          </button>
-        </ScreenshotActions>
-      </div>
-      <div class="builderRow">
-        <div class="builderMain">
+        <PositionEditorDropdown :summary="exportInstrumentTitle">
           <PositionBuilder
-            :title="exportInstrumentTitle"
-            :legs="positionLegs"
+            v-model:legs="positionLegs"
             :spot="spot"
             :vol="DEFAULT_VOL"
             :T="DEFAULT_T"
@@ -1428,29 +1408,64 @@ onUnmounted(() => {
             :index-name="activeIndexName"
             :index-price="indexDisplay?.price ?? null"
             :index-fetched-at="indexDisplay?.fetchedAt ?? null"
-            @update:legs="positionLegs = $event"
+            :show-combination-title="false"
           />
+          <details class="ivSkew" @toggle="showIvSkew = $event.target.open">
+            <summary>IV skew by strike</summary>
+            <template v-if="showIvSkew">
+              <div class="ivTools">
+                <StyledSelectMenu
+                  v-if="ivMaturity"
+                  :label="`IV maturity: ${ivMaturity.label}`"
+                  :options="ivMaturityOptions"
+                  :model-value="ivMaturity.value"
+                  @update:model-value="ivMaturityChoice = $event"
+                />
+                <ScreenshotActions :disabled="!ivChartRef?.hasData"
+                  :save="() => ivChartRef?.exportPng()" :copy="() => ivChartRef?.copyImage()">
+                  <button type="button" class="ivRefresh" :disabled="!ivMaturity || ivChartRef?.loading"
+                    @click="ivChartRef?.refresh()">Refresh IV</button>
+                </ScreenshotActions>
+              </div>
+              <IvChart
+                ref="ivChartRef" :instruments="parsedOptionInstruments" :maturity="ivMaturity"
+                :asset="underlying.slice(0, 3)" :bootstrapping="isBootstrapping"
+              />
+            </template>
+          </details>
+        </PositionEditorDropdown>
+        <ScreenshotActions
+          class="viewActions"
+          :disabled="ui.loading || (isPayoff ? !payoff : !simulationRows.length)"
+          :save="handleSavePng"
+          :copy="handleCopyImage"
+        >
+          <button type="button" class="iconButton" :disabled="ui.loading" @click="handleRefresh" aria-label="Refresh" title="Refresh">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 2v6h-6" /><path d="M3 12a9 9 0 0 1 15-6.7L21 8" /><path d="M3 22v-6h6" /><path d="M21 12a9 9 0 0 1-15 6.7L3 16" /></svg>
+          </button>
+        </ScreenshotActions>
+      </div>
+      <div class="chartControlRow">
+        <div class="greekSymbolGrid" role="group" aria-label="Chart">
+          <button v-for="option in CHART_OPTIONS" :key="option.value" type="button" class="greekSymbolButton" :class="{ active: ui.chart === option.value }" :aria-pressed="ui.chart === option.value" :aria-label="option.label" :title="option.label" @click="ui.chart = option.value">
+            <svg v-if="option.value === 'payoff'" class="payoffSymbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7 L11 17 L21 5" /></svg>
+            <template v-else>{{ option.symbol }}</template>
+          </button>
         </div>
+        <PeriodRangePicker v-if="isPayoff" v-model="distributionPeriod" class="periodSlot" :coverage="distributionCoverage" />
       </div>
       <div class="chartShell">
-        <div v-if="isGreek" class="timeSliderBar">
-          <span class="timeSliderLabel">T</span>
-          <input v-model.number="ui.timeProgress" class="timeSliderInput" :style="timeSliderStyle" type="range" min="0" max="100" step="1" aria-label="Fast forward time to expiry" />
-        </div>
         <div v-if="isPayoff" class="payoffSummary" aria-live="polite">
           <div><span>{{ payoff?.mixedMaturities ? 'Max Loss · shown range' : 'Max Loss' }}</span><strong class="lossValue">{{ maxLossDisplay }}</strong></div>
           <div :title="pWinHint"><span class="probabilityLabel">P(win)</span><strong>{{ pWinDisplay }}</strong><span class="historyWin" :title="historyHint">{{ historyLabel }}</span></div>
           <div><span>{{ payoff?.mixedMaturities ? 'Max Return · shown range' : 'Max Return' }}</span><strong class="returnValue">{{ maxReturnDisplay }}</strong></div>
         </div>
-        <PayoffChart v-if="isPayoff" ref="payoffChartRef" :payoff="payoff" :asset="underlying === 'ETHUSD' ? 'ETH' : 'BTC'" :loading="ui.loading" />
-        <IvChart
-          v-else-if="isIv"
-          ref="ivChartRef"
-          :instruments="parsedOptionInstruments"
-          :maturity="ivMaturity"
-          :asset="underlying === 'ETHUSD' ? 'ETH' : 'BTC'"
-          :bootstrapping="isBootstrapping"
-        />
+        <PayoffChart v-if="isPayoff" ref="payoffChartRef" :payoff="payoff"
+          :frame="payoffFrame" :frame-label="payoffFrameLabel" :asset="underlying.slice(0, 3)" :loading="ui.loading" :playing="timelinePlaying">
+          <template v-if="payoff?.decayCurves.length" #controls>
+            <ChartTimeline v-model="payoffTimeProgress" v-model:playing="timelinePlaying" :duration="payoffDuration" :disabled="ui.loading" />
+          </template>
+        </PayoffChart>
         <Greeks
           v-else
           ref="chartRef"
@@ -1458,14 +1473,21 @@ onUnmounted(() => {
           title=""
           subtitle=""
           :loading="chartLoading"
+          :playing="timelinePlaying"
           :greek="ui.chart"
           :asset="underlying === 'ETHUSD' ? 'ETH' : 'BTC'"
-        />
+        >
+          <template #controls>
+            <ChartTimeline :key="ui.chart" v-model="ui.timeProgress" v-model:playing="timelinePlaying"
+              :duration="greekDuration" :disabled="ui.loading || !simulationRows.length || !greekDuration" />
+          </template>
+        </Greeks>
       </div>
     </main>
   </div>
 </template>
 
+<style scoped src="../../../lib/components/toolbar.css"></style>
 <style scoped>
 .viewActions { justify-self: end; }
 .payoffSummary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; padding: 18px var(--chart-right-pct) 20px var(--chart-left-pct); background: #000; border-top: 1px solid #262626; border-bottom: 1px solid #262626; }
@@ -1494,9 +1516,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .workspaceShell {
   --control-radius: 8px;
-  --instrument-row-padding: 8px;
-  --chart-left-inset: 1%;
-  --chart-right-inset: 11%;
+  --toolbar-side-min: 120px;
   --chart-left-pct: 7.22%;
   --chart-right-pct: 12.22%;
   width: 100%;
@@ -1507,58 +1527,29 @@ button:disabled { opacity: 0.5; cursor: default; }
   gap: 10px;
 }
 
-.topControlRow {
+.topControlRow,
+.chartControlRow {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: minmax(var(--toolbar-side-min), 1fr) minmax(0, 3fr) minmax(var(--toolbar-side-min), 1fr);
   align-items: center;
   gap: 16px;
-  padding: 0 var(--chart-right-pct) 16px calc(var(--chart-left-inset) + var(--instrument-row-padding));
+  padding-inline: var(--chart-left-pct) var(--chart-right-pct);
   width: 100%;
   box-sizing: border-box;
 }
 
-.topControlRow:has(.periodSlot) { grid-template-columns: auto 1fr auto auto; }
-.topControlRow .greekSymbolGrid { justify-self: center; }
-.ivMaturitySlot { display: flex; align-items: center; gap: 8px; }
-.ivMaturitySlot label { color: #a9abb6; font-size: 12px; }
-
-.underlyingToggle {
-  display: inline-flex;
-  justify-self: start;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.05);
+.topControlRow {
+  position: relative;
+  z-index: 4;
 }
 
-.underlyingButton {
-  border: none;
-  background: transparent;
-  color: rgba(226, 232, 240, 0.55);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  padding: 4px 14px;
-  border-radius: 999px;
-  cursor: pointer;
-}
+.periodSlot { grid-column: 3; }
 
-.underlyingButton:hover:not(:disabled):not(.underlyingButtonActive) {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.underlyingButtonActive {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
-}
-
-.underlyingButton:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
+.toolbar-asset-switch { justify-self: start; }
 
 .greekSymbolGrid {
+  grid-column: 2;
+  justify-self: center;
   display: inline-grid;
   grid-auto-flow: column;
   gap: 8px;
@@ -1603,98 +1594,20 @@ button:disabled { opacity: 0.5; cursor: default; }
 .iconButton:hover:not(:disabled) { color: #fff; background: rgba(255, 255, 255, 0.09); }
 .iconButton svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
-.builderRow {
-  display: flex;
-  align-items: flex-start;
-  gap: 16px;
-  width: 100%;
-  padding: 0;
-  box-sizing: border-box;
-}
-
-.builderMain {
-  flex: 1 1 auto;
-  min-width: 0;
-  width: 100%;
-}
-
+.topControlRow :deep(.instrument-editor:has(.ivSkew[open])) { max-height: min(680px, 68dvh); }
+.ivSkew { margin: 0 8px 12px; color: #e8eaed; font-size: 13px; }
+.ivSkew > summary { width: fit-content; padding: 8px 0; cursor: pointer; }
+.ivSkew > summary:focus-visible { outline: 1px solid #aaa; outline-offset: 3px; }
+.ivTools { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-block: 4px 8px; }
+.ivRefresh { border: 0; background: transparent; color: #ccc; cursor: pointer; font: inherit; }
+.ivRefresh:hover:not(:disabled) { color: #fff; }
 
 .chartShell {
-  margin-top: 28px;
+  margin-top: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   width: 100%;
-}
-
-.timeSliderBar {
-  width: 100%;
-  max-width: 520px;
-  margin: 0 auto;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.03);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.timeSliderLabel {
-  color: #d4d7e2;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  flex: 0 0 auto;
-}
-
-.timeSliderInput {
-  -webkit-appearance: none;
-  appearance: none;
-  flex: 1 1 auto;
-  width: auto;
-  height: 20px;
-  margin: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.timeSliderInput:focus {
-  outline: none;
-}
-
-.timeSliderInput::-webkit-slider-runnable-track {
-  height: 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.18);
-}
-
-.timeSliderInput::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 8px;
-  height: 8px;
-  margin-top: 0;
-  border-radius: 50%;
-  border: 1px solid rgba(210, 220, 238, var(--thumb-border-alpha, 0.68));
-  background: rgb(var(--thumb-rgb, 248, 248, 252));
-  box-shadow: none;
-}
-
-.timeSliderInput::-moz-range-track {
-  height: 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.18);
-}
-
-.timeSliderInput::-moz-range-thumb {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1px solid rgba(210, 220, 238, var(--thumb-border-alpha, 0.68));
-  background: rgb(var(--thumb-rgb, 248, 248, 252));
-  box-shadow: none;
 }
 
 .error {
@@ -1708,21 +1621,24 @@ button:disabled { opacity: 0.5; cursor: default; }
     gap: 14px;
   }
 
-  .builderRow {
-    flex-direction: column;
-    gap: 10px;
-  }
+  .topControlRow, .chartControlRow { gap: 6px; }
+}
 
-  .topControlRow {
-    grid-template-columns: minmax(0, 1fr) auto;
-    row-gap: 10px;
+@media (max-width: 760px) {
+  .topControlRow, .chartControlRow { padding-inline: 0; }
+  .greekSymbolGrid {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
   }
-  .topControlRow .greekSymbolGrid { grid-column: 1 / -1; justify-self: start; display: flex; flex-wrap: wrap; gap: 6px; }
-  .viewActions { grid-column: 2; }
+}
 
-  .timeSliderBar {
-    max-width: 300px;
-    padding: 0 10px;
-  }
+@media (max-width: 550px) {
+  .workspaceShell { --toolbar-side-min: 98px; }
+  .viewActions :deep(.buttons) { gap: 4px; }
+  .viewActions :deep(.iconButton) { width: 30px; }
+  .greekSymbolButton { width: 32px; height: 32px; }
 }
 </style>

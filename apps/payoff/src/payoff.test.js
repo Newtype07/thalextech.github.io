@@ -148,9 +148,22 @@ test("time curves preserve call-put parity and keep later calendar legs alive", 
   assert.ok(calendar.points.find(point => point.price === 101).pnl > -5);
 });
 
+test("playback follows a common clock through the first expiry on the original price grid", () => {
+  const legs = [leg(), leg({ expirationTs: EXPIRY + 86400, optionType: "put" })];
+  const result = buildPayoff(legs, NOW);
+  const progress = 0.63;
+  const frame = result.pointsAtProgress(progress);
+  assert.deepEqual(frame.map(({ price }) => price), result.points.map(({ price }) => price));
+  for (const { price, pnl } of frame) {
+    close(pnl, payoffAtPrice(legs, price, NOW + (EXPIRY - NOW) * progress, result.forward));
+  }
+  assert.deepEqual(result.pointsAtProgress(1), result.points);
+});
+
 test("missing IV omits time curves without fabricating it or blocking an intrinsic payoff", () => {
   const result = buildPayoff([leg({ iv: null })], NOW);
   assert.deepEqual(result.decayCurves, []);
+  assert.equal(result.pointsAtProgress(0.5), null);
   assert.match(result.decayUnavailableReason, /current IV/);
   assert.deepEqual(result.breakEvens.points, [110]);
   assert.ok(result.points.every(point => Number.isFinite(point.pnl)));

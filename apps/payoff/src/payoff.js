@@ -140,14 +140,19 @@ export function buildPayoff(legs, nowTs = Date.now() / 1000, { probabilityIv = n
   // Keep every time slice on the expiry curve's price grid and entry-cost basis.
   // Missing IV must not remove an otherwise valid intrinsic expiry payoff.
   const hasValuationVol = normalized.every(leg => Number.isFinite(leg.iv) && leg.iv >= 0);
-  const decayCurves = hasValuationVol ? [0, 0.25, 0.5, 0.75].map(elapsedFraction => {
-    const timestamp = nowTs + (horizonTs - nowTs) * elapsedFraction;
-    return {
-      elapsedFraction, timestamp,
-      label: elapsedFraction === 0 ? "Now" : `${elapsedFraction * 100}% elapsed`,
-      points: prices.map(price => ({ price, pnl: payoffAtPrice(normalized, price, timestamp, forward) })),
-    };
-  }) : [];
+  const timestampAtProgress = (progress) => nowTs + (horizonTs - nowTs) * progress;
+  const pointsAtProgress = (progress) => {
+    if (progress === 1) return points;
+    if (!hasValuationVol) return null;
+    const timestamp = timestampAtProgress(progress);
+    return prices.map(price => ({ price, pnl: payoffAtPrice(normalized, price, timestamp, forward) }));
+  };
+  const decayCurves = hasValuationVol ? [0, 0.25, 0.5, 0.75].map(elapsedFraction => ({
+    elapsedFraction,
+    timestamp: timestampAtProgress(elapsedFraction),
+    label: elapsedFraction === 0 ? "Now" : `${elapsedFraction * 100}% elapsed`,
+    points: pointsAtProgress(elapsedFraction),
+  })) : [];
   // Same-expiry payoffs are linear between strikes and beyond the last strike.
   // Extrema therefore occur at zero/strikes unless the call tail is unbounded.
   const bounds = mixedMaturities ? points.map(point => point.pnl) : [0, ...strikes].map(valueAt);
@@ -155,12 +160,13 @@ export function buildPayoff(legs, nowTs = Date.now() / 1000, { probabilityIv = n
   const maxLoss = !mixedMaturities && tailSlope < -1e-12 ? Infinity : Math.max(0, -Math.min(...bounds));
   const maxReturn = !mixedMaturities && tailSlope > 1e-12 ? Infinity : Math.max(0, Math.max(...bounds));
   return {
-    forward, horizonTs, mixedMaturities, breakEvens, probabilityOfProfit,
+    forward, nowTs, horizonTs, mixedMaturities, breakEvens, probabilityOfProfit,
     maxLoss, maxReturn,
     decayCurves,
     decayUnavailableReason: hasValuationVol ? "" : "Time curves require a current IV for every leg.",
     netPremium: legs.reduce((sum, leg) => sum + leg.signedQty * leg.premium, 0),
     points,
+    pointsAtProgress,
     valueAt,
   };
 }

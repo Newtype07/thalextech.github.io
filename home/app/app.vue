@@ -14,7 +14,6 @@ const APP_ORDER = [
   "Dollar Bars",
   "Roll PnL",
   "Basis",
-  "Subjective Valuation",
 ];
 
 const { data: apps } = await useAsyncData(() => queryCollection("apps").all(), {

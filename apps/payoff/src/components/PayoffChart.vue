@@ -2,21 +2,32 @@
 import * as d3 from "d3";
 import { onMounted, onUnmounted, ref, watch, useId } from "vue";
 import { copyChartToClipboard, exportChartToPng } from "../../../../lib/export-png.js";
+import { createPlaybackAxis } from "../playback-axis.js";
 
 const props = defineProps({
   payoff: { type: Object, default: null },
+  frame: { type: Array, default: null },
+  frameLabel: { type: String, default: "" },
   asset: { type: String, default: "BTC" },
   loading: Boolean,
+  playing: Boolean,
 });
 const svgRef = ref(null);
 let resizeObserver;
 const DATA_LABEL_PX = 7;
 const AXIS_TITLE_PX = 9;
 const MARKER_LABEL_PX = 10;
+const pnlUnits = "P&L (USD)";
 
 const SVG_FONT_FAMILY = 'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"';
 const SVG_NS = "http://www.w3.org/2000/svg";
 const layout = { width: 1800, height: 900, margin: { top: 90, right: 220, bottom: 80, left: 130 } };
+const yTickPadding = 22;
+const headerStyle = {
+  "--plot-left": `${100 * layout.margin.left / layout.width}%`,
+  "--plot-right": `${100 * layout.margin.right / layout.width}%`,
+  "--tick-label-gap": `${100 * yTickPadding / layout.margin.left}%`,
+};
 const money = d3.format(",.2f");
 const priceLabel = (value) => `$${d3.format(",.0f")(value)}`;
 const gradientId = `payoff-fill-${useId()}`;
@@ -121,7 +132,10 @@ function pngOptions(options = {}) {
     filename: "payoff.png",
     scale: 4,
     padding: 24,
-    prepareSvgClone: (clone) => decorateExportClone(clone, meta || null),
+    prepareSvgClone: (clone) => {
+      clone.querySelector(".payoff-units")?.removeAttribute("display");
+      decorateExportClone(clone, meta || null);
+    },
     ...rest,
   };
 }
@@ -145,7 +159,7 @@ function render() {
   const svg = d3.select(svgRef.value).attr("viewBox", `0 0 ${width} ${height}`);
   svg.selectAll("*").remove();
   svg.attr("font-family", SVG_FONT_FAMILY);
-  svg.append("title").text(`${props.asset} combination payoff with break-even prices`);
+  svg.append("title").text(`${props.asset} combination payoff${props.frame ? ` · ${props.frameLabel}` : " with break-even prices"}`);
   const points = props.payoff?.points || [];
   if (!points.length) {
     svg.append("text").attr("x", width / 2).attr("y", height / 2)
@@ -155,16 +169,18 @@ function render() {
   }
   const x = d3.scaleLinear().domain(d3.extent(points, (p) => p.price)).range([margin.left, right]);
   const decayCurves = props.payoff.decayCurves || [];
-  const extent = d3.extent([0, ...points.map((p) => p.pnl), ...decayCurves.flatMap(curve => curve.points.map(point => point.pnl))]);
+  const frame = props.frame;
+  const extent = d3.extent([0, ...points.map((p) => p.pnl), ...decayCurves.flatMap(curve => curve.points.map(point => point.pnl)), ...(frame?.map(point => point.pnl) ?? [])]);
   const pad = Math.max((extent[1] - extent[0]) * 0.14, 1);
-  const y = d3.scaleLinear().domain([extent[0] - pad, extent[1] + pad]).nice().range([bottom, margin.top]);
+  const { y, ticks } = playbackAxis.scale([extent[0] - pad, extent[1] + pad], [bottom, margin.top],
+    { playing: props.playing, key: props.payoff });
   const axisStyle = (g) => {
     g.select(".domain").remove();
     g.selectAll("text").attr("fill", "#d4d7e2").attr("font-size", dataLabelSize);
     g.selectAll("line").remove();
   };
   svg.append("g").attr("transform", `translate(${margin.left},0)`)
-    .call(d3.axisLeft(y).ticks(4).tickSize(0).tickPadding(22).tickFormat(d3.format(",.0f")))
+    .call(d3.axisLeft(y).tickValues(ticks).tickSize(0).tickPadding(yTickPadding).tickFormat(d3.format(",.0f")))
     .call(axisStyle);
   svg.append("g").attr("transform", `translate(0,${bottom})`)
     .call(d3.axisBottom(x).ticks(renderedWidth < 650 ? 4 : 8).tickSize(0).tickPadding(16).tickFormat(d3.format(",.0f")))
@@ -172,9 +188,10 @@ function render() {
   svg.append("text").attr("x", (margin.left + right) / 2).attr("y", height - 15)
     .attr("text-anchor", "middle").attr("fill", "#d4d7e2").attr("font-size", axisTitleSize).attr("font-weight", 500)
     .text(`${props.asset} Price`);
-  svg.append("text").attr("transform", "rotate(-90)")
-    .attr("x", -height / 2).attr("y", 22).attr("text-anchor", "middle")
-    .attr("fill", "#d4d7e2").attr("font-size", axisTitleSize).attr("font-weight", 500).text("P&L (USD)");
+  const units = svg.append("text").attr("class", "payoff-units").attr("display", "none");
+  if (frame) units.attr("x", margin.left - yTickPadding).attr("y", margin.top - 18).attr("text-anchor", "end");
+  else units.attr("transform", "rotate(-90)").attr("x", -height / 2).attr("y", 22).attr("text-anchor", "middle");
+  units.attr("fill", "#d4d7e2").attr("font-size", axisTitleSize).attr("font-weight", 500).text(pnlUnits);
   const defs = svg.append("defs");
   for (const [name, top, h] of [["profit", margin.top, y(0) - margin.top], ["loss", y(0), bottom - y(0)]]) {
     defs.append("clipPath").attr("id", `payoff-${name}`).append("rect")
@@ -189,7 +206,7 @@ function render() {
       .attr("y2", y(name === "profit" ? extent[1] : extent[0]));
     gradient.append("stop").attr("offset", "0%").attr("stop-color", color).attr("stop-opacity", 0.015);
     gradient.append("stop").attr("offset", "100%").attr("stop-color", color).attr("stop-opacity", 0.3);
-    svg.append("path").datum(points).attr("d", area).attr("fill", `url(#${gradientId}-${name})`)
+    if (!frame) svg.append("path").datum(points).attr("d", area).attr("fill", `url(#${gradientId}-${name})`)
       .attr("clip-path", `url(#payoff-${name})`);
   }
   const rulers = svg.append("g").attr("class", "break-even-rulers").attr("pointer-events", "none");
@@ -198,18 +215,32 @@ function render() {
     .attr("stroke", "#f1f3f8").attr("stroke-width", markerStrokeWidth * 0.75).attr("stroke-opacity", 0.12);
   const decayOpacity = [0.6, 0.45, 0.3, 0.2];
   const decayColor = "#b8c0d0";
-  decayCurves.forEach((curve, i) => {
+  if (!frame) decayCurves.forEach((curve, i) => {
     svg.append("path").datum(curve.points).attr("class", "decay-curve")
       .attr("d", line).attr("fill", "none").attr("stroke", decayColor)
       .attr("stroke-width", 1.5).attr("stroke-opacity", decayOpacity[i] ?? 0.2)
       .attr("stroke-linejoin", "round");
   });
-  for (const [name, color] of [["profit", "#00bf8c"], ["loss", "#ff1654"]]) {
-    svg.append("path").datum(points).attr("d", line).attr("fill", "none").attr("stroke", color)
-      .attr("stroke-width", 3).attr("stroke-linejoin", "round").attr("clip-path", `url(#payoff-${name})`);
+  if (frame) {
+    const clipId = `${gradientId}-plot`;
+    defs.append("clipPath").attr("id", clipId).append("rect")
+      .attr("x", margin.left).attr("y", margin.top).attr("width", right - margin.left).attr("height", bottom - margin.top);
+    const curves = svg.append("g").attr("clip-path", `url(#${clipId})`);
+    if (frame !== points) curves.append("path").datum(points).attr("d", line).attr("fill", "none")
+      .attr("stroke", "#858585").attr("stroke-width", 1.5).attr("opacity", 0.6);
+    curves.append("path").datum(frame).attr("class", "playback-curve").attr("d", line).attr("fill", "none")
+      .attr("stroke", "#fff").attr("stroke-width", 2.5);
+    svg.append("text").attr("x", right).attr("y", margin.top - 18).attr("text-anchor", "end")
+      .attr("fill", "#b6bac2").attr("font-size", axisTitleSize)
+      .text(frame === points ? props.frameLabel : `${props.frameLabel} · grey: first expiry`);
+  } else {
+    for (const [name, color] of [["profit", "#00bf8c"], ["loss", "#ff1654"]]) {
+      svg.append("path").datum(points).attr("d", line).attr("fill", "none").attr("stroke", color)
+        .attr("stroke-width", 3).attr("stroke-linejoin", "round").attr("clip-path", `url(#payoff-${name})`);
+    }
   }
   const labelClampX = (px) => Math.max(margin.left + 90, Math.min(right - 90, px));
-  const beMarkers = (props.payoff.breakEvens?.points || []).map((price) => ({
+  const beMarkers = (frame ? [] : props.payoff.breakEvens?.points || []).map((price) => ({
     price, label: priceLabel(price), fill: "#f1f3f8",
   }));
   const labelRows = [
@@ -236,7 +267,7 @@ function render() {
       .attr("font-size", markerLabelSize).attr("font-weight", 600).text(m.label);
     labelRows[row].lastRight = centerX + halfW;
   }
-  if (decayCurves.length) {
+  if (!frame && decayCurves.length) {
     const legend = svg.append("g").attr("class", "decay-legend").attr("transform", `translate(${right + 28},${margin.top + 8})`);
     legend.append("text").attr("fill", "#d4d7e2").attr("font-size", dataLabelSize).attr("font-weight", 500).text("Elapsed");
     decayCurves.forEach((curve, i) => {
@@ -258,7 +289,7 @@ function render() {
     .on("mousemove", (event) => {
       const [mx, my] = d3.pointer(event, svgRef.value);
       const index = d3.bisector((p) => p.price).center(points, x.invert(mx));
-      const candidates = [
+      const candidates = frame ? [{ label: props.frameLabel, point: frame[index] }] : [
         { label: props.payoff.mixedMaturities ? "First expiry" : "Expiry", point: points[index] },
         ...decayCurves.map(curve => ({ label: curve.label, point: curve.points[index] })),
       ];
@@ -274,24 +305,52 @@ function render() {
         .forEach((label, i) => text.append("tspan").attr("x", tx + 12).attr("y", ty + 19 + i * 17).text(label));
     }).on("mouseleave", () => focus.attr("visibility", "hidden"));
 }
-watch(() => [props.payoff, props.asset, props.loading], render);
+const playbackAxis = createPlaybackAxis(render);
+watch(
+  () => [props.payoff, props.frame, props.frameLabel, props.asset, props.loading, props.playing],
+  () => playbackAxis.redraw(props.playing),
+);
 onMounted(() => {
   render();
   if (typeof ResizeObserver === "function") {
-    resizeObserver = new ResizeObserver(render);
+    resizeObserver = new ResizeObserver(() => playbackAxis.redraw(props.playing));
     resizeObserver.observe(svgRef.value.parentElement);
   }
 });
-onUnmounted(() => resizeObserver?.disconnect());
+onUnmounted(() => {
+  resizeObserver?.disconnect();
+  playbackAxis.cancel();
+});
 </script>
 
 <template>
   <div class="payoffChart" :aria-busy="loading">
+    <div v-if="payoff?.points.length" class="payoffChartHeader" :style="headerStyle">
+      <span class="payoffUnits">{{ pnlUnits }}</span>
+      <div class="payoffControls"><slot name="controls" /></div>
+    </div>
     <svg ref="svgRef" role="img" aria-label="Combination payoff chart" />
   </div>
 </template>
 
 <style scoped>
 .payoffChart { border-radius: 14px; overflow: hidden; background: #000; }
+.payoffChartHeader {
+  display: grid;
+  grid-template-columns: var(--plot-left) minmax(0, 1fr) var(--plot-right);
+  align-items: center;
+  min-height: 28px;
+  padding-top: 22px;
+  box-sizing: content-box;
+}
+.payoffUnits {
+  min-width: max-content;
+  margin-inline-end: var(--tick-label-gap);
+  text-align: right;
+  color: #d4d7e2;
+  font: 500 9px/1.3 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  white-space: nowrap;
+}
+.payoffControls { width: min(75%, 480px); margin-inline: auto; }
 svg { display: block; width: 100%; height: auto; min-height: 240px; }
 </style>

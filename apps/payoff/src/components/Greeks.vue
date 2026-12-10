@@ -1,28 +1,31 @@
 <script setup>
 import * as d3 from "d3";
-import { onMounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { copyChartToClipboard, exportChartToPng } from "../../../../lib/export-png.js";
+import { createPlaybackAxis } from "../playback-axis.js";
 
 const props = defineProps({
   data: { type: Array, default: () => [] },
   title: { type: String, default: "" },
   subtitle: { type: String, default: "" },
   loading: { type: Boolean, default: false },
+  playing: Boolean,
   greek: { type: String, default: "delta" },
   asset: { type: String, default: "BTC" },
 });
 
 const svgRef = ref(null);
-const canvasRef = ref(null);
 
 const SVG_FONT_FAMILY =
-  'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"';
+  '"Helvetica Neue", Helvetica, Arial, sans-serif';
 
 const layout = {
   width: 1800,
   height: 900,
   margin: { top: 90, right: 220, bottom: 80, left: 90 },
 };
+const labelY = layout.margin.top - 20;
+const plotCenter = (layout.margin.left + layout.width - layout.margin.right) / 2;
 
 const EXPORT_LINE_WIDTH = {
   leg: 3.2,
@@ -30,8 +33,8 @@ const EXPORT_LINE_WIDTH = {
 };
 
 const TEXT_STYLES = {
-  axisText: { fill: "#d4d7e2", size: "12px" },
-  axisLabel: { fill: "#f7f8fb", size: "16px", weight: 600 },
+  axisText: { fill: "#aaa", size: "14px" },
+  axisLabel: { fill: "#b6bac2", size: "15px" },
   title: { fill: "#f7f8fb", size: "22px", weight: 600 },
   subtitle: { fill: "#d4d7e2", size: "16px" },
   legendTitle: { fill: "#f7f8fb", size: "12px", weight: 600 },
@@ -77,11 +80,7 @@ function pngOptions({ filename = "payoff-greeks.png", scale = 4, padding = 24 } 
     filename,
     scale,
     padding,
-    drawBefore: ({ ctx, width, height, padding: p }) => {
-      const canvas = canvasRef.value;
-      if (!canvas) return;
-      ctx.drawImage(canvas, p, p, width, height);
-    },
+
   };
 }
 
@@ -113,17 +112,6 @@ const render = () => {
     .attr("height", height)
     .attr("fill", "none")
     .attr("pointer-events", "all");
-
-  const canvas = canvasRef.value;
-  let ctx = null;
-  if (canvas) {
-    const dpr = window.devicePixelRatio || 1;
-    ctx = canvas.getContext("2d", { alpha: true });
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-  }
 
   if (props.title) {
     applyTextStyle(
@@ -178,6 +166,13 @@ const render = () => {
   const yAccessor = (d) => normalizeGreekValue(greekKey, d[greekKey]);
   const xExtent = d3.extent(points, xAccessor);
   const yExtent = d3.extent(points, yAccessor);
+  if (greekKey === "delta") {
+    // Each signed option contributes between zero and one signed unit of delta.
+    const legs = new Map(points.filter((point) => !point.is_total && !point.legend_hidden)
+      .map((point) => [point.leg_id, point.option_type === "put" ? -point.signed_qty : point.signed_qty]));
+    yExtent[0] = Math.min(yExtent[0], d3.sum(legs.values(), (delta) => Math.min(delta, 0)));
+    yExtent[1] = Math.max(yExtent[1], d3.sum(legs.values(), (delta) => Math.max(delta, 0)));
+  }
   if (
     !Number.isFinite(xExtent[0]) ||
     !Number.isFinite(xExtent[1]) ||
@@ -205,11 +200,11 @@ const render = () => {
     .domain(xDomain)
     .range([margin.left, chartRight]);
 
-  const y = d3
-    .scaleLinear()
-    .domain([yExtent[0] - yPad, yExtent[1] + yPad])
-    .nice()
-    .range([chartBottom, margin.top]);
+  const { y, ticks, format } = playbackAxis.scale(
+    [yExtent[0] - yPad, yExtent[1] + yPad],
+    [chartBottom, margin.top],
+    { playing: props.playing, key: greekKey },
+  );
 
   const mainGroup = svg.append("g");
   const clipId = "payoff-greeks-plot-clip";
@@ -233,7 +228,7 @@ const render = () => {
   mainGroup
     .append("g")
     .attr("transform", `translate(${margin.left},0)`)
-    .call(d3.axisLeft(y).ticks(4).tickSize(0).tickPadding(16))
+    .call(d3.axisLeft(y).tickValues(ticks).tickFormat(format).tickSize(0).tickPadding(16))
     .call(axisStyle);
 
   const xLabel = `${props.asset} Price`;
@@ -254,10 +249,9 @@ const render = () => {
   applyTextStyle(
     svg
       .append("text")
-      .attr("transform", "rotate(-90)")
-      .attr("x", -height / 2)
-      .attr("y", 28)
-      .attr("text-anchor", "middle")
+      .attr("x", margin.left)
+      .attr("y", labelY)
+      .attr("dominant-baseline", "central")
       .text(yLabel),
     "axisLabel",
   );
@@ -288,14 +282,13 @@ const render = () => {
     .line()
     .defined((point) => Number.isFinite(xAccessor(point)) && Number.isFinite(yAccessor(point)))
     .x((point) => x(xAccessor(point)))
-    .y((point) => y(yAccessor(point)))
-    .curve(d3.curveCatmullRom.alpha(0.35));
+    .y((point) => y(yAccessor(point)));
 
   const seriesGroup = mainGroup
     .append("g")
     .attr("clip-path", `url(#${clipId})`);
 
-  for (const series of seriesList) {
+  for (const series of seriesList.slice().reverse()) {
     seriesGroup
       .append("path")
       .datum(series.rows)
@@ -317,39 +310,15 @@ const render = () => {
       .attr("d", line);
   }
 
-  const interactivePoints = [];
-
-  if (canvas && ctx) {
-    for (const series of seriesList) {
-      for (const point of series.rows) {
-        const px = x(xAccessor(point));
-        const py = y(yAccessor(point));
-        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-
-        interactivePoints.push({
-          point,
-          px,
-          py,
-          series,
-        });
-      }
-    }
-  }
+  const interactivePoints = seriesList.flatMap((series) => series.rows.map((point) => ({
+    point, px: x(xAccessor(point)), py: y(yAccessor(point)), series,
+  })));
 
   const legendX = chartRight - 150;
   const legendY = margin.top + 8;
   const legend = svg
     .append("g")
     .attr("transform", `translate(${legendX},${legendY})`);
-
-  applyTextStyle(
-    legend
-      .append("text")
-      .attr("x", 0)
-      .attr("y", 0)
-      .text("Series"),
-    "legendTitle",
-  );
 
   const truncate = (text, max) =>
     typeof text === "string" && text.length > max
@@ -484,19 +453,24 @@ const render = () => {
     .on("mouseleave", hideTooltip);
 };
 
+const playbackAxis = createPlaybackAxis(render);
 watch(
-  () => [props.data, props.title, props.subtitle, props.loading, props.greek, props.asset],
-  () => render(),
+  () => [props.data, props.title, props.subtitle, props.loading, props.playing, props.greek, props.asset],
+  () => playbackAxis.redraw(props.playing),
   { deep: false },
 );
 
 onMounted(() => render());
+onUnmounted(playbackAxis.cancel);
 </script>
 
 <template>
-  <div class="chartWrap">
-    <canvas ref="canvasRef" class="chartCanvas" />
+  <div class="chartWrap" :class="{ withControls: $slots.controls }">
     <svg ref="svgRef" class="chartSvg" />
+    <div v-if="$slots.controls" class="chartControls"
+      :style="{ top: `${100 * labelY / layout.height}%`, left: `${100 * plotCenter / layout.width}%` }">
+      <slot name="controls" />
+    </div>
     <div v-if="loading" class="overlay">Loading...</div>
   </div>
 </template>
@@ -509,22 +483,24 @@ onMounted(() => render());
   background: #000;
 }
 
-.chartCanvas {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 1;
-}
-
 .chartSvg {
   display: block;
   width: 100%;
   height: auto;
   position: relative;
   z-index: 2;
+}
+
+.chartWrap.withControls {
+  margin-top: 38px;
+  overflow: visible;
+}
+
+.chartControls {
+  position: absolute;
+  z-index: 3;
+  width: min(70%, 480px);
+  transform: translate(-50%, -50%);
 }
 
 .overlay {
