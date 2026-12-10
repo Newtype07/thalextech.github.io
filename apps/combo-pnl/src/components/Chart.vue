@@ -1,6 +1,6 @@
 <script setup>
 import * as d3 from "d3";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { snapTradeWindow } from "../trade-window.js";
 import { copyChartToClipboard, exportChartToPng } from "../../../../lib/export-png.js";
 
@@ -25,6 +25,10 @@ const emit = defineEmits([
 
 const svgRef = ref(null);
 const chartWidth = ref(0);
+const tooltip = ref(null);
+const tooltipRef = ref(null);
+const tooltipId = useId();
+let tooltipTarget = null;
 let chartObserver;
 const SVG_FONT_FAMILY =
   '"Helvetica Neue", Helvetica, Arial, sans-serif';
@@ -161,8 +165,8 @@ const normalizeComboPoints = (rows, useHedgedMark = false) =>
       ) {
         return null;
       }
-      const optionMarkClose = Number(row?.mark_price_close);
-      const hedgedMarkClose = Number(row?.hedged_mark_price_close);
+      const optionMarkClose = Number(row?.mark_price_close ?? NaN);
+      const hedgedMarkClose = Number(row?.hedged_mark_price_close ?? NaN);
       return {
         ts,
         date,
@@ -191,7 +195,7 @@ const normalizeComboPoints = (rows, useHedgedMark = false) =>
         vomma_PL: Number(row?.vomma_PL),
         residual_PL: Number(row?.residual_PL),
         hedge_PL: Number(row?.hedge_PL),
-        hedge_cumulative_PL: Number(row?.hedge_cumulative_PL),
+        hedge_cumulative_PL: Number(row?.hedge_cumulative_PL ?? NaN),
         hedge_realized_cumulative: Number(row?.hedge_realized_cumulative),
         hedge_unrealized: Number(row?.hedge_unrealized),
         hedge_fill: row?.hedge_fill ?? null,
@@ -289,18 +293,57 @@ const buildMarkTrendSegments = (points, baselineMark) => {
 const formatDate = d3.utcFormat("%d %b %y %H:%M");
 const formatBoundaryPrice = d3.format("$,.2f");
 const formatEndpointPrice = d3.format("$,.0f");
+const formatSignedPnl = d3.format("+$,.2f");
+const formatShortPnl = d3.format("+$,.0f");
+const formatCompactPnl = d3.format("+$.3~s");
 const formatEndpointDate = d3.utcFormat("%-d %b %H:%M");
 const formatRoi = (pnl, initialMark) => {
   const roi = pnl / Math.abs(initialMark);
-  return Number.isFinite(pnl) &&
-    Number.isFinite(initialMark) &&
-    initialMark !== 0 &&
-    Number.isFinite(roi)
-    ? `${d3.format("+.2%")(roi)} ROI`
-    : "";
+  return Number.isFinite(initialMark) && Number.isFinite(roi) ? d3.format("+.2%")(roi) : null;
 };
 const formatAxisDay = d3.utcFormat("%-d %b");
 const formatAxisMonth = d3.utcFormat("%b %y");
+
+function hideTooltip() {
+  tooltipTarget?.removeAttribute("aria-describedby");
+  tooltipTarget = null;
+  tooltip.value = null;
+}
+
+async function showTooltip(target, content) {
+  hideTooltip();
+  tooltipTarget = target;
+  target.setAttribute("aria-describedby", tooltipId);
+  tooltip.value = content;
+  await nextTick();
+  if (target !== tooltipTarget || !tooltipRef.value) return;
+
+  const gap = 8;
+  const anchor = target.getBoundingClientRect();
+  const box = tooltipRef.value;
+  box.style.left = `${Math.max(gap, Math.min(anchor.left, window.innerWidth - box.offsetWidth - gap))}px`;
+  const below = anchor.bottom + gap;
+  const top = below + box.offsetHeight <= window.innerHeight - gap
+    ? below
+    : anchor.top - gap - box.offsetHeight;
+  box.style.top = `${Math.max(gap, Math.min(top, window.innerHeight - box.offsetHeight - gap))}px`;
+  box.style.visibility = "visible";
+}
+
+function attachTooltip(selection, describe) {
+  selection
+    .attr("tabindex", 0)
+    .classed("chart-tooltip-target", true)
+    .on("pointerenter.tooltip focus.tooltip", (event, datum) => {
+      showTooltip(event.currentTarget, describe(datum));
+    })
+    .on("pointerleave.tooltip blur.tooltip", (event) => {
+      if (event.currentTarget === tooltipTarget) hideTooltip();
+    })
+    .on("keydown.tooltip", (event) => {
+      if (event.key === "Escape") hideTooltip();
+    });
+}
 
 function drawTimeAxis(group, x, baseline) {
   const ticks = x.ticks(timeTickCount.value).filter(time => +time === +d3.utcDay.floor(time));
@@ -316,20 +359,21 @@ function drawTimeAxis(group, x, baseline) {
     .attr("x", x)
     .attr("y", baseline + Math.max(15, endpointFontSize.value))
     .text(format)
-    .append("title")
-    .text(time => `${formatDate(time)} UTC`);
+    .call(attachTooltip, time => ({ title: `${formatDate(time)} UTC` }));
 }
 
-function drawSeriesEndpoints(group, points, { x, y, value, caption = "", endCaption = "" }) {
+function drawSeriesEndpoints(group, points, { x, y, value, caption = "", endOutcome = null }) {
   const first = points[0];
   const last = points.at(-1);
   if (!first) return;
-  const annotations = [{ point: first, side: "start", caption }];
-  if (last !== first) annotations.push({ point: last, side: "end", caption: endCaption });
+  const annotations = [{ point: first, side: "start" }];
+  if (last !== first) annotations.push({ point: last, side: "end" });
   const fontSize = endpointFontSize.value;
   const labels = group.append("g").attr("class", "series-endpoints");
-  annotations.forEach(({ point, side, caption: note }) => {
+  annotations.forEach(({ point, side }) => {
     const start = side === "start";
+    const outcome = start ? null : endOutcome;
+    const note = start ? caption : outcome?.caption;
     const px = x(point.date);
     const py = y(value(point));
     const labelX = px + (start ? -1 : 1) * Math.max(8, fontSize * 0.45);
@@ -348,11 +392,49 @@ function drawSeriesEndpoints(group, points, { x, y, value, caption = "", endCapt
     if (note) {
       text.append("tspan")
         .attr("x", labelX).attr("dy", fontSize * 1.25)
-        .attr("fill", CHART_COLORS.axisText).attr("font-size", fontSize * .78)
+        .attr("class", outcome ? "mark-pnl" : null)
+        .attr("fill", outcome?.color ?? CHART_COLORS.axisText)
+        .attr("font-size", fontSize * (outcome ? .9 : .78))
         .text(note);
     }
-    text.append("title").text(`${formatBoundaryPrice(value(point))} · ${formatDate(point.date)} UTC${note ? ` · ${note}` : ""}`);
+    text.call(attachTooltip, () => ({
+      title: outcome?.title ?? formatBoundaryPrice(value(point)),
+      detail: `${formatDate(point.date)} UTC`,
+      rows: outcome?.rows,
+    }));
   });
+}
+
+function markOutcome(first, last, hedged) {
+  const initialMark = first.option_mark_price_close;
+  const markChange = last.option_mark_price_close - initialMark;
+  const hedgePnl = hedged ? last.hedge_cumulative_PL : 0;
+  // The replay starts with an empty ledger. Include entry execution costs in P&L.
+  const pnl = markChange + hedgePnl;
+  if (!Number.isFinite(pnl)) return null;
+
+  const visiblePnl = Math.abs(pnl) >= 1000 ? formatCompactPnl(pnl)
+    : Math.abs(pnl) >= 1 ? formatShortPnl(pnl)
+      : pnl === 0 ? formatEndpointPrice(0) : formatSignedPnl(pnl);
+  const rows = [
+    { label: "Entry mark", value: formatBoundaryPrice(initialMark) },
+    { label: "Exit mark", value: formatBoundaryPrice(last.option_mark_price_close) },
+  ];
+  if (hedged) {
+    rows.push(
+      { label: "Option mark change", value: formatSignedPnl(markChange) },
+      { label: "Hedge P&L after costs", value: formatSignedPnl(hedgePnl) },
+    );
+  }
+  rows.push({ label: hedged ? "Total P&L" : "Mark change", value: pnl === 0 ? formatBoundaryPrice(0) : formatSignedPnl(pnl) });
+  const roi = formatRoi(pnl, initialMark);
+  if (roi) rows.push({ label: "ROI on entry mark", value: roi });
+  return {
+    title: hedged ? "Hedged P&L" : "Mark P&L",
+    caption: `Δ ${visiblePnl}`,
+    color: pnl > 0 ? CHART_COLORS.positive : pnl < 0 ? CHART_COLORS.negative : CHART_COLORS.primaryText,
+    rows,
+  };
 }
 
 function truncateCanvasText(ctx, text, maxWidth) {
@@ -518,6 +600,7 @@ const emitTimeAnchorIfChanged = (
 const render = () => {
   const svgEl = svgRef.value;
   if (!svgEl) return;
+  hideTooltip();
 
   brushedDomain = props.timeRangeTs?.map(ts => new Date(ts * 1000)) ?? null;
   lastEmittedTimeRangeKey = props.timeRangeTs?.join(":") ?? null;
@@ -544,7 +627,7 @@ const render = () => {
     .style("display", "block")
     .style("height", "auto")
     .style("font-family", SVG_FONT_FAMILY)
-    .attr("role", "img")
+    .attr("role", "group")
     .attr("aria-label", props.hedgeReady
       ? "Index price and combination analytics. Green circles mark hedge buys; red circles mark hedge sells."
       : "Index price and combination analytics.");
@@ -612,7 +695,7 @@ const render = () => {
     .append("g")
     .attr("transform", `translate(0,${bottomPanelY.value})`);
 
-  const drawBottom = (domain = null) => {
+  const drawBottom = (domain = null, isBrushPreview = false) => {
     bottomPanelGroup.selectAll("*").remove();
 
     const domainStart = domain?.[0] ?? xDomain?.[0];
@@ -800,7 +883,10 @@ const render = () => {
 
       drawSeriesEndpoints(plotGroup, markPoints, {
         x: xBottom, y: yBottom, value: point => point.mark_price_close,
-        endCaption: formatRoi(markPoints.at(-1).mark_price_close - initialMark, initialMark),
+        // While dragging, the displayed hedge history still belongs to the last committed range.
+        endOutcome: props.hedgeReady && isBrushPreview
+          ? null
+          : markOutcome(markPoints[0], markPoints.at(-1), props.hedgeReady),
       });
 
       return;
@@ -1167,9 +1253,13 @@ const render = () => {
       .attr("d", (series) => line(series.points));
 
     if (!isHiddenSeries("total")) {
+      const roi = formatRoi(cumulative.total, comboFiltered[0]?.option_mark_price_close);
       drawSeriesEndpoints(plotGroup, seriesByKey.total, {
         x: xBottom, y: yBottom, value: point => point.value,
-        endCaption: formatRoi(cumulative.total, comboFiltered[0]?.option_mark_price_close),
+        endOutcome: roi ? {
+          title: `Total P&L · ${formatBoundaryPrice(cumulative.total)}`,
+          rows: [{ label: "ROI on entry mark", value: roi }],
+        } : null,
       });
     }
 
@@ -1246,13 +1336,16 @@ const render = () => {
     .filter((event) => !event.ctrlKey && !event.button && event.detail < 2)
     .on("brush", (event) => {
       if (!event.sourceEvent) return;
+      hideTooltip();
       const domain = event.selection?.map(xTop.invert) ?? null;
       drawTradeSpotlight(domain);
-      drawBottom(domain);
+      drawBottom(domain, true);
     })
     .on("end", (event) => {
       if (!event.sourceEvent) return;
       const domain = event.selection?.map(xTop.invert) ?? null;
+      // Restore the outcome even if the drag snapped back to the same range.
+      drawBottom(brushedDomain);
       emitTimeAnchorIfChanged(index, domain, true);
     });
 
@@ -1286,17 +1379,23 @@ const render = () => {
       .join("circle")
       .attr("class", "hedge-trade-dot")
       .attr("data-side", (point) => point.hedge_fill.amount > 0 ? "buy" : "sell")
+      .attr("aria-label", (point) => point.hedge_fill.amount > 0 ? "Hedge buy" : "Hedge sell")
       .attr("cx", (point) => xTop(point.date))
       .attr("cy", (point) => yTop(point.hedge_fill.price))
       .attr("r", 4.5)
       .attr("fill", (point) => point.hedge_fill.amount > 0 ? CHART_COLORS.positive : CHART_COLORS.negative)
       .attr("stroke", "#000")
       .attr("stroke-width", .8)
-      .append("title")
-      .text((point) => {
+      .call(attachTooltip, (point) => {
         const fill = point.hedge_fill;
-        return `${fill.amount > 0 ? "Buy" : "Sell"} ${d3.format(".6~f")(Math.abs(fill.amount))} ${asset}` +
-          ` · ${fillTime(new Date(fill.time * 1000))} · $${d3.format(",.2f")(fill.price)} · ${fill.reason}`;
+        return {
+          title: `${fill.amount > 0 ? "Buy" : "Sell"} ${d3.format(".6~f")(Math.abs(fill.amount))} ${asset}`,
+          detail: fillTime(new Date(fill.time * 1000)),
+          rows: [
+            { label: "Fill price", value: formatBoundaryPrice(fill.price) },
+            { label: "Trigger", value: fill.reason },
+          ],
+        };
       });
 
     const legend = svg.append("g")
@@ -1351,7 +1450,10 @@ const render = () => {
         .attr("x", boundary.x).attr("y", boundary.y)
         .attr("text-anchor", boundary.anchor).attr("fill", CHART_COLORS.secondaryText)
         .style("font-size", "10px").text(`${boundary.label} · ${formatEndpointDate(boundary.time)} UTC${priceLabel}`)
-        .append("title").text(`${boundary.label} · ${formatDate(boundary.time)} UTC${priceLabel}`);
+        .call(attachTooltip, () => ({
+          title: `${boundary.label}${priceLabel}`,
+          detail: `${formatDate(boundary.time)} UTC`,
+        }));
     });
   }
   brushGroup.raise();
@@ -1383,6 +1485,7 @@ watch(
 );
 
 onMounted(() => {
+  window.addEventListener("scroll", hideTooltip, true);
   chartObserver = new ResizeObserver(([entry]) => {
     chartWidth.value = entry.contentRect.width;
   });
@@ -1390,7 +1493,10 @@ onMounted(() => {
   render();
 });
 
-onUnmounted(() => chartObserver?.disconnect());
+onUnmounted(() => {
+  window.removeEventListener("scroll", hideTooltip, true);
+  chartObserver?.disconnect();
+});
 </script>
 
 <template>
@@ -1415,6 +1521,18 @@ onUnmounted(() => chartObserver?.disconnect());
         <slot name="lower-controls" />
       </div>
     </div>
+    <Teleport to="body">
+      <div v-if="tooltip" :id="tooltipId" ref="tooltipRef" class="chartTooltip" role="tooltip">
+        <div class="tooltipTitle">{{ tooltip.title }}</div>
+        <div v-if="tooltip.detail" class="tooltipDetail">{{ tooltip.detail }}</div>
+        <dl v-if="tooltip.rows" class="tooltipRows">
+          <div v-for="{ label, value } in tooltip.rows" :key="label">
+            <dt>{{ label }}</dt>
+            <dd>{{ value }}</dd>
+          </div>
+        </dl>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -1453,6 +1571,41 @@ onUnmounted(() => chartObserver?.disconnect());
   display: block;
   background: #000;
 }
+
+.chartSvg :deep(.chart-tooltip-target) {
+  cursor: help;
+  pointer-events: visiblePainted;
+}
+
+.chartSvg :deep(.chart-tooltip-target:focus-visible) {
+  outline: 1px solid #898e97;
+  outline-offset: 3px;
+}
+
+.chartTooltip {
+  position: fixed;
+  z-index: 1000;
+  inset: 0 auto auto 0;
+  visibility: hidden;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  padding: 9px 12px;
+  border: 1px solid #34383e;
+  border-radius: 6px;
+  background: #15171a;
+  color: #eef0f2;
+  font: 400 12px/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.tooltipTitle { font-weight: 500; }
+.tooltipDetail { color: #a6abb4; }
+.tooltipRows { display: grid; gap: 4px; margin: 8px 0 0; }
+.tooltipRows > div { display: flex; justify-content: space-between; gap: 16px; }
+.tooltipRows dt { color: #b7bbc3; }
+.tooltipRows dd { margin: 0; white-space: nowrap; }
+
 .lowerToolbar {
   position: absolute;
   inset-inline: 8px;

@@ -46,6 +46,7 @@ const histogramOptions = [
 ] as const;
 const histogramMode = ref<HistogramMode>("payoff");
 const chartOriginY = ref(50);
+const breakEvenCenterY = ref<number | null>(null);
 
 const defaultParams: GBMParams = {
   s0: 95_000,
@@ -415,10 +416,10 @@ const drawFormValue = (
     rect.left -
     rootRect.left +
     (textAlign === "right"
-      ? rect.width - 8
+      ? rect.width - parseCssPixels(style.paddingRight) - parseCssPixels(style.borderRightWidth)
       : textAlign === "center"
         ? rect.width / 2
-        : 8);
+        : parseCssPixels(style.paddingLeft) + parseCssPixels(style.borderLeftWidth));
   const y = rect.top - rootRect.top + rect.height / 2 + fontSize * 0.35;
   ctx.fillStyle = style.color || "#fff";
   ctx.font = canvasFontFromStyle(style, fontScale);
@@ -1770,6 +1771,7 @@ watch(
               @set-vol="setVolFromChart"
               @guide-update="updateGuide"
               @origin-y="chartOriginY = $event"
+              @break-even-center-y="breakEvenCenterY = $event"
               @simulation-start="strategyRunning = true; strategyError = ''"
               @simulation-error="strategyError = $event; strategyRunning = false"
               @stats-update="strategyStats = $event; strategyRunning = false"
@@ -1779,28 +1781,34 @@ watch(
             </div>
           </section>
 
-          <dl v-if="strategyStatsRow" class="headline-metrics" aria-label="Strategy outcome summary">
-            <div class="headline-metric">
-              <dt>Chance of profit</dt>
-              <dd>{{ strategyStatsRow.profitChance }}</dd>
-            </div>
-            <div v-if="strategyStatsRow.upperBreakEven" class="headline-metric headline-metric--break-even">
-              <dt>Upper break-even</dt>
-              <dd>{{ strategyStatsRow.upperBreakEven }}</dd>
-            </div>
-            <div class="headline-metric headline-metric--expected">
-              <dt>Expected P&amp;L</dt>
-              <dd>{{ strategyStatsRow.expectedPnl }}</dd>
-            </div>
-            <div class="headline-metric">
-              <dt>Median</dt>
-              <dd>{{ strategyStatsRow.median }}</dd>
-            </div>
-            <div v-if="strategyStatsRow.lowerBreakEven" class="headline-metric headline-metric--break-even">
-              <dt>{{ strategyStatsRow.upperBreakEven ? 'Lower break-even' : 'Break-even' }}</dt>
-              <dd>{{ strategyStatsRow.lowerBreakEven }}</dd>
-            </div>
-          </dl>
+          <div
+            v-if="strategyStatsRow"
+            class="headline-metrics-rail"
+            :style="{ '--metrics-center-y': `${breakEvenCenterY ?? 50}%` }"
+          >
+            <dl class="headline-metrics" aria-label="Strategy outcome summary">
+              <div class="headline-metric">
+                <dt>Chance of profit</dt>
+                <dd>{{ strategyStatsRow.profitChance }}</dd>
+              </div>
+              <div v-if="strategyStatsRow.upperBreakEven" class="headline-metric headline-metric--break-even">
+                <dt>Upper break-even</dt>
+                <dd>{{ strategyStatsRow.upperBreakEven }}</dd>
+              </div>
+              <div class="headline-metric">
+                <dt>Expected P&amp;L</dt>
+                <dd>{{ strategyStatsRow.expectedPnl }}</dd>
+              </div>
+              <div class="headline-metric">
+                <dt>Median</dt>
+                <dd>{{ strategyStatsRow.median }}</dd>
+              </div>
+              <div v-if="strategyStatsRow.lowerBreakEven" class="headline-metric headline-metric--break-even">
+                <dt>{{ strategyStatsRow.upperBreakEven ? 'Lower break-even' : 'Break-even' }}</dt>
+                <dd>{{ strategyStatsRow.lowerBreakEven }}</dd>
+              </div>
+            </dl>
+          </div>
 
           <ol v-if="strategySimulationReady" class="chart-time-axis" aria-label="Simulation timeline (UTC)">
             <li v-for="(label, index) in chartTimeTicks" :key="index">{{ label }}</li>
@@ -1957,6 +1965,8 @@ watch(
 }
 
 .simulation-frame {
+  --readout-line-height: 16px;
+  --readout-label-gap: 3px;
   --input-rail-width: clamp(64px, 6cqw, 94px);
   --outcome-rail-width: clamp(96px, 8cqw, 116px);
   --frame-top: clamp(14px, 2.4vh, 30px);
@@ -1978,18 +1988,17 @@ watch(
   row-gap: var(--frame-row-gap);
 }
 
+.chart-inputs,
+.headline-metrics {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: var(--readout-line-height);
+  font-variant-numeric: tabular-nums;
+}
+
 .chart-inputs {
   grid-area: inputs;
   position: relative;
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.chart-inputs > * {
-  position: absolute;
-  inset-inline-end: 0;
-  top: var(--chart-origin-y, 50%);
-  transform: translateY(-8px);
 }
 
 .chart-inputs > .chart-drift {
@@ -2000,27 +2009,18 @@ watch(
   top: calc(var(--chart-origin-y, 50%) + 50px);
 }
 
-.chart-inputs .chart-meta-index,
-.chart-inputs .chart-meta-assumption {
-  flex-direction: column-reverse;
+.chart-inputs > * {
+  position: absolute;
+  inset-inline-end: 0;
+  top: var(--chart-origin-y, 50%);
+  transform: translateY(calc(var(--readout-line-height) / -2));
   align-items: flex-end;
-  gap: 3px;
-  margin: 0;
+  text-align: right;
 }
 
 .chart-meta-edit-value {
   display: inline-flex;
   align-items: baseline;
-  font-variant-numeric: tabular-nums;
-}
-
-.chart-inputs .chart-meta-input {
-  width: 7ch;
-  padding: 1px 3px;
-}
-
-.chart-inputs .chart-meta-unit {
-  margin-left: 0;
 }
 
 .chart-time-axis {
@@ -2087,85 +2087,71 @@ watch(
   outline-offset: 3px;
 }
 
-.headline-metrics {
+.headline-metrics-rail {
   grid-area: outcomes;
+  position: relative;
+  border-inline-start: 1px solid var(--color-border-subtle);
+}
+
+.headline-metrics {
+  --metric-gap: 12px;
+  /* Three metrics with two lines each. Keep the stack inside the chart row. */
+  --half-stack-height: calc((3 * (2 * var(--readout-line-height) + var(--readout-label-gap)) + 2 * var(--metric-gap)) / 2);
+  position: absolute;
+  top: clamp(var(--half-stack-height), var(--metrics-center-y), calc(100% - var(--half-stack-height)));
+  inset-inline: 0;
+  transform: translateY(-50%);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  justify-content: center;
-  gap: clamp(12px, 2.4vh, 24px);
+  gap: var(--metric-gap);
   margin: 0;
   padding-inline-start: clamp(8px, 1cqw, 14px);
-  border-inline-start: 1px solid var(--color-border-subtle);
-  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
+.chart-inputs > *,
 .headline-metric {
   display: flex;
   flex-direction: column-reverse;
-  gap: 4px;
+  gap: var(--readout-label-gap);
 }
 
+.chart-meta-key,
 .headline-metric dt {
-  color: #898e97;
-  font-size: 11px;
+  color: var(--chart-label-color);
+}
+
+.chart-meta-value,
+.chart-meta-edit-value,
+.chart-meta-input,
+.headline-metric dd {
+  color: #e8eaed;
 }
 
 .headline-metric dd {
   margin: 0;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.2;
-}
-
-.headline-metric--expected dd {
-  font-weight: 600;
 }
 
 .headline-metric--break-even {
   display: none;
 }
 
-.chart-meta-index {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  margin-right: 4px;
-  flex-shrink: 0;
-}
-
-.chart-meta-key {
-  color: #70767d;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-}
-
-.chart-meta-value {
-  color: #e8eaed;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
 .chart-meta-assumption {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   cursor: text;
 }
 
 .chart-meta-input {
-  box-sizing: content-box;
-  width: 46px;
-  padding: 3px 4px;
+  box-sizing: border-box;
+  width: 8ch;
+  height: var(--readout-line-height);
+  padding: 0 1px;
   border: 1px solid transparent;
   border-radius: 4px;
   outline: 0;
   background: transparent;
-  color: #e8eaed;
   font: inherit;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: inherit;
   text-align: right;
   appearance: textfield;
 }
@@ -2174,19 +2160,12 @@ watch(
 .chart-meta-input:focus {
   border-color: rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.05);
-  color: #e8eaed;
 }
 
 .chart-meta-input::-webkit-inner-spin-button,
 .chart-meta-input::-webkit-outer-spin-button {
   margin: 0;
   -webkit-appearance: none;
-}
-
-.chart-meta-unit {
-  margin-left: -4px;
-  color: #e8eaed;
-  font-weight: 500;
 }
 
 .chart-export-actions {
@@ -2405,23 +2384,27 @@ watch(
     transform: none;
   }
 
+  .headline-metrics-rail {
+    border: 0;
+  }
+
   .chart-inputs,
   .headline-metrics {
     flex-direction: row;
     justify-content: space-evenly;
     align-items: baseline;
     gap: 10px 14px;
-    border: 0;
     padding: 0;
   }
 
-  .chart-inputs .chart-meta-index,
-  .chart-inputs .chart-meta-assumption,
+  .chart-inputs > *,
   .headline-metric {
     align-items: center;
   }
 
   .headline-metrics {
+    position: static;
+    transform: none;
     flex-wrap: wrap;
     text-align: center;
   }

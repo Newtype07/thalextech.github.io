@@ -145,8 +145,9 @@ const ui = reactive({
 });
 
 const entryWeekday = computed(() => ui.dailyEntry ? ENTRY_WEEKDAY_EVERY_DAY : ui.entryWeekday);
+const scheduledHoldDays = computed(() => Math.min(ui.scheduledHoldDays, maxExitHoldDays.value));
 const exitHoldDays = computed({
-  get: () => Math.min(ui.dailyEntry ? ui.dailyHoldDays : ui.scheduledHoldDays, maxExitHoldDays.value),
+  get: () => ui.dailyEntry ? Math.min(ui.dailyHoldDays, maxExitHoldDays.value) : scheduledHoldDays.value,
   set: (days) => {
     if (ui.dailyEntry) ui.dailyHoldDays = days;
     else ui.scheduledHoldDays = days;
@@ -1641,11 +1642,26 @@ onUnmounted(() => {
           >
             <div class="inst-field">
               <span class="inst-label">Roll / Exit</span>
-              <div class="inst-choices" role="group" aria-label="Roll or exit mode">
-                <button type="button" class="inst-choice" :class="{ active: dailyRoll }"
-                  :aria-pressed="dailyRoll" @click="selectExitMode('daily_roll')">Daily roll</button>
+              <div class="inst-choices exitModes" role="group" aria-label="Roll or exit mode">
                 <button type="button" class="inst-choice" :class="{ active: !ui.dailyEntry && ui.exitMode === 'after_days' }"
-                  :aria-pressed="!ui.dailyEntry && ui.exitMode === 'after_days'" @click="selectExitMode('after_days')">Scheduled roll</button>
+                  :aria-pressed="!ui.dailyEntry && ui.exitMode === 'after_days'"
+                  aria-labelledby="scheduled-roll-label" aria-describedby="scheduled-roll-detail"
+                  @click="selectExitMode('after_days')">
+                  <span id="scheduled-roll-label">Scheduled roll</span>
+                  <span id="scheduled-roll-detail" class="exitModeDetail">
+                    Enter on {{ entryWeekdayOption.label }}s<br>
+                    Hold up to {{ scheduledHoldDays }}D
+                  </span>
+                </button>
+                <button type="button" class="inst-choice" :class="{ active: dailyRoll }"
+                  :aria-pressed="dailyRoll" aria-labelledby="daily-roll-label" aria-describedby="daily-roll-detail"
+                  @click="selectExitMode('daily_roll')">
+                  <span id="daily-roll-label">Daily roll</span>
+                  <span id="daily-roll-detail" class="exitModeDetail">
+                    Enter every day<br>
+                    Hold up to 1D
+                  </span>
+                </button>
                 <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'expiry' }"
                   :aria-pressed="ui.exitMode === 'expiry'" @click="selectExitMode('expiry')">Option expiry</button>
                 <button type="button" class="inst-choice" :class="{ active: ui.exitMode === 'weekly_schedule' }"
@@ -3495,7 +3511,8 @@ onUnmounted(() => {
 }
 #instrument-choices .inst-choice:focus-visible { outline-offset: 0; }
 #entry-choices, #hedge-choices { --toolbar-menu-preferred-width: 500px; }
-#instrument-choices, #hedge-choices, #entry-choices { width: var(--toolbar-menu-width); }
+#exit-choices { --toolbar-menu-preferred-width: 460px; }
+#instrument-choices, #hedge-choices, #entry-choices, #exit-choices { width: var(--toolbar-menu-width); }
 #entry-choices .inst-field + .inst-field { margin-top: 20px; }
 .toolbarChoices .inst-choices.entryWeekdays {
   display: grid;
@@ -3508,6 +3525,13 @@ onUnmounted(() => {
 .toolbarChoices .inst-field + .inst-field { margin-top: 12px; }
 .toolbarChoices .inst-label { margin: 0; color: #898e97; font-size: 12px; font-weight: 400; letter-spacing: 0; }
 .toolbarChoices .inst-choices { display: flex; flex-wrap: wrap; gap: 4px 18px; width: auto; overflow: visible; border: 0; border-radius: 0; }
+.toolbarChoices .inst-choices.exitModes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.toolbarChoices .exitModes .inst-choice { white-space: normal; }
+.exitModeDetail { display: block; color: #a1a7b0; font-size: 12px; }
 .toolbarChoices.periodChoices {
   left: auto;
   right: min(var(--toolbar-inline-padding), 100% - var(--toolbar-menu-gutter) - var(--toolbar-menu-width));

@@ -88,6 +88,7 @@ const emit = defineEmits<{
   (event: "guide-update", value: { mu: number; vol: number }): void;
   (event: "stats-update", value: SimulationStats): void;
   (event: "origin-y", percent: number): void;
+  (event: "break-even-center-y", percent: number | null): void;
   (event: "simulation-start"): void;
   (event: "simulation-error", message: string): void;
   (event: "comparison-stats-update", value: SimulationStats): void;
@@ -1910,8 +1911,13 @@ const updateDynamicScene = (
     .attr("class", "break-even-region")
     .style("pointer-events", "none");
 
-  if (visibleBreakEvens.length === 2) {
-    const [firstBreakEven, secondBreakEven] = visibleBreakEvens;
+  const [firstBreakEven, secondBreakEven] = visibleBreakEvens;
+  const breakEvenCenterY = firstBreakEven
+    ? (firstBreakEven.y + (secondBreakEven?.y ?? firstBreakEven.y)) / 2
+    : null;
+  emit("break-even-center-y", breakEvenCenterY === null ? null : 100 * breakEvenCenterY / height);
+
+  if (firstBreakEven && secondBreakEven) {
     const bandTop = Math.min(firstBreakEven.y, secondBreakEven.y);
     const bandBottom = Math.max(firstBreakEven.y, secondBreakEven.y);
     breakEvenRegion
