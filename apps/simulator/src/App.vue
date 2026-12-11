@@ -1918,6 +1918,11 @@ watch(
   gap: 20px;
 }
 
+.instrument-dropdown :deep(.instrument-editor) {
+  background: rgb(19 19 22 / 84%);
+  backdrop-filter: blur(3px);
+}
+
 .workspace-container {
   box-sizing: border-box;
   width: 100%;
