@@ -27,6 +27,7 @@ const date = d3.utcFormat("%d %b %y"),
   stamp = d3.utcFormat("%d %b %Y %H:%M UTC");
 const DAY = 86400;
 const TRAIL_DAYS = 7;
+const IV_LABEL_SIZE = 9;
 const daysToExpiry = (expiry, time) => (expiry - time) / DAY;
 const windowStart = computed(() => props.asOf - TRAIL_DAYS * DAY);
 const listedExpiries = computed(() => props.expiries.length
@@ -295,7 +296,7 @@ function draw() {
     svg.append("g").selectAll("text").data(latestPoints).join("text")
       .attr("class", "iv-value")
       .attr("x", point => x(point.expiry) + valueOffset).attr("y", point => y(point.iv) - 16)
-      .attr("text-anchor", "middle").attr("fill", "#f5f5f7").attr("font-size", 11)
+      .attr("text-anchor", "middle").attr("fill", "#f5f5f7").attr("font-size", IV_LABEL_SIZE)
       .attr("stroke", "#000").attr("stroke-width", 4).attr("paint-order", "stroke")
       .text(point => d3.format(".1%")(point.iv));
 
@@ -430,7 +431,7 @@ function draw() {
       .attr("x", (p) => x(p.expiry))
       .attr("y", (p) => y(p.iv) - 10)
       .attr("fill", "#f5f5f7")
-      .attr("font-size", 11)
+      .attr("font-size", IV_LABEL_SIZE)
       .attr("text-anchor", "middle")
       .attr("stroke", "#000000")
       .attr("stroke-width", 4)
