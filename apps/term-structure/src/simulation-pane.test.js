@@ -834,7 +834,7 @@ test("shared performance UI reuses paths, inspects and exports; the released app
     button("Lines").click();
     await settle();
     const snapshotPeriod = viewControls.querySelector("#snapshot-resolution");
-    assert.equal(snapshotPeriod.querySelector(".pillValue").textContent, "Week · hourly curves");
+    assert.equal(snapshotPeriod.querySelector(".pillValue").textContent, "Day · hourly curves");
     snapshotPeriod.click();
     await settle();
     assert.deepEqual([...window.document.querySelectorAll("#snapshot-resolution-menu [role=option]")]

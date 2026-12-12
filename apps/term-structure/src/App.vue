@@ -46,7 +46,7 @@ const expiries = ref([]),
   referenceTime = ref(null);
 const showRealized = ref(false);
 const chartStyle = ref("scatter");
-const snapshotResolution = ref("weekly");
+const snapshotResolution = ref("daily");
 const snapshotOptions = SNAPSHOT_RESOLUTIONS.filter(option => option.value !== "monthly");
 const indexBars = shallowRef([]),
   coverage = ref(null);
