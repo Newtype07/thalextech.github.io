@@ -44,7 +44,7 @@ const coneCurrent = computed(() => buildCurrentSeries(live.value, "atm"));
 const volatilityView = ref("iv");
 const expiries = ref([]),
   referenceTime = ref(null);
-const showRealized = ref(true);
+const showRealized = ref(false);
 const chartStyle = ref("scatter");
 const snapshotResolution = ref("weekly");
 const snapshotOptions = SNAPSHOT_RESOLUTIONS.filter(option => option.value !== "monthly");

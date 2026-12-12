@@ -138,6 +138,8 @@ test("term structure renders historical snapshot stages and time-scaled expiry t
       assert.ok(trail.every((dot, index) => !index || value(trail[index - 1], "cx") < value(dot, "cx")),
         "each expiry's observations run from oldest on the left to newest on the right");
       assert.ok(value(trail[0], "fill-opacity") < value(trail.at(-1), "fill-opacity"), "newer observations are brighter");
+      assert.ok(value(trail[0], "fill-opacity") >= 0.2, "older observations remain visible");
+      assert.equal(value(trail.at(-1), "fill-opacity"), 0.8, "recent observations remain softer than live markers");
     }
     const latestFar = dots.at(-1);
     assert.equal(latestFar.getAttribute("cx"), root.querySelector(".current-quotes circle").getAttribute("cx"),

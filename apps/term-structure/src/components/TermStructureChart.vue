@@ -217,7 +217,7 @@ function draw() {
         .attr("cy", (p) => y(p.iv))
         .attr("r", 1.5)
         .attr("fill", "#b0b0b0")
-        .attr("fill-opacity", p => 0.08 + 0.44 * (1 - age(p)))
+        .attr("fill-opacity", p => 0.2 + 0.6 * (1 - age(p)))
         .select("title").text(describeObservation);
       renderedHistory = plottedHistory;
       historyScaleKey = scaleKey;
