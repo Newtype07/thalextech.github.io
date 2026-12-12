@@ -1,11 +1,12 @@
 <script setup>
 import * as d3 from "d3";
-import { onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { exportChartToPng } from "../../../../lib/export-png.js";
 const props = defineProps({
   current: Array,
   expiries: { type: Array, default: () => [] },
   history: Array,
+  asOf: Number,
   chartStyle: { type: String, default: "scatter" },
   snapshots: { type: Array, default: () => [] },
   snapshotResolution: { type: String, default: "" },
@@ -24,6 +25,22 @@ const tooltipId = "term-structure-source-tooltip";
 let tooltipHideTimer, resizeObserver;
 const date = d3.utcFormat("%d %b %y"),
   stamp = d3.utcFormat("%d %b %Y %H:%M UTC");
+const DAY = 86400;
+const TRAIL_DAYS = 7;
+const daysToExpiry = (expiry, time) => (expiry - time) / DAY;
+const windowStart = computed(() => props.asOf - TRAIL_DAYS * DAY);
+const listedExpiries = computed(() => props.expiries.length
+  ? props.expiries
+  : [...new Set([...props.current, ...props.history].map(point => point.expiry))].sort((a, b) => a - b));
+const liveExpiries = computed(() => listedExpiries.value.filter(expiry => expiry > props.asOf));
+const trailHistory = computed(() => {
+  const live = new Set(liveExpiries.value);
+  return props.history.filter(point =>
+    live.has(point.expiry) && point.ts <= props.asOf && point.ts > windowStart.value &&
+    Number.isFinite(point.iv),
+  ).sort((a, b) => a.ts - b.ts);
+});
+const trailVols = computed(() => d3.sort(trailHistory.value.map(point => point.iv)));
 let renderedHistory = null;
 let historyScaleKey = "";
 let cachedHistoryLayer = null;
@@ -57,24 +74,21 @@ function draw() {
   const svg = d3.select(svgRef.value);
   const linesMode = props.chartStyle === "lines";
   const host = svgRef.value.parentElement;
-  const expiries = props.expiries.length
-    ? props.expiries
-    : [
-        ...new Set([...props.current, ...props.history].map((p) => p.expiry)),
-      ].sort((a, b) => a - b);
+  const expiries = linesMode ? listedExpiries.value : liveExpiries.value;
   // Keep each expiry date and IV value legible on narrow, scrollable charts.
-  const margin = { top: linesMode ? 48 : 36, right: 30, bottom: 44, left: linesMode ? 112 : 66 };
-  const minWidth = expiries.length * 48 + margin.left + margin.right;
+  const margin = { top: linesMode ? 48 : 66, right: 30, bottom: 44, left: linesMode ? 112 : 52 };
+  const minWidth = Math.max(linesMode ? 0 : 350, expiries.length * (linesMode ? 48 : 52) + margin.left + margin.right);
   const W = Math.max(host?.clientWidth || 1280, minWidth);
   const H = host?.clientHeight || 600;
   const expiryAxisY = H - margin.bottom;
   const plotBottom = expiryAxisY - 42;
   const plottedHistory = linesMode
     ? props.snapshots.flatMap(snapshot => snapshot.points.filter(Boolean))
-    : props.history;
-  const plottedCurrent = linesMode ? [] : props.current;
-  // Retain the large dot cloud across live-quote and status updates.
-  let historyLayer = svg.select(".history-cloud");
+    : trailHistory.value;
+  const plottedCurrent = linesMode ? [] : props.current.filter(point => expiries.includes(point.expiry));
+  const plottedRv = linesMode ? [] : props.realized.filter(point => expiries.includes(point.expiry));
+  // Retain the trail layer across live-quote and status updates.
+  let historyLayer = svg.select(".history-trails");
   if (historyLayer.empty() && cachedHistoryLayer) historyLayer = cachedHistoryLayer;
   historyLayer.remove();
   svg.selectAll("*").remove();
@@ -89,7 +103,7 @@ function draw() {
   if (
     !plottedCurrent.length &&
     !plottedHistory.length &&
-    !props.realized.some((p) => p.iv != null)
+    !plottedRv.some((p) => p.iv != null)
   ) {
     renderedHistory = null;
     historyScaleKey = "";
@@ -120,9 +134,7 @@ function draw() {
       ? `${index ? shortDate(new Date(expiries[index - 1] * 1000)) : "Now"} → ${date(new Date(expiry * 1000))}`
       : date(new Date(expiry * 1000));
   };
-  const x = d3
-    .scalePoint(expiries, [margin.left, W - margin.right])
-    .padding(0.48);
+  const x = d3.scalePoint(expiries, [margin.left, W - margin.right]).padding(linesMode ? 0.48 : 0.85);
   const highlightedPoints = linesMode && props.view === "forward" ? props.snapshots
     .filter(snapshot => snapshot.highlightLabel || snapshot.ageIndex === 0)
     .flatMap(snapshot => snapshot.points.filter(Boolean)) : [];
@@ -130,7 +142,7 @@ function draw() {
     ? (highlightedPoints.length ? highlightedPoints : plottedHistory)
     : plottedCurrent;
   const ivValues = linePoints.map(point => point.iv).filter(Number.isFinite);
-  const rvPoints = props.realized.filter(point => Number.isFinite(point.iv));
+  const rvPoints = plottedRv.filter(point => Number.isFinite(point.iv));
   let offScaleRv;
   if (!linesMode && ivValues.length && rvPoints.length >= 3) {
     const peak = d3.greatest(rvPoints, point => point.iv);
@@ -142,8 +154,18 @@ function draw() {
   }
   const inRangeRv = point => Number.isFinite(point.iv) && point !== offScaleRv;
   const lineValues = [...ivValues, ...rvPoints.filter(inRangeRv).map(point => point.iv)];
-  // The scatter cloud provides context. Only use its range before either line is available.
-  const [lo, hi] = lineValues.length ? d3.extent(lineValues) : d3.extent(plottedHistory, point => point.iv);
+  if (!linesMode) {
+    const values = trailVols.value;
+    // Fit the middle 90% of historical dots, keeping live IV and in-range RV
+    // in the domain. Use actual ranks so interpolation cannot pull in a spike.
+    if (values.length >= 3) {
+      const trim = Math.max(1, Math.floor(values.length * 0.05));
+      lineValues.push(values[trim], values[values.length - 1 - trim]);
+    } else if (!lineValues.length) {
+      lineValues.push(...values);
+    }
+  }
+  const [lo, hi] = d3.extent(lineValues);
   const plotHeight = plotBottom - margin.top;
   const snapshotPadding = Math.max(0.05, 20 / Math.max(150, plotHeight));
   const pad = Math.max((hi - lo) * (linesMode ? snapshotPadding : 0.12), 0.015);
@@ -153,7 +175,7 @@ function draw() {
       [Math.max(0, lo * (1 - extraPadding) - pad), hi * (1 + extraPadding) + pad],
       [plotBottom, margin.top],
     );
-  const volTickCount = Math.max(3, Math.min(6, Math.floor(plotHeight / 140)));
+  const volTickCount = Math.max(linesMode ? 3 : 4, Math.min(6, Math.floor(plotHeight / 140)));
   const styleAxis = axis => {
     axis.select(".domain").remove();
     axis.selectAll("text").attr("fill", "#898e97").attr("font-size", 11);
@@ -161,31 +183,28 @@ function draw() {
   const volAxis = svg.append("g").attr("class", "vol-ticks")
     .attr("transform", `translate(${margin.left},0)`)
     .call(d3.axisLeft(y).ticks(volTickCount, "%")
-      .tickSizeInner(-(W - margin.left - margin.right)).tickSizeOuter(0).tickPadding(12))
+      .tickSizeInner(linesMode ? -(W - margin.left - margin.right) : 0).tickSizeOuter(0).tickPadding(12))
     .call(styleAxis);
   volAxis.selectAll("line").attr("stroke", "#1c1c20");
   svg.append("g").attr("class", "expiry-ticks")
     .attr("transform", `translate(0,${expiryAxisY})`)
-    .call(d3.axisBottom(x)
-      .tickFormat(expiry => shortDate(new Date(expiry * 1000))).tickSize(0).tickPadding(12))
+    .call(d3.axisBottom(x).tickFormat(expiry => shortDate(new Date(expiry * 1000))).tickSize(0).tickPadding(12))
     .call(styleAxis);
 
   if (!linesMode) {
     historyLayer = historyLayer.empty()
-      ? svg.append("g").attr("class", "history-cloud")
+      ? svg.append("g").attr("class", "history-trails")
       : svg.append(() => historyLayer.node());
-    const jitterWidth = Math.min(x.step() * 0.14, 20);
-    // Stable decorative jitter: timestamps never change vertical observations.
-    const jitter = (p) =>
-      ((Math.sin(p.ts * 0.013 + p.expiry * 0.007) * 43758.5453) % 1) *
-      jitterWidth;
-    const scaleKey = JSON.stringify([expiries, x.range(), y.domain(), y.range(), props.view]);
-    if (renderedHistory !== props.history || historyScaleKey !== scaleKey) {
+    const scaleKey = JSON.stringify([expiries, props.asOf, x.range(), y.domain(), y.range(), props.view]);
+    if (renderedHistory !== plottedHistory || historyScaleKey !== scaleKey) {
       const [minIv, maxIv] = y.domain();
+      const visibleHistory = plottedHistory.filter(point => point.iv >= minIv && point.iv <= maxIv);
+      // Each trail ends at its expiry's live x position. Leave some space
+      // between the start of the trail and the preceding expiry marker.
+      const trailWidth = Math.min(120, x.step() * 0.8);
+      const age = point => (props.asOf - point.ts) / (TRAIL_DAYS * DAY);
       const describeObservation = (p) =>
-        `${periodLabel(p.expiry)} · ${(p.iv * 100).toFixed(2)}%\nHourly close: ${stamp(new Date(p.ts * 1000))}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`;
-      const dotX = point => x(point.expiry) + jitter(point);
-      const visibleHistory = props.history.filter(point => point.iv >= minIv && point.iv <= maxIv);
+        `${periodLabel(p.expiry)} · ${(p.iv * 100).toFixed(2)}% · ${daysToExpiry(p.expiry, p.ts).toFixed(2)}d to expiry\nHourly close: ${stamp(new Date(p.ts * 1000))}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`;
       historyLayer
         .selectAll("circle")
         .data(visibleHistory, p => `${p.expiry}:${p.ts}`)
@@ -194,13 +213,13 @@ function draw() {
           circle.append("title");
           return circle;
         })
-        .attr("cx", dotX)
+        .attr("cx", p => x(p.expiry) - trailWidth * age(p))
         .attr("cy", (p) => y(p.iv))
-        .attr("r", 1.8)
-        .attr("fill", "#ffffff")
-        .attr("fill-opacity", 0.24)
+        .attr("r", 1.5)
+        .attr("fill", "#b0b0b0")
+        .attr("fill-opacity", p => 0.08 + 0.44 * (1 - age(p)))
         .select("title").text(describeObservation);
-      renderedHistory = props.history;
+      renderedHistory = plottedHistory;
       historyScaleKey = scaleKey;
     }
   }
@@ -331,7 +350,7 @@ function draw() {
         .attr("stroke-width", 0.75);
     }
   }
-  if (props.realized.length) {
+  if (plottedRv.length) {
     const describeRv = (p) =>
       `${periodLabel(p.expiry)} · RV ${(p.iv * 100).toFixed(2)}%\nGarman–Klass · ${p.count}/${p.hours} hourly bars (${(p.coverage * 100).toFixed(2)}%)${p.partial ? "\nEstimated from available bars; missing hours skipped" : ""}\n${stamp(new Date(p.start * 1000))} — ${stamp(new Date(p.end * 1000))}`;
     const rvLayer = svg.append("g").attr("class", "rv-line");
@@ -343,7 +362,7 @@ function draw() {
       .curve(d3.curveMonotoneX);
     rvLayer
       .append("path")
-      .datum(props.realized)
+      .datum(plottedRv)
       .attr("d", rvLine)
       .attr("fill", "none")
       .attr("stroke", "#000000")
@@ -351,7 +370,7 @@ function draw() {
       .attr("stroke-dasharray", "6 5");
     rvLayer
       .append("path")
-      .datum(props.realized)
+      .datum(plottedRv)
       .attr("d", rvLine)
       .attr("fill", "none")
       .attr("stroke", "#e8eaed")
@@ -379,23 +398,24 @@ function draw() {
     }
   }
   if (!linesMode) {
-    const currentByExpiry = new Map(props.current.map((p) => [p.expiry, p]));
+    const currentByExpiry = new Map(plottedCurrent.map((p) => [p.expiry, p]));
     const currentPath = expiries.map((expiry) => currentByExpiry.get(expiry));
+    const pathPoints = props.view === "iv" ? currentPath.filter(Boolean) : currentPath;
     svg
       .append("path")
-      .datum(currentPath)
+      .datum(pathPoints)
       .attr("d", line)
       .attr("fill", "none")
       .attr("stroke", "#000000")
       .attr("stroke-width", 4);
     svg
       .append("path")
-      .datum(currentPath)
+      .datum(pathPoints)
       .attr("d", line)
       .attr("fill", "none")
       .attr("stroke", "#f5f5f7")
       .attr("stroke-width", 1.65);
-    const current = svg.append("g").selectAll("g").data(props.current).join("g");
+    const current = svg.append("g").attr("class", "current-quotes").selectAll("g").data(plottedCurrent).join("g");
     current
       .append("circle")
       .attr("cx", (p) => x(p.expiry))
@@ -427,7 +447,7 @@ function draw() {
       const rvY = y(lastRv.iv);
       const pairedIv = currentByExpiry.get(lastRv.expiry);
       const ivY = pairedIv ? y(pairedIv.iv) : Infinity;
-      const labelY = rvY + 15 <= ivY ? rvY - 10 : Math.max(rvY, ivY) + 15;
+      const labelY = rvY + 38 <= ivY ? rvY - 10 : Math.max(rvY, ivY) + 15;
       svg.append("text").attr("class", "rv-value")
         .attr("x", x(lastRv.expiry)).attr("y", labelY)
         .attr("text-anchor", "middle").attr("fill", "#a9abb6").attr("font-size", 11)
@@ -435,12 +455,12 @@ function draw() {
         .text(`RV ${d3.format(".1%")(lastRv.iv)}`);
     }
   }
-  if (!props.history.length)
+  if (!plottedHistory.length)
     svg
       .append("text")
       .attr("data-export-omit", "")
       .attr("x", W - margin.right)
-      .attr("y", H - 20)
+      .attr("y", linesMode ? H - 20 : 24)
       .attr("text-anchor", "end")
       .attr("fill", "#70767d")
       .attr("font-size", 11)
@@ -464,6 +484,7 @@ watch(
     props.current,
     props.expiries,
     props.history,
+    props.asOf,
     props.chartStyle,
     props.snapshots,
     props.snapshotResolution,
@@ -499,7 +520,7 @@ defineExpose({
     <svg
       ref="svgRef"
       role="img"
-      :aria-label="`${asset} ${sliceLabel} ${view === 'forward' ? 'forward volatility' : 'IV'} term structure with historical ${chartStyle === 'lines' ? 'snapshot lines' : 'dot clouds'}`"
+      :aria-label="`${asset} ${sliceLabel} ${view === 'forward' ? 'forward volatility' : 'IV'} term structure with historical ${chartStyle === 'lines' ? 'snapshot lines' : 'expiry trails, oldest to newest within each expiry'}`"
     ></svg>
   </div>
   <Teleport to="body">

@@ -7,7 +7,7 @@ import { parse, compileScript } from "@vue/compiler-sfc";
 import { Window } from "happy-dom";
 import { buildTermSnapshots } from "./term-snapshots.js";
 
-test("sparse history renders selected stages, separates labels and preserves missing interval gaps", async () => {
+test("term structure renders historical snapshot stages and time-scaled expiry trails", async () => {
   const directory = await mkdtemp(fileURLToPath(new URL("../.chart-test-", import.meta.url)));
   const window = new Window({ url: "http://localhost/" });
   // Deliberately tall text bounds ensure spacing uses measurement, not just
@@ -41,7 +41,7 @@ test("sparse history renders selected stages, separates labels and preserves mis
       { ts: end - day * 86400, expiry: expiries[2], iv: 0.55 + day / 1000 },
     ]).flat();
     const state = reactive({
-      current: [], expiries, history, chartStyle: "lines", view: "iv", asset: "BTC",
+      current: [], expiries, history, asOf: end, chartStyle: "lines", view: "iv", asset: "BTC",
       sliceLabel: "ATM", snapshotResolution: "monthly",
       snapshots: buildTermSnapshots(history, expiries, end, "monthly"),
     });
@@ -129,14 +129,20 @@ test("sparse history renders selected stages, separates labels and preserves mis
     state.current = [{ expiry: expiries[2], iv: 0.6 }];
     state.realized = [{ expiry: expiries[2], iv: 0.48 }];
     await nextTick();
-    const cloud = root.querySelector(".history-cloud");
-    assert.equal(cloud.querySelectorAll("circle").length, history.length);
-    assert.equal(cloud.getAttribute("opacity"), null);
-    const dots = [...cloud.querySelectorAll("circle")];
-    for (const dot of dots) {
-      assert.equal(dot.getAttribute("fill"), "#ffffff");
-      assert.equal(Number(dot.getAttribute("fill-opacity")), 0.24);
+    const trails = root.querySelector(".history-trails");
+    const dots = [...trails.querySelectorAll("circle")];
+    assert.equal(dots.length, 14, "only the latest seven days are plotted");
+    const value = (dot, name) => Number(dot.getAttribute(name));
+    for (const expiry of [expiries[0], expiries[2]]) {
+      const trail = dots.filter(dot => dot.__data__.expiry === expiry);
+      assert.ok(trail.every((dot, index) => !index || value(trail[index - 1], "cx") < value(dot, "cx")),
+        "each expiry's observations run from oldest on the left to newest on the right");
+      assert.ok(value(trail[0], "fill-opacity") < value(trail.at(-1), "fill-opacity"), "newer observations are brighter");
     }
+    const latestFar = dots.at(-1);
+    assert.equal(latestFar.getAttribute("cx"), root.querySelector(".current-quotes circle").getAttribute("cx"),
+      "observations at the chart reference time share the live expiry position");
+    assert.ok(value(dots[1], "cx") > value(dots.at(-2), "cx"), "a trail stays right of the preceding expiry");
     assert.ok(dots.every(clearsExpiryAxis), "scatter points clear the expiry axis");
     const lastIv = root.querySelector(".iv-value");
     const lastRv = root.querySelector(".rv-value");
@@ -148,22 +154,34 @@ test("sparse history renders selected stages, separates labels and preserves mis
       "sparse context ticks have no axis spines");
     state.chartStyle = "lines";
     await nextTick();
-    assert.equal(root.querySelector(".history-cloud"), null);
+    assert.equal(root.querySelector(".history-trails"), null);
     state.chartStyle = "scatter";
     await nextTick();
-    assert.equal(root.querySelector(".history-cloud"), cloud, "returning to Scatter retains its cached history");
+    assert.equal(root.querySelector(".history-trails"), trails, "returning to Scatter retains its cached history");
 
     const ticks = () => [...root.querySelectorAll(".vol-ticks .tick")]
       .map(tick => [tick.textContent, tick.getAttribute("transform")]);
     const lineTicks = ticks();
     state.history = [...history,
       { expiry: expiries[0], ts: end + 1, iv: 0.95 },
-      { expiry: expiries[1], ts: end + 1, iv: 0.21 },
+      { expiry: expiries[1], ts: end - 7 * 86400, iv: 0.21 },
     ];
     await nextTick();
-    assert.deepEqual(ticks(), lineTicks, "historical outliers do not move the scale fitted to IV and RV");
-    assert.equal(cloud.querySelectorAll("circle").length, history.length, "only in-range observations are shown");
-    assert.equal(cloud.querySelector("path"), null, "off-scale observations leave no edge markers");
+    assert.deepEqual(ticks(), lineTicks, "out-of-window observations do not move the scale");
+    assert.equal(trails.querySelectorAll("circle").length, 14);
+    state.history = [...state.history,
+      { expiry: expiries[1], ts: end - 6 * 86400, iv: 1.65 },
+      { expiry: expiries[1], ts: end - 3600, iv: 0.05 },
+    ];
+    await nextTick();
+    assert.deepEqual(ticks(), lineTicks, "isolated historical tails cannot stretch either end of the range");
+    assert.equal(trails.querySelectorAll("circle").length, 14, "off-scale dots are hidden");
+    state.history = [...state.history, ...[2, 3, 4].map(hour => ({
+      expiry: expiries[1], ts: end - hour * 3600, iv: 0.95,
+    }))];
+    await nextTick();
+    assert.notDeepEqual(ticks(), lineTicks, "a sustained historical move can still extend the range");
+    assert.equal(trails.querySelectorAll("circle").length, 17);
 
     state.current = [{ expiry: expiries[0], iv: 0.67 }, { expiry: expiries[1], iv: 0.804 }, ...state.current];
     const ordinaryRv = [{ expiry: expiries[1], iv: 0.6 }, { expiry: expiries[2], iv: 0.48 }];
@@ -176,35 +194,44 @@ test("sparse history renders selected stages, separates labels and preserves mis
     assert.equal(root.querySelector(".rv-off-scale text").textContent, "↑ RV 176.0% (off scale)");
     const rvPath = root.querySelector(".rv-line path").getAttribute("d");
     const firstRvDot = root.querySelector(".rv-line circle");
-    assert.ok(rvPath.startsWith(`M${firstRvDot.getAttribute("cx")},`), "the RV curve begins at its first in-range observation");
-    state.realized = [{ expiry: expiries[0], iv: 0.92 }, ...ordinaryRv];
+    assert.ok(Math.abs(Number(rvPath.match(/^M([^,]+)/)[1]) - value(firstRvDot, "cx")) < 0.001,
+      "the RV curve begins at its first in-range observation");
+    state.realized = [{ expiry: expiries[0], iv: 1.03 }, ...ordinaryRv];
     await nextTick();
     assert.equal(root.querySelector(".rv-off-scale"), null, "an ordinary RV extension stays on the shared scale");
     assert.notDeepEqual(ticks(), ticksWithoutSpike);
     state.current = [];
     state.realized = [];
     await nextTick();
-    assert.equal(cloud.querySelectorAll("circle").length, history.length + 2, "history is fully shown while both curves are absent");
-    assert.ok([...cloud.querySelectorAll("circle")].every(clearsExpiryAxis),
+    assert.equal(trails.querySelectorAll("circle").length, 17, "recent trails render before either curve arrives");
+    assert.ok([...trails.querySelectorAll("circle")].every(clearsExpiryAxis),
       "the lowest point clears the expiry axis when the scale fits history");
 
     Object.defineProperty(host, "clientWidth", { configurable: true, value: 1920 });
     state.view = "iv";
     state.expiries = [[2026, 11, 4], [2026, 11, 5], [2026, 11, 11], [2026, 11, 18], [2026, 11, 25],
       [2027, 0, 29], [2027, 2, 26], [2027, 5, 25], [2027, 8, 24]].map(date => Date.UTC(...date) / 1000);
+    state.asOf = Date.UTC(2026, 11, 3) / 1000;
     state.history = [];
     state.realized = [];
     state.current = state.expiries.map((expiry, index) => ({ expiry, iv: 0.5 + index / 100 }));
     await nextTick();
     const expiryLabels = () => [...root.querySelectorAll(".expiry-ticks text")].map(label => label.textContent);
+    const quotePositions = [...root.querySelectorAll(".current-quotes circle")].map(dot => value(dot, "cx"));
+    const step = quotePositions[1] - quotePositions[0];
+    assert.ok(quotePositions.slice(1).every((x, i) => Math.abs(x - quotePositions[i] - step) < 0.001),
+      "live expiry dots are equally spaced even when calendar gaps vary");
     const expectedDates = ["4 Dec", "5 Dec", "11 Dec", "18 Dec", "25 Dec", "29 Jan", "26 Mar", "25 Jun", "24 Sep"];
-    assert.deepEqual(expiryLabels(), expectedDates, "every categorical expiry is labeled at desktop width");
+    assert.deepEqual(expiryLabels(), expectedDates, "every expiry fits at desktop width");
     Object.defineProperty(host, "clientWidth", { value: 390 });
     state.current = [...state.current];
     await nextTick();
-    assert.equal(root.querySelectorAll(".iv-value").length, expectedDates.length, "every quoted expiry keeps its IV value on narrow screens");
-    assert.deepEqual(expiryLabels(), expectedDates, "all expiry date labels are kept on narrow screens");
-    assert.ok(Number(root.querySelector("svg").getAttribute("viewBox").split(" ")[2]) > 390);
+    assert.deepEqual(expiryLabels(), expectedDates, "expiry dates stay visible on narrow screens");
+    assert.equal(root.querySelectorAll(".iv-value").length, expectedDates.length, "every live value keeps its label");
+    assert.equal(root.querySelectorAll(".current-quotes circle").length, expectedDates.length, "every quote retains its marker");
+    assert.equal(root.querySelectorAll(".current-quotes title").length, expectedDates.length, "every quote retains its details");
+    assert.ok(Number(root.querySelector("svg").getAttribute("viewBox").split(" ")[2]) > 390,
+      "the chart scrolls horizontally to leave room for every expiry");
   } finally {
     app?.unmount();
     window.happyDOM.abort();

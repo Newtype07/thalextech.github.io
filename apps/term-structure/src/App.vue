@@ -369,6 +369,7 @@ onBeforeUnmount(() => {
           :current="series.current"
           :expiries="expiries"
           :history="series.history"
+          :as-of="referenceTime"
           :snapshots="snapshots"
           :chart-style="chartStyle"
           :snapshot-resolution="chartStyle === 'lines' ? snapshotResolution : ''"
