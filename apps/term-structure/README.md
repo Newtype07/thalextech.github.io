@@ -11,9 +11,9 @@ VITE_BASE_PATH=/term-structure/ npm run build
 
 `dev` and `build` first run `build:data`, which reads the canonical Parquet files in `../backtest/source-data/thalex`. To regenerate the cache independently, run `npm run build:data`. The root app build discovers this app automatically; `index.yml` registers the home catalogue entry. No API keys or backend are needed. `VITE_THALEX_API_BASE` optionally overrides the public REST base. `VITE_THALEX_WS_URL` overrides the WebSocket endpoint; a custom non-Thalex REST base uses REST only unless an explicit WebSocket URL is supplied.
 
-## Volatility cone backend
+## Volatility cone (deprecated)
 
-The **Volatility cone** tab currently exposes a data table, pending chart styling.
+The **Volatility cone** tab is unavailable. Its components and data pipeline remain in the repository for future work.
 It compares live **ATM mark** IV with historical IV and RV at fixed
 1/2/3/7/14/30/60/90/180/365-day tenors. Its current curve is independent of the
 original tab's slice, quote source and forward-vol settings. Select 1, 3, 6 or 12
@@ -48,8 +48,7 @@ ranks. It also retains the original listed live curve for the future chart
 overlay. Null values preserve unsupported maturities and insufficient coverage.
 `volatility-cone-data.js` validates the generated JSON contract. It never
 substitutes the 2,000-hour live-expiry cache or REST history for missing Parquet
-artifacts. `VolatilityConePanel.vue` owns lazy loading, retry, asset-switch
-cancellation, and the provisional table; lookback/tab changes retain the data.
+artifacts. `VolatilityConePanel.vue` owns lazy loading, retry, and asset-switch cancellation; lookback/tab changes retain the data.
 
 ## Chart and settings
 
@@ -57,7 +56,9 @@ The compact top bar, typography, controls and shared `StyledSelectMenu` follow S
 
 In Lines mode, **History window** defaults to **Day**, which shows 24 hourly closes and highlights today, 6, 12 and 18 hours ago. **Week** shows up to 168 hourly closes over seven days and highlights today, 1, 3 and 6 days ago. All other sampled curves remain faint for distribution context. Lookback labels are smaller than axis ticks (10px versus 12px). Labels share a gutter left of the first available maturity, use measured text bounds with 6px clearance, and spread around their curve anchors within the plot bounds. Subtle leaders identify displaced labels and later first observations. Lines use quiet percentage ticks without gridlines; the expiry axis uses equally spaced listed dates.
 
-“Today” means the latest completed UTC hour at the refresh reference time, rather than the extra live curve. Lines reuse already interpolated history without API calls. Missing scheduled hours are omitted, including their highlight labels; no neighbouring timestamps are substituted. IV curves connect the available maturities while hover details identify missing values, without inventing an IV observation at the skipped expiry. A snapshot containing just one observation uses a short horizontal stroke so its value stays visible. Forward-volatility curves retain missing interval gaps. Hovering any curve shows its UTC timestamp and maturity values. Switching back to Scatter restores its cached trail layer. Realized volatility is hidden by default in Scatter. The **RV** button toggles the dashed line with hollow markers. Lines excludes RV from the chart, its axis range and PNG export, and hides the RV button.
+“Today” means the latest completed UTC hour at the refresh reference time, rather than the extra live curve. Lines reuse already interpolated history without API calls. Missing scheduled hours are omitted, including their highlight labels; no neighbouring timestamps are substituted. IV curves connect the available maturities across gaps in the observations. A snapshot containing just one observation uses a short horizontal stroke so its value stays visible. Forward-volatility curves retain missing interval gaps. Switching back to Scatter restores its cached trail layer. Realized volatility is hidden by default in Scatter. The **RV** button toggles the dashed line with hollow markers. Lines excludes RV from the chart, its axis range and PNG export, and hides the RV button.
+
+Hover near a historical observation in Lines or Scatter to see its UTC close time, volatility and reference index price when available.
 
 PNG exports include the selected chart presentation, title, subtitles, axes, plotted curves and RV context. Filenames identify Scatter or the Lines resolution. Coverage annotations, tooltips, controls and detail tables are excluded. Source details appear only when hovering over either chart subtitle, with a dark background and readable text. The tooltip contains only **IV data** and **RV data**, each with its overall loaded date range and a one-line source description. It has no expiry breakdown, formulas, row counts or fetch logs. IV covers all loaded historical IV observations; RV covers all loaded valid, completed index OHLC bars, independent of the selected snapshot resolution or RV visibility. Expiry details stay collapsed below the chart; source panels and footnotes do not occupy the layout.
 

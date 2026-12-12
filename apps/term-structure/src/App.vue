@@ -10,7 +10,6 @@ import {
 import TermStructureChart from "./components/TermStructureChart.vue";
 import SpotVolChart from "./components/SpotVolChart.vue";
 import IvRvPanel from "./components/IvRvPanel.vue";
-import VolatilityConePanel from "./components/VolatilityConePanel.vue";
 import ScreenshotActions from "../../../lib/components/ScreenshotActions.vue";
 import StyledSelectMenu from "../../../lib/components/StyledSelectMenu.vue";
 import { copyRenderedChartToClipboard } from "../../../lib/export-png.js";
@@ -35,12 +34,10 @@ import { buildTermSnapshots, SNAPSHOT_RESOLUTIONS } from "./term-snapshots.js";
 const asset = ref("BTC"),
   slice = ref("atm");
 const source = ref("mark");
-const activeTab = ref("curve"), coneVisited = ref(false), ivRvVisited = ref(false);
+const activeTab = ref("curve"), ivRvVisited = ref(false);
 watch(activeTab, tab => {
-  if (tab === "cone") coneVisited.value = true;
   if (tab === "iv-rv") ivRvVisited.value = true;
 });
-const coneCurrent = computed(() => buildCurrentSeries(live.value, "atm"));
 const volatilityView = ref("iv");
 const expiries = ref([]),
   referenceTime = ref(null);
@@ -323,7 +320,7 @@ onBeforeUnmount(() => {
             :aria-pressed="asset === coin" @click="asset !== coin && load(coin)">{{ coin }}</button>
         </div>
         <div class="toolbarGroup" role="tablist" aria-label="Volatility workspace">
-          <button v-for="tab in [{ value: 'curve', label: 'Term structure' }, { value: 'spot-vol', label: 'Spot-Vol' }, { value: 'cone', label: 'Volatility cone' }, { value: 'iv-rv', label: 'IV − RV' }]"
+          <button v-for="tab in [{ value: 'curve', label: 'Term structure' }, { value: 'spot-vol', label: 'Spot-Vol' }, { value: 'iv-rv', label: 'IV − RV' }]"
             :id="`tab-${tab.value}`" :key="tab.value" type="button" role="tab" class="segment"
             :aria-selected="activeTab === tab.value" :aria-controls="`panel-${tab.value}`"
             @click="activeTab = tab.value">{{ tab.label }}</button>
@@ -385,9 +382,6 @@ onBeforeUnmount(() => {
       <p v-if="error" class="dataStatus" role="alert">{{ error }}</p>
       <SpotVolChart :key="asset" :asset="asset" :history="historicalSeries" :expiries="expiries"
         :as-of="referenceTime" :slice-label="slice === 'atm' ? 'ATM' : sliceLabel" :loading="fetching" />
-    </div>
-    <div v-if="coneVisited" id="panel-cone" v-show="activeTab === 'cone'" role="tabpanel" aria-labelledby="tab-cone">
-      <VolatilityConePanel :asset="asset" :current="coneCurrent" :as-of="referenceTime" :active="activeTab === 'cone'" />
     </div>
     <div v-if="ivRvVisited" id="panel-iv-rv" v-show="activeTab === 'iv-rv'" role="tabpanel" aria-labelledby="tab-iv-rv">
       <IvRvPanel :asset="asset" :active="activeTab === 'iv-rv'" />

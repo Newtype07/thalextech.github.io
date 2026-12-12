@@ -259,19 +259,14 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.match(pane.querySelector(".range").textContent, /^Selected: /);
     const legend = [...pane.querySelectorAll('.legend [role="button"]')];
     assert.deepEqual(legend.map(node => node.getAttribute("aria-label")), ["Long P&L", "Delta", "Gamma − Theta", "Vega", "Model diff."]);
-    const roiLabel = legend[0].querySelector(".composition-roi");
     const totalValue = legend[0].querySelector(".composition-value");
-    assert.equal(pane.querySelectorAll(".composition-roi").length, 1);
-    assert.match(roiLabel.textContent, /^ROI [−-]13\.7%$/);
-    assert.equal(roiLabel.getAttribute("x"), totalValue.getAttribute("x"));
-    assert.ok(Number(roiLabel.getAttribute("y")) > Number(totalValue.getAttribute("y")), "ROI sits below the total");
-    assert.equal(legend[0].getAttribute("aria-describedby"), `${totalValue.id} ${roiLabel.id}`);
+    assert.doesNotMatch(pane.querySelector("svg").textContent, /ROI/);
+    assert.equal(legend[0].getAttribute("aria-describedby"), totalValue.id);
     assert.match(legend.find(node => node.getAttribute("aria-label") === "Delta").querySelector("title").textContent, /stays fixed/);
     const components = legend.map(node => Number(node.querySelector(".composition-value").textContent.replaceAll("−", "-").replaceAll(/[$,]/g, "")));
     assert.ok(Math.abs(components[0] - components.slice(1).reduce((sum, value) => sum + value, 0)) < 0.03, "the numeric composition sums to total P&L");
     const scatter = window.document.querySelector(".chartWrap svg");
     const priceTick = scatter.querySelector(".index-price-axis text");
-    assert.equal(roiLabel.querySelector("tspan").getAttribute("fill"), "#ca6660", "negative ROI is red");
     assert.equal(pane.querySelector("svg").getAttribute("font-family"), priceTick.style.fontFamily);
     assert.equal(Number(totalValue.getAttribute("font-size")), Number(pane.querySelector("svg").getAttribute("font-size")), "ROI inherits the same size as the P&L values");
     assert.equal(pane.querySelector(".range").tagName.toLowerCase(), "desc", "selected period is available to screen readers without a visible caption");
@@ -303,7 +298,8 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     await settle();
     const tooltipValues = () => [...pane.querySelectorAll(".tooltip-value span:last-child")].map(node => node.textContent);
     const longTooltipValues = tooltipValues();
-    assert.equal(longTooltipValues.length, components.length);
+    assert.equal(longTooltipValues.length, components.length + 1);
+    assert.match(longTooltipValues[0], /^[−-]13\.7%$/);
     const requestsBeforeToggle = globalThis.fetch.mock.callCount();
     shortButton.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
     await settle();
@@ -311,13 +307,12 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.equal(longButton.getAttribute("aria-pressed"), "false");
     assert.equal(legend[0].getAttribute("aria-label"), "Short P&L");
     assert.equal(totalValue.textContent, "$409.71");
-    assert.equal(roiLabel.textContent, "ROI 13.7%", "short ROI uses the absolute entry premium");
-    assert.equal(roiLabel.querySelector("tspan").getAttribute("fill"), "#3aaa7a", "positive ROI is green");
     const shortComponents = legend.map(node => Number(node.querySelector(".composition-value").textContent.replaceAll("−", "-").replaceAll(/[$,]/g, "")));
     shortComponents.forEach((value, index) => assert.ok(Math.abs(value + components[index]) < 0.005, "all attribution components reverse sign"));
     assert.notDeepEqual([...pane.querySelectorAll("path.pnl-line")].map(node => node.getAttribute("d")), longPaths, "chart lines update for the short position");
     assert.notDeepEqual(tooltipValues(), longTooltipValues, "hover values update with the side");
-    assert.equal(tooltipValues()[0], "$409.71");
+    assert.equal(tooltipValues()[0], "13.7%");
+    assert.equal(tooltipValues()[1], "$409.71");
     assert.equal(pane.querySelector(".range").textContent, originalRange, "toggling side preserves the selected range");
     assert.equal(globalThis.fetch.mock.callCount(), requestsBeforeToggle, "side changes use the loaded history");
 
@@ -338,14 +333,14 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.equal(exported.querySelector(".position-toggle"), null, "the position toggle is omitted from PNG export");
     assert.ok(svg.querySelector(".position-toggle"), "the live position toggle stays visible");
     const exportedTotal = exported.querySelector('.legend [data-series="marked"]');
-    assert.match(exportedTotal.textContent, /Short P&L\$409\.71ROI 13\.7%/);
+    assert.match(exportedTotal.textContent, /Short P&L\$409\.71/);
+    assert.doesNotMatch(exported.textContent, /ROI/);
     assert.equal(exported.querySelector(".range").textContent, originalRange);
     assert.equal(svg.parentElement.className, "plot", "export leaves the live pane attached");
 
     longButton.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
     assert.equal(legend[0].getAttribute("aria-label"), "Long P&L");
-    assert.match(roiLabel.textContent, /^ROI [−-]13\.7%$/);
     assert.deepEqual([...pane.querySelectorAll("path.pnl-line")].map(node => node.getAttribute("d")), longPaths);
     assert.deepEqual(tooltipValues(), longTooltipValues);
     shortButton.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true }));

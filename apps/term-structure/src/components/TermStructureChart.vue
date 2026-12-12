@@ -17,18 +17,15 @@ const props = defineProps({
   realized: { type: Array, default: () => [] },
 });
 const svgRef = ref(null);
+const hoveredPoint = ref(null);
 const snapshotClipId = `term-snapshots-${useId()}`;
-const tooltipVisible = ref(false);
-const tooltipText = ref("");
-const tooltipStyle = ref({});
-const tooltipId = "term-structure-source-tooltip";
-let tooltipHideTimer, resizeObserver;
+let resizeObserver;
 const date = d3.utcFormat("%d %b %y"),
   stamp = d3.utcFormat("%d %b %Y %H:%M UTC");
+const formatIndex = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
 const DAY = 86400;
 const TRAIL_DAYS = 7;
 const IV_LABEL_SIZE = 9;
-const daysToExpiry = (expiry, time) => (expiry - time) / DAY;
 const windowStart = computed(() => props.asOf - TRAIL_DAYS * DAY);
 const listedExpiries = computed(() => props.expiries.length
   ? props.expiries
@@ -45,34 +42,17 @@ const trailVols = computed(() => d3.sort(trailHistory.value.map(point => point.i
 let renderedHistory = null;
 let historyScaleKey = "";
 let cachedHistoryLayer = null;
-function keepSourceTooltip() {
-  clearTimeout(tooltipHideTimer);
-}
-function hideSourceTooltip(immediate = false) {
-  keepSourceTooltip();
-  if (immediate) tooltipVisible.value = false;
-  else tooltipHideTimer = setTimeout(() => { tooltipVisible.value = false; }, 150);
-}
-function showTooltip(event, text) {
-  keepSourceTooltip();
-  const bounds = event.currentTarget.getBoundingClientRect();
-  const width = Math.min(720, window.innerWidth - 24);
-  const top = Math.min(bounds.bottom + 10, window.innerHeight - 140);
-  tooltipStyle.value = {
-    width: `${width}px`,
-    left: `${Math.max(12, Math.min(bounds.left + bounds.width / 2 - width / 2, window.innerWidth - width - 12))}px`,
-    top: `${Math.max(12, top)}px`,
-    maxHeight: `${Math.max(100, window.innerHeight - top - 16)}px`,
-  };
-  tooltipText.value = text;
-  tooltipVisible.value = true;
-}
-function dismissSourceTooltip(event) {
-  if (event.key === "Escape") hideSourceTooltip(true);
+let pointArrivals = new Map();
+let motionContext = "";
+const MOTION_MS = 300;
+function fadeIn(node, elapsed = 0) {
+  node.animate?.([{ opacity: 0.4 + 0.6 * (elapsed / MOTION_MS) }, { opacity: 1 }], MOTION_MS - elapsed);
 }
 function draw() {
   if (!svgRef.value) return;
   const svg = d3.select(svgRef.value);
+  hoveredPoint.value = null;
+  svg.on(".observation", null);
   const linesMode = props.chartStyle === "lines";
   const host = svgRef.value.parentElement;
   const expiries = linesMode ? listedExpiries.value : liveExpiries.value;
@@ -88,6 +68,23 @@ function draw() {
     : trailHistory.value;
   const plottedCurrent = linesMode ? [] : props.current.filter(point => expiries.includes(point.expiry));
   const plottedRv = linesMode ? [] : props.realized.filter(point => expiries.includes(point.expiry));
+  const previousArrivals = pointArrivals;
+  pointArrivals = new Map();
+  const context = JSON.stringify([props.asset, props.chartStyle, props.view, props.sliceLabel]);
+  const animate = context === motionContext &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === false;
+  motionContext = context;
+  const now = window.performance.now();
+  function revealArrivals(selection, key) {
+    selection.each(function(datum) {
+      const id = key(datum, this);
+      const arrival = animate ? (previousArrivals.has(id) ? previousArrivals.get(id) : now) : null;
+      const elapsed = arrival === null ? MOTION_MS : now - arrival;
+      // Preserve the original arrival time when another batch redraws the SVG.
+      pointArrivals.set(id, elapsed < MOTION_MS ? arrival : null);
+      if (elapsed < MOTION_MS) fadeIn(this, elapsed);
+    });
+  }
   // Retain the trail layer across live-quote and status updates.
   let historyLayer = svg.select(".history-trails");
   if (historyLayer.empty() && cachedHistoryLayer) historyLayer = cachedHistoryLayer;
@@ -176,6 +173,11 @@ function draw() {
       [Math.max(0, lo * (1 - extraPadding) - pad), hi * (1 + extraPadding) + pad],
       [plotBottom, margin.top],
     );
+  const [minIv, maxIv] = y.domain();
+  const visibleObservation = point => point && point.iv >= minIv && point.iv <= maxIv;
+  const trailWidth = Math.min(120, x.step() * 0.8);
+  const age = point => (props.asOf - point.ts) / (TRAIL_DAYS * DAY);
+  const observationX = point => x(point.expiry) - (linesMode ? 0 : trailWidth * age(point));
   const volTickCount = Math.max(linesMode ? 3 : 4, Math.min(6, Math.floor(plotHeight / 140)));
   const styleAxis = axis => {
     axis.select(".domain").remove();
@@ -198,28 +200,23 @@ function draw() {
       : svg.append(() => historyLayer.node());
     const scaleKey = JSON.stringify([expiries, props.asOf, x.range(), y.domain(), y.range(), props.view]);
     if (renderedHistory !== plottedHistory || historyScaleKey !== scaleKey) {
-      const [minIv, maxIv] = y.domain();
-      const visibleHistory = plottedHistory.filter(point => point.iv >= minIv && point.iv <= maxIv);
       // Each trail ends at its expiry's live x position. Leave some space
       // between the start of the trail and the preceding expiry marker.
-      const trailWidth = Math.min(120, x.step() * 0.8);
-      const age = point => (props.asOf - point.ts) / (TRAIL_DAYS * DAY);
-      const describeObservation = (p) =>
-        `${periodLabel(p.expiry)} · ${(p.iv * 100).toFixed(2)}% · ${daysToExpiry(p.expiry, p.ts).toFixed(2)}d to expiry\nHourly close: ${stamp(new Date(p.ts * 1000))}${p.clamped ? "\nNearest-strike ATM fallback in an IV input" : ""}`;
       historyLayer
         .selectAll("circle")
-        .data(visibleHistory, p => `${p.expiry}:${p.ts}`)
+        .data(plottedHistory.filter(visibleObservation), p => `${p.expiry}:${p.ts}`)
         .join(enter => {
           const circle = enter.append("circle");
-          circle.append("title");
+          if (animate) circle.each(function() {
+            fadeIn(this);
+          });
           return circle;
         })
-        .attr("cx", p => x(p.expiry) - trailWidth * age(p))
+        .attr("cx", observationX)
         .attr("cy", (p) => y(p.iv))
         .attr("r", 1.5)
         .attr("fill", "#b0b0b0")
-        .attr("fill-opacity", p => 0.2 + 0.6 * (1 - age(p)))
-        .select("title").text(describeObservation);
+        .attr("fill-opacity", p => 0.2 + 0.6 * (1 - age(p)));
       renderedHistory = plottedHistory;
       historyScaleKey = scaleKey;
     }
@@ -232,8 +229,6 @@ function draw() {
     .y((p) => y(p.iv))
     .curve(d3.curveMonotoneX);
   if (linesMode && props.snapshots.length) {
-    const [minIv, maxIv] = y.domain();
-    const visibleSnapshotPoint = point => point && point.iv >= minIv && point.iv <= maxIv;
     const [historyLow, historyHigh] = d3.extent(plottedHistory, point => point.iv);
     const offScaleNotes = [
       { show: historyHigh > maxIv, y: margin.top - 10, text: `↑ Faint snapshots up to ${d3.format(".1%")(historyHigh)}` },
@@ -256,25 +251,20 @@ function draw() {
     const contextOpacity = props.snapshotResolution === "daily" ? 0.11 : 0.08;
     const brightness = snapshot => snapshot.ageIndex === 0 ? 1
       : snapshot.highlightLabel ? 0.4 + 0.38 * (1 - snapshot.ageIndex / oldestAge) : contextOpacity;
-    const curves = svg.append("g").attr("class", "snapshot-curves")
-      .attr("clip-path", offScaleNotes.length ? `url(#${snapshotClipId})` : null)
+    const snapshotLayer = svg.append("g").attr("class", "snapshot-curves")
+      .attr("clip-path", offScaleNotes.length ? `url(#${snapshotClipId})` : null);
+    const curves = snapshotLayer
       .selectAll("g").data(ordered, snapshot => snapshot.ts).join("g")
       .attr("class", snapshot => `snapshot-curve${snapshot.highlightLabel ? " snapshot-highlight" : ""}`)
       .attr("data-timestamp", snapshot => snapshot.ts)
-      .attr("opacity", brightness)
-      .on("mouseenter.snapshot", (event, snapshot) => showTooltip(event, [
-        `Historical ${props.view === "forward" ? "forward vol" : "IV"} snapshot: ${stamp(new Date(snapshot.ts * 1000))}`,
-        ...snapshot.points.map((point, index) => point
-          ? `${periodLabel(point.expiry)}: ${(point.iv * 100).toFixed(2)}%`
-          : `${periodLabel(expiries[index])}: unavailable`),
-      ].join("\n")))
-      .on("mouseleave.snapshot", () => hideSourceTooltip());
+      .attr("opacity", brightness);
+    const snapshotPoints = snapshot => props.view === "iv" ? snapshot.points.filter(Boolean) : snapshot.points;
     curves.append("path")
       .attr("class", "snapshot-line")
       .attr("d", snapshot => {
         // A term-structure curve joins the observations that actually exist.
         // Keep forward-interval gaps, where skipping a bucket changes meaning.
-        const points = props.view === "iv" ? snapshot.points.filter(Boolean) : snapshot.points;
+        const points = snapshotPoints(snapshot);
         const available = points.filter(Boolean);
         if (available.length === 1)
           return `M${x(available[0].expiry) - 3},${y(available[0].iv)}h6`;
@@ -282,26 +272,30 @@ function draw() {
       })
       .attr("fill", "none")
       .attr("stroke", "#ffffff")
-      .attr("stroke-width", snapshot => snapshot.ageIndex === 0 ? 1.6 : snapshot.highlightLabel ? 1.1 : 0.75);
+      .attr("stroke-width", snapshot => snapshot.ageIndex === 0 ? 1.6 : snapshot.highlightLabel ? 1.1 : 0.75)
+      .call(revealArrivals, snapshot => `snapshot:${snapshot.ts}`);
     curves.filter(snapshot => snapshot.highlightLabel)
       .selectAll("circle").data(snapshot => snapshot.points.filter(Boolean))
       .join("circle")
       .attr("cx", point => x(point.expiry))
       .attr("cy", point => y(point.iv))
       .attr("r", 2)
-      .attr("fill", "#ffffff");
+      .attr("fill", "#ffffff")
+      .call(revealArrivals, (point, node) => `snapshot-dot:${d3.select(node.parentNode).datum().ts}:${point.expiry}`);
 
-    const latestPoints = ordered.findLast(snapshot => snapshot.ageIndex === 0)?.points.filter(visibleSnapshotPoint) ?? [];
+    const latestSnapshot = ordered.findLast(snapshot => snapshot.ageIndex === 0);
+    const latestPoints = latestSnapshot?.points.filter(visibleObservation) ?? [];
     const valueOffset = Math.min(7, x.step() * 0.16);
     svg.append("g").selectAll("text").data(latestPoints).join("text")
       .attr("class", "iv-value")
       .attr("x", point => x(point.expiry) + valueOffset).attr("y", point => y(point.iv) - 16)
       .attr("text-anchor", "middle").attr("fill", "#f5f5f7").attr("font-size", IV_LABEL_SIZE)
       .attr("stroke", "#000").attr("stroke-width", 4).attr("paint-order", "stroke")
-      .text(point => d3.format(".1%")(point.iv));
+      .text(point => d3.format(".1%")(point.iv))
+      .call(revealArrivals, point => `value:${latestSnapshot.ts}:${point.expiry}`);
 
     const labels = ordered.filter(snapshot => snapshot.highlightLabel).flatMap(snapshot => {
-      const first = snapshot.points.find(visibleSnapshotPoint);
+      const first = snapshot.points.find(visibleObservation);
       return first ? [{ snapshot, x: x(first.expiry), anchorY: y(first.iv), labelY: y(first.iv) }] : [];
     }).sort((a, b) => a.anchorY - b.anchorY);
     if (labels.length) {
@@ -342,8 +336,7 @@ function draw() {
         const center = Math.max(lower, Math.min(upper, cluster.sum / cluster.items.length));
         for (const label of cluster.items) label.labelY = center + label.offset;
       }
-      text.attr("y", label => label.labelY - label.centerOffset)
-        .append("title").text(label => stamp(new Date(label.snapshot.ts * 1000)));
+      text.attr("y", label => label.labelY - label.centerOffset);
       labelLayer.selectAll("path").data(labels.filter(label => Math.abs(label.labelY - label.anchorY) > 3 || label.x - 16 > labelX))
         .join("path")
         .attr("d", label => `M${labelX + 4},${label.labelY}H${label.x - 10}L${label.x},${label.anchorY}`)
@@ -402,21 +395,25 @@ function draw() {
     const currentByExpiry = new Map(plottedCurrent.map((p) => [p.expiry, p]));
     const currentPath = expiries.map((expiry) => currentByExpiry.get(expiry));
     const pathPoints = props.view === "iv" ? currentPath.filter(Boolean) : currentPath;
-    svg
+    const liveLayer = svg.append("g");
+    liveLayer
       .append("path")
       .datum(pathPoints)
       .attr("d", line)
       .attr("fill", "none")
       .attr("stroke", "#000000")
       .attr("stroke-width", 4);
-    svg
+    liveLayer
       .append("path")
+      .attr("class", "live-curve")
       .datum(pathPoints)
       .attr("d", line)
       .attr("fill", "none")
       .attr("stroke", "#f5f5f7")
       .attr("stroke-width", 1.65);
-    const current = svg.append("g").attr("class", "current-quotes").selectAll("g").data(plottedCurrent).join("g");
+    const current = svg.append("g").attr("class", "current-quotes")
+      .selectAll("g").data(plottedCurrent).join("g")
+      .call(revealArrivals, point => `live:${point.expiry}`);
     current
       .append("circle")
       .attr("cx", (p) => x(p.expiry))
@@ -466,19 +463,47 @@ function draw() {
       .attr("fill", "#70767d")
       .attr("font-size", 11)
       .text(props.loading ? "History loading…" : "No history available");
+
+  if (plottedHistory.length) {
+    let observations;
+    const indicator = svg.append("circle")
+      .attr("data-export-omit", "").attr("pointer-events", "none")
+      .attr("r", 3.5).attr("fill", "#17191d").attr("stroke", "#f5f5f7")
+      .attr("visibility", "hidden");
+    const hideObservation = () => {
+      hoveredPoint.value = null;
+      indicator.attr("visibility", "hidden");
+    };
+    svg.on("pointermove.observation", event => {
+      if (event.target.closest(".current-quotes, .rv-line, .rv-off-scale")) return hideObservation();
+      observations ??= d3.quadtree(
+        plottedHistory.filter(visibleObservation),
+        observationX,
+        point => y(point.iv),
+      );
+      const [mx, my] = d3.pointer(event, svgRef.value);
+      const point = observations.find(mx, my, 9);
+      if (!point) return hideObservation();
+      indicator.attr("cx", observationX(point)).attr("cy", y(point.iv)).attr("visibility", "visible");
+      hoveredPoint.value = {
+        vol: d3.format(".2%")(point.iv),
+        time: stamp(new Date(point.ts * 1000)),
+        index: Number.isFinite(point.spot) && point.spot > 0 ? formatIndex(point.spot) : null,
+        left: Math.max(8, Math.min(event.clientX + 12, window.innerWidth - 220)),
+        top: Math.max(8, event.clientY + (event.clientY + 82 < window.innerHeight ? 12 : -74)),
+      };
+    }).on("pointerleave.observation", hideObservation);
+  }
 }
 onMounted(() => {
   draw();
-  document.addEventListener("keydown", dismissSourceTooltip);
   if (typeof ResizeObserver !== "undefined" && svgRef.value?.parentElement) {
     resizeObserver = new ResizeObserver(draw);
     resizeObserver.observe(svgRef.value.parentElement);
   }
 });
 onBeforeUnmount(() => {
-  clearTimeout(tooltipHideTimer);
   resizeObserver?.disconnect();
-  document.removeEventListener("keydown", dismissSourceTooltip);
 });
 watch(
   () => [
@@ -498,8 +523,8 @@ watch(
   draw,
 );
 defineExpose({
-  exportPng: ({ onBlob, onError } = {}) =>
-    exportChartToPng({
+  exportPng: ({ onBlob, onError } = {}) => {
+    return exportChartToPng({
       element: svgRef.value,
       filename: `${props.asset}-${props.sliceLabel.replaceAll(/[^a-z0-9]/gi, "-")}-term-structure-${props.view}-${props.chartStyle}${props.chartStyle === "lines" ? `-${props.snapshotResolution}` : ""}.png`,
       background: "#000000",
@@ -513,7 +538,8 @@ defineExpose({
           .querySelectorAll("[data-export-omit], title")
           .forEach((node) => node.remove());
       },
-    }),
+    });
+  },
 });
 </script>
 <template>
@@ -525,40 +551,39 @@ defineExpose({
     ></svg>
   </div>
   <Teleport to="body">
-    <div
-      v-if="tooltipVisible"
-      :id="tooltipId"
-      class="source-tooltip"
-      role="tooltip"
-      tabindex="0"
-      :style="tooltipStyle"
-      @mouseenter="keepSourceTooltip"
-      @mouseleave="hideSourceTooltip()"
-      @focusin="keepSourceTooltip"
-      @focusout="hideSourceTooltip()"
-      @keydown.esc="hideSourceTooltip(true)"
-    >{{ tooltipText }}</div>
+    <dl v-if="hoveredPoint" class="observation-tooltip" role="tooltip"
+      :style="{ left: `${hoveredPoint.left}px`, top: `${hoveredPoint.top}px` }">
+      <dt>Timestamp</dt><dd>{{ hoveredPoint.time }}</dd>
+      <dt>{{ view === 'forward' ? 'Forward vol' : 'IV' }}</dt><dd>{{ hoveredPoint.vol }}</dd>
+      <template v-if="hoveredPoint.index">
+        <dt>Index</dt><dd>{{ hoveredPoint.index }}</dd>
+      </template>
+    </dl>
   </Teleport>
 </template>
 
 <style scoped>
-.source-tooltip {
+.observation-tooltip {
   position: fixed;
-  z-index: 1000;
+  z-index: 20;
+  pointer-events: none;
   box-sizing: border-box;
-  overflow-y: auto;
-  padding: 18px 20px;
-  border: 1px solid #414751;
-  border-radius: 8px;
-  background: #15181d;
-  color: #f0f2f5;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.5);
-  font-family: "Helvetica Neue", Helvetica, -apple-system, sans-serif;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 1.65;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-  cursor: default;
+  width: 212px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #34363c;
+  border-radius: 6px;
+  background: #17191d;
+  color: #b7bac3;
+  font: 11px/1.35 "Helvetica Neue", Helvetica, sans-serif;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 10px;
+}
+.observation-tooltip dd {
+  margin: 0;
+  text-align: right;
+  color: #f5f5f7;
 }
 </style>

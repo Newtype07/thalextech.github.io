@@ -39,7 +39,6 @@ const hoverIndex = ref(null);
 const totalAreaId = `straddle-total-${useId()}`;
 const selectedRangeId = `straddle-range-${useId()}`;
 const totalValueId = `straddle-total-value-${useId()}`;
-const roiId = `straddle-roi-${useId()}`;
 const SVG_FONT_FAMILY = '"Helvetica Neue", Helvetica, -apple-system, sans-serif';
 const money = value => d3.format("$,.2f")(Math.abs(value) < 1e-7 ? 0 : value);
 const date = ts => d3.utcFormat("%d %b %y %H:%M")(new Date(ts * 1000));
@@ -56,14 +55,10 @@ const state = computed(() => {
 });
 const result = computed(() => state.value.result);
 const positionLabel = computed(() => positionSide.value === "short" ? "Short" : "Long");
-const roi = computed(() => {
+const formatRoi = marked => {
   const entryMark = Math.abs(result.value?.path[0].mark ?? 0);
-  const value = entryMark > 0 ? result.value.marked / entryMark : null;
-  return {
-    text: value === null ? "—" : d3.format(".1%")(value),
-    color: value > 0 ? "#3aaa7a" : value < 0 ? "#ca6660" : "#a9abb6",
-  };
-});
+  return entryMark > 0 ? d3.format(".1%")(marked / entryMark) : "—";
+};
 const rangeLabel = computed(() => result.value
   ? date(result.value.path[0].ts) + " - " + date(result.value.path.at(-1).ts) : "");
 const palette = d3.schemeRdBu[9];
@@ -118,7 +113,7 @@ const plot = computed(() => {
 const hovered = computed(() => {
   const point = result.value?.series[hoverIndex.value];
   if (hoverIndex.value === null || !point || !plot.value) return null;
-  return { ts: point.ts, x: plot.value.x(point.ts),
+  return { ts: point.ts, x: plot.value.x(point.ts), roi: formatRoi(point.marked),
     values: plot.value.series.map(item => ({ ...item, value: valueForSeries(item.key, point.marked, point.canonical) })) };
 });
 const hover = event => {
@@ -180,13 +175,12 @@ defineExpose({ exportPng });
         <text v-else-if="!result" :x="layout.width / 2" :y="layout.height / 2" text-anchor="middle">Select two points to see P&amp;L.</text>
         <g v-else>
           <g class="legend" role="group" aria-label="P&L composition in USD; click a component to toggle its chart line">
-            <g v-for="(item, index) in composition" :key="item.key" :data-series="item.key" :transform="'translate(' + (layout.left + (index + 0.5) * layout.span / composition.length) + ',0)'" role="button" tabindex="0" :aria-label="item.label" :aria-describedby="item.key === 'marked' ? totalValueId + ' ' + roiId : undefined" :aria-pressed="!hidden.has(item.key)" @click="toggle(item.key)" @keydown.enter.prevent="toggle(item.key)" @keydown.space.prevent="toggle(item.key)">
+            <g v-for="(item, index) in composition" :key="item.key" :data-series="item.key" :transform="'translate(' + (layout.left + (index + 0.5) * layout.span / composition.length) + ',0)'" role="button" tabindex="0" :aria-label="item.label" :aria-describedby="item.key === 'marked' ? totalValueId : undefined" :aria-pressed="!hidden.has(item.key)" @click="toggle(item.key)" @keydown.enter.prevent="toggle(item.key)" @keydown.space.prevent="toggle(item.key)">
               <title>{{ item.description }}</title>
               <g :opacity="hidden.has(item.key) ? 0.35 : 1">
                 <text x="0" y="58" text-anchor="middle" :font-size="layout.width < 560 ? 10 : PNL_AXIS_FONT_SIZE"><tspan :fill="item.color">━</tspan><tspan dx="5">{{ layout.width < 560 && item.key === 'gammaTheta' ? 'Γ − Θ' : item.label }}</tspan></text>
               </g>
               <text :id="item.key === 'marked' ? totalValueId : undefined" class="composition-value" x="0" y="77" text-anchor="middle" fill="#a9abb6" :font-size="PNL_AXIS_FONT_SIZE">{{ money(item.value) }}</text>
-              <text v-if="item.key === 'marked'" :id="roiId" class="composition-roi" x="0" y="95" text-anchor="middle">ROI <tspan :fill="roi.color">{{ roi.text }}</tspan></text>
             </g>
           </g>
           <g v-for="tick in plot.yTicks" :key="tick.y">
@@ -207,6 +201,7 @@ defineExpose({ exportPng });
       </svg>
       <div v-if="hovered && !loading" class="tooltip" :class="{ 'tooltip--left': hovered.x > layout.width / 2 }">
         <div class="tooltip-date">{{ date(hovered.ts) }} UTC</div>
+        <div class="tooltip-value"><span>ROI</span><span>{{ hovered.roi }}</span></div>
         <div v-for="item in hovered.values" :key="item.key" class="tooltip-value"><span :style="{ color: item.color }">{{ item.label }}</span><span>{{ money(item.value) }}</span></div>
       </div>
     </div>
@@ -222,7 +217,7 @@ defineExpose({ exportPng });
 .position-toggle [role="button"] { outline: none; }
 .position-toggle [role="button"]:hover text { fill: #ffffff; }
 .position-toggle [role="button"]:focus-visible .position-toggle-target { stroke: #a8c7fa; stroke-width: 2; }
-.composition-value, .composition-roi { font-variant-numeric: tabular-nums; }
+.composition-value { font-variant-numeric: tabular-nums; }
 .error { margin: 0; color: #a9abb6; font-size: 12px; line-height: 1.5; }
 .tooltip { position: absolute; top: 20%; right: 12px; min-width: 145px; padding: 9px 11px; border: 1px solid #2e3040; border-radius: 6px; background: rgba(0, 0, 0, 0.9); pointer-events: none; font-size: 11px; line-height: 1.6; }
 .tooltip--left { right: auto; left: 74px; }

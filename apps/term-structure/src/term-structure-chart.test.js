@@ -10,6 +10,8 @@ import { buildTermSnapshots } from "./term-snapshots.js";
 test("term structure renders historical snapshot stages and time-scaled expiry trails", async () => {
   const directory = await mkdtemp(fileURLToPath(new URL("../.chart-test-", import.meta.url)));
   const window = new Window({ url: "http://localhost/" });
+  let reducedMotion = true;
+  window.matchMedia = () => ({ matches: reducedMotion });
   // Deliberately tall text bounds ensure spacing uses measurement, not just
   // the nominal font size (fonts and export renderers can differ).
   Object.defineProperty(window.SVGGraphicsElement.prototype, "getBBox", {
@@ -38,7 +40,7 @@ test("term structure renders historical snapshot stages and time-scaled expiry t
     // must connect in IV and stay a gap in forward vol.
     const history = Array.from({ length: 29 }, (_, day) => [
       { ts: end - day * 86400, expiry: expiries[0], iv: 0.5 },
-      { ts: end - day * 86400, expiry: expiries[2], iv: 0.55 + day / 1000 },
+      { ts: end - day * 86400, expiry: expiries[2], iv: 0.55 + day / 1000, ...(day === 0 ? { spot: 89234.5 } : {}) },
     ]).flat();
     const state = reactive({
       current: [], expiries, history, asOf: end, chartStyle: "lines", view: "iv", asset: "BTC",
@@ -56,6 +58,26 @@ test("term structure renders historical snapshot stages and time-scaled expiry t
     assert.equal(curves().at(-1).getAttribute("data-timestamp"), String(end));
     assert.equal(curves().at(-1).getAttribute("opacity"), "1");
     assert.ok(Number(curves()[0].getAttribute("opacity")) < 0.1);
+    const tooltip = () => window.document.querySelector('[role="tooltip"]');
+    const observationSvg = root.querySelector("svg");
+    Object.defineProperties(observationSvg, {
+      createSVGPoint: { value: undefined },
+      clientLeft: { value: 0 },
+      clientTop: { value: 0 },
+    });
+    const pointer = (x, y) => observationSvg.dispatchEvent(
+      new window.MouseEvent("pointermove", { clientX: x, clientY: y }),
+    );
+    const hoverDot = dot => pointer(Number(dot.getAttribute("cx")), Number(dot.getAttribute("cy")));
+    const latestSnapshotDot = curves().at(-1).querySelector("circle:last-child");
+    hoverDot(latestSnapshotDot);
+    await nextTick();
+    const tooltipCells = () => [...tooltip().children].map(node => node.textContent);
+    assert.deepEqual(tooltipCells(), ["Timestamp", "15 Jan 2027 08:00 UTC", "IV", "55.00%", "Index", "$89,234.50"]);
+    pointer(1, 1);
+    await nextTick();
+    assert.equal(tooltip(), null, "the label only appears near a plotted observation");
+    assert.equal(root.querySelector("svg title"), null, "Lines has no duplicate native hover tooltip");
     assert.deepEqual(labels().map(label => label.firstChild.textContent).sort(), ["1d ago", "1w ago", "2w ago", "4w ago", "today"]);
     const ys = labels().map(label => Number(label.getAttribute("y"))).sort((a, b) => a - b);
     const axisLabel = root.querySelector(".expiry-ticks text");
@@ -142,6 +164,16 @@ test("term structure renders historical snapshot stages and time-scaled expiry t
       assert.equal(value(trail.at(-1), "fill-opacity"), 0.8, "recent observations remain softer than live markers");
     }
     const latestFar = dots.at(-1);
+    hoverDot(latestFar);
+    await nextTick();
+    assert.deepEqual(tooltipCells(), ["Timestamp", "15 Jan 2027 08:00 UTC", "Forward vol", "55.00%", "Index", "$89,234.50"]);
+    const firstPast = dots[0];
+    hoverDot(firstPast);
+    await nextTick();
+    assert.doesNotMatch(tooltip().textContent, /Index/, "observations without an index price omit the row");
+    root.querySelector("svg").dispatchEvent(new window.MouseEvent("pointerleave"));
+    await nextTick();
+    assert.equal(tooltip(), null);
     assert.equal(latestFar.getAttribute("cx"), root.querySelector(".current-quotes circle").getAttribute("cx"),
       "observations at the chart reference time share the live expiry position");
     assert.ok(value(dots[1], "cx") > value(dots.at(-2), "cx"), "a trail stays right of the preceding expiry");
@@ -234,6 +266,72 @@ test("term structure renders historical snapshot stages and time-scaled expiry t
     assert.equal(root.querySelectorAll(".current-quotes title").length, expectedDates.length, "every quote retains its details");
     assert.ok(Number(root.querySelector("svg").getAttribute("viewBox").split(" ")[2]) > 390,
       "the chart scrolls horizontally to leave room for every expiry");
+
+    let now = 0;
+    Object.defineProperty(window.performance, "now", { value: () => now });
+    const fades = new WeakMap();
+    window.Element.prototype.animate = function(keyframes, duration) {
+      fades.set(this, { keyframes, duration });
+    };
+    const arrival = { keyframes: [{ opacity: 0.4 }, { opacity: 1 }], duration: 300 };
+    const fullChain = state.current;
+    state.current = fullChain.slice(0, 3);
+    await nextTick();
+    const livePath = () => root.querySelector(".live-curve").getAttribute("d");
+    const previousLivePath = livePath();
+    reducedMotion = false;
+    state.current = state.current.map((point, index) => index === 1 ? { ...point, iv: 0.65 } : point);
+    await nextTick();
+    assert.notEqual(livePath(), previousLivePath, "existing live points update immediately");
+    const liveQuotes = () => [...root.querySelectorAll(".current-quotes > g")];
+    assert.ok(liveQuotes().every(node => !fades.has(node)), "existing live points stay fully visible");
+
+    state.current = [...state.current, fullChain[3]];
+    await nextTick();
+    assert.deepEqual(fades.get(liveQuotes().at(-1)), arrival, "a new live point fades in");
+    assert.equal(root.querySelectorAll(".live-curve").length, 1, "there is one live curve during arrivals");
+    now += 50;
+    state.current = [...state.current, fullChain[4]];
+    await nextTick();
+    assert.equal(fades.get(liveQuotes()[3]).duration, 250, "the first arrival retains its deadline");
+    assert.deepEqual(fades.get(liveQuotes()[4]), arrival, "the next arrival gets its own fade");
+    now += 300;
+    state.loading = true;
+    await nextTick();
+    assert.ok(liveQuotes().every(node => !fades.has(node)), "a redraw does not replay completed fades");
+
+    reducedMotion = true;
+    state.history = [{ expiry: state.expiries[0], ts: state.asOf - 7200, iv: 0.53 }];
+    await nextTick();
+    reducedMotion = false;
+    state.history = [...state.history, { expiry: state.expiries[0], ts: state.asOf - 3600, iv: 0.54 }];
+    await nextTick();
+    const [existingTrailDot, newTrailDot] = root.querySelectorAll(".history-trails circle");
+    assert.equal(fades.get(existingTrailDot), undefined, "existing Scatter history stays visible");
+    assert.deepEqual(fades.get(newTrailDot), arrival, "new Scatter history fades in");
+
+    reducedMotion = true;
+    state.chartStyle = "lines";
+    state.snapshots = [{ ts: state.asOf, ageIndex: 0, highlightLabel: "today", points: state.current.slice(0, 3) }];
+    await nextTick();
+    const previousSnapshotPath = path();
+    reducedMotion = false;
+    state.snapshots = [{ ...state.snapshots[0], points: state.current }];
+    await nextTick();
+    const latestCurve = curves().at(-1);
+    const snapshotDots = [...latestCurve.querySelectorAll("circle")];
+    assert.notEqual(path(), previousSnapshotPath, "the existing snapshot curve updates immediately");
+    assert.equal(fades.get(latestCurve.querySelector("path")), undefined);
+    assert.ok(snapshotDots.slice(0, 3).every(node => !fades.has(node)), "existing snapshot points stay fully visible");
+    assert.deepEqual(fades.get(snapshotDots.at(-1)), arrival, "new points in an existing snapshot fade in");
+
+    state.snapshots = [...state.snapshots, { ts: state.asOf - 3600, ageIndex: 1, points: state.current }];
+    await nextTick();
+    assert.deepEqual(fades.get(curves()[0].querySelector("path")), arrival, "new snapshot curves fade in");
+    reducedMotion = true;
+    state.snapshots = [...state.snapshots, { ts: state.asOf - 7200, ageIndex: 2, points: state.current }];
+    await nextTick();
+    assert.ok(curves().every(curve => !fades.has(curve.querySelector("path"))), "reduced motion skips new snapshot fades");
   } finally {
     app?.unmount();
     window.happyDOM.abort();
