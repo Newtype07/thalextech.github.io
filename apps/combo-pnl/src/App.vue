@@ -343,24 +343,81 @@ const pickNearestStrike = (strikes, targetPrice) => {
   return chosenStrike;
 };
 
+const isEmbedded = typeof window !== "undefined" && window.self !== window.top;
+
+// The app URL deliberately uses the same query-string structure as Thalex' trade URL.
+const buildPositionQuery = () => {
+  const legs = selectedLegInstruments.value;
+  if (!legs.length) return "";
+
+  const firstLeg = legs[0];
+  const params = [
+    `underlying=${encodeURIComponent(firstLeg.underlying)}`,
+    `expiration=${encodeURIComponent(firstLeg.expiryDate)}`,
+  ];
+  legs.forEach(({ instrumentName, signedQty }, index) => {
+    params.push(`instruments[${index}][0]=${encodeURIComponent(instrumentName)}`);
+    params.push(`instruments[${index}][1]=${encodeURIComponent(signedQty)}`);
+  });
+  return params.join("&");
+};
+
+const updatePositionQuery = () => {
+  if (typeof window === "undefined") return;
+  const query = buildPositionQuery();
+  const nextUrl = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`;
+  window.history.replaceState(window.history.state, "", nextUrl);
+};
+
+const applyPositionFromQuery = () => {
+  const params = new URLSearchParams(window.location.search);
+  const queryUnderlying = params.get("underlying");
+  const queryExpiration = params.get("expiration");
+  const requestedLegs = [];
+
+  for (let index = 0; ; index += 1) {
+    const instrumentName = params.get(`instruments[${index}][0]`);
+    const signedQtyValue = params.get(`instruments[${index}][1]`);
+    if (instrumentName === null || signedQtyValue === null) break;
+
+    const instrument = parsedOptionInstruments.value.find(
+        (item) => item.instrument_name === instrumentName,
+    );
+    const signedQty = Number(signedQtyValue);
+    if (!instrument || !Number.isFinite(signedQty) || signedQty === 0) continue;
+    if (queryUnderlying && instrument.underlying !== queryUnderlying) continue;
+    if (queryExpiration && instrument.expiry_date !== queryExpiration) continue;
+
+    requestedLegs.push({
+      id: newLegId(),
+      kind: "option",
+      side: signedQty < 0 ? "sell" : "buy",
+      qty: Math.abs(signedQty),
+      optionType: instrument.option_type_normalized,
+      strike: instrument.strike,
+      premium: 0,
+      expiry: formatExpiryFromTs(instrument.expiration_ts),
+    });
+  }
+
+  if (requestedLegs.length) positionLegs.value = requestedLegs;
+  return requestedLegs.length > 0;
+};
+
+let applyingUrlPosition = false;
+
+const handleThalexClick = () => {
+  if (!isEmbedded) return;
+
+  window.parent.postMessage(
+      { selectedLegInstruments: selectedLegInstruments.value },
+      "*",
+  );
+};
+
 const thalexUrl = computed(() => {
-  if (selectedLegInstruments.value.length === 0) {
-    return undefined;
-  }
-
-  let url = "https://thalex.com/exchange/options";
-
-  for (let i = 0; i < selectedLegInstruments.value.length; i++) {
-    const { signedQty, instrumentName, underlying, expiryDate } = selectedLegInstruments.value[i];
-
-    if (i === 0) {
-      url += `?underlying=${underlying}&expiration=${expiryDate}`;
-    }
-
-    url += `&instruments[${i}][0]=${instrumentName}&instruments[${i}][1]=${signedQty}`;
-  }
-
-  return url;
+  const query = buildPositionQuery();
+  return query ? `https://thalex.com/exchange/options?${query}` : undefined;
 });
 
 const seedDefaultLegs = () => {
@@ -933,7 +990,10 @@ const scheduleLoad = () => {
   }, LOAD_DEBOUNCE_MS);
 };
 
-watch(positionLegs, scheduleLoad, { deep: true });
+watch(positionLegs, () => {
+  scheduleLoad();
+  if (!applyingUrlPosition) updatePositionQuery();
+}, { deep: true });
 watch(maxPointsPerFetch, () => {
   chartRangeTs.value = null;
   chartAnchorTs.value = null;
@@ -998,9 +1058,19 @@ onMounted(async () => {
   document.addEventListener("pointerdown", closeHistorySettings);
   ui.loading = true;
   try {
+    const initialParams = new URLSearchParams(window.location.search);
+    const initialUnderlying = initialParams.get("underlying");
+    if (UNDERLYING_OPTIONS.some((option) => option.value === initialUnderlying)) {
+      underlying.value = initialUnderlying;
+    }
+
     await loadInstrumentChoices();
+    await nextTick();
+    applyingUrlPosition = true;
+    const restoredFromUrl = applyPositionFromQuery();
+    applyingUrlPosition = false;
     await loadInitialAnchoredIndexSnapshot();
-    seedDefaultLegs();
+    if (!restoredFromUrl) seedDefaultLegs();
     // Let the leg watcher schedule before clearing its redundant initial load.
     await nextTick();
     if (loadTimer) {
@@ -1009,6 +1079,7 @@ onMounted(async () => {
     }
     await loadSeries();
   } catch (error) {
+    applyingUrlPosition = false;
     ui.error = error instanceof Error ? error.message : String(error);
   } finally {
     ui.loading = false;
@@ -1024,179 +1095,193 @@ onUnmounted(() => {
 
 <template>
   <div class="settings-workspace combo-workspace">
-  <div class="appRoot">
-    <header class="comboHeader">
-      <PositionEditorDropdown class="comboPosition" :summary="instrumentSummary">
-        <PositionBuilder
-          v-model:legs="positionLegs"
-          :spot="spot"
-          :vol="DEFAULT_VOL"
-          :T="DEFAULT_T"
-          :instruments="instruments"
-          :ticker-by-instrument="tickerByInstrument"
-          :index-name="activeIndexName"
-          :show-combination-title="false"
-          :index-price="indexDisplay?.price ?? null"
-          :index-fetched-at="indexDisplay?.fetchedAt ?? null"
-        />
-      </PositionEditorDropdown>
-      <div class="primaryControls">
-        <div class="toolbar-asset-switch" role="group" aria-label="Underlying">
-          <button
-            v-for="opt in UNDERLYING_OPTIONS"
-            :key="opt.value"
-            type="button"
-            class="toolbarOption"
-            :class="{ active: underlying === opt.value }"
-            :aria-pressed="underlying === opt.value"
-            :disabled="ui.loading && underlying !== opt.value"
-            @click="switchUnderlying(opt.value)"
-          >
-            {{ opt.label }}
-          </button>
-        </div>
-        <div class="chartControls">
-          <button
-            class="toolbarTrigger"
-            type="button"
-            aria-label="Delta hedge"
-            :aria-pressed="hedgePolicy.enabled"
-            @click="hedgePolicy = { ...hedgePolicy, enabled: !hedgePolicy.enabled }"
-          >
-            <span class="pillLabel">Delta hedge</span>
-            <span class="hedgeState">{{ hedgePolicy.enabled ? "On" : "Off" }}</span>
-            <span class="historyLoadingDots" :class="{ 'is-loading': ui.loading }" aria-hidden="true">
+    <div class="appRoot">
+      <header class="comboHeader">
+        <PositionEditorDropdown class="comboPosition" :summary="instrumentSummary">
+          <PositionBuilder
+              v-model:legs="positionLegs"
+              :spot="spot"
+              :vol="DEFAULT_VOL"
+              :T="DEFAULT_T"
+              :instruments="instruments"
+              :ticker-by-instrument="tickerByInstrument"
+              :index-name="activeIndexName"
+              :show-combination-title="false"
+              :index-price="indexDisplay?.price ?? null"
+              :index-fetched-at="indexDisplay?.fetchedAt ?? null"
+          />
+        </PositionEditorDropdown>
+        <div class="primaryControls">
+          <div class="toolbar-asset-switch" role="group" aria-label="Underlying">
+            <button
+                v-for="opt in UNDERLYING_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="toolbarOption"
+                :class="{ active: underlying === opt.value }"
+                :aria-pressed="underlying === opt.value"
+                :disabled="ui.loading && underlying !== opt.value"
+                @click="switchUnderlying(opt.value)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+          <div class="chartControls">
+            <button
+                class="toolbarTrigger"
+                type="button"
+                aria-label="Delta hedge"
+                :aria-pressed="hedgePolicy.enabled"
+                @click="hedgePolicy = { ...hedgePolicy, enabled: !hedgePolicy.enabled }"
+            >
+              <span class="pillLabel">Delta hedge</span>
+              <span class="hedgeState">{{ hedgePolicy.enabled ? "On" : "Off" }}</span>
+              <span class="historyLoadingDots" :class="{ 'is-loading': ui.loading }" aria-hidden="true">
               <span></span><span></span><span></span>
             </span>
-          </button>
-          <span class="historyLoadingStatus" role="status">
+            </button>
+            <span class="historyLoadingStatus" role="status">
             {{ ui.loading ? (hedgePolicy.enabled && !hedgeReady ? "Loading hedge history" : "Loading mark history") : "" }}
           </span>
-          <SettingsSidePanel target="#combo-settings-dock" title="Hedge settings">
-            <template #header-actions>
-              <DeltaHedgeToggle :model-value="hedgePolicy.enabled" @update:model-value="hedgePolicy = { ...hedgePolicy, enabled: $event }" />
-            </template>
-            <DeltaHedgeControls v-model="hedgePolicy" :asset="underlying.slice(0, 3)" :observation-seconds="HEDGE_OBSERVATION_SECONDS" :show-toggle="false">
-              <section v-if="hedgePolicy.enabled && hedgeSummary" class="hedge-run-summary" aria-label="Selected trade hedge results">
-                <dl class="hedge-pnl-breakdown">
-                  <div><dt>Option P&amp;L</dt><dd>{{ pnlMoney(hedgeSummary.optionPnl) }}</dd></div>
-                  <div><dt>Hedge P&amp;L · after execution costs</dt><dd>{{ pnlMoney(hedgeSummary.hedgePnl) }}</dd></div>
-                  <div class="hedge-pnl-total"><dt>Total P&amp;L</dt><dd>{{ pnlMoney(hedgeSummary.totalPnl) }}</dd></div>
-                </dl>
-                <p>{{ hedgeSummary.triggers.period }} hedges triggered by period · {{ hedgeSummary.triggers.tolerance }} by tolerance.</p>
-                <p>Modeled execution costs: {{ costMoney(hedgeSummary.executionCosts) }}.</p>
-              </section>
-              <template #explanation>
-                <div v-if="hedgePolicy.enabled && hedgeSummary" class="hedge-run-explanation">
-                  <p>Hedge trading P&amp;L before costs: {{ pnlMoney(hedgeSummary.grossHedgePnl) }}.
-                    Modeled execution costs: {{ costMoney(hedgeSummary.executionCosts) }}. Exchange trading fees are not separately itemized.</p>
-                  <p>Entry: {{ hedgeSummary.triggers.entry }} · Exit: {{ hedgeSummary.triggers.exit }}<template v-if="hedgeSummary.triggers.other"> · Other: {{ hedgeSummary.triggers.other }}</template> · {{ hedgeSummary.fills }} fills in total.</p>
-                  <p>For the selected trade window. Total P&amp;L = option P&amp;L + hedge P&amp;L after execution costs.
-                    Option P&amp;L is mark-to-mark; option execution costs, funding and basis are excluded.
-                    Chart {{ activeResolutionLabel }}; hedging stays on the one-minute replay.</p>
-                </div>
+            <SettingsSidePanel target="#combo-settings-dock" title="Hedge settings">
+              <template #header-actions>
+                <DeltaHedgeToggle :model-value="hedgePolicy.enabled" @update:model-value="hedgePolicy = { ...hedgePolicy, enabled: $event }" />
               </template>
-              <p v-if="hedgePolicy.enabled && hedgeHistoryGaps" class="hedge-run-summary" role="status">
-                {{ hedgeHistoryGaps }} gaps or missing risk observations. The threshold timer restarts after each gap; missing prices or risk are not interpolated.
-              </p>
-            </DeltaHedgeControls>
-          </SettingsSidePanel>
-        </div>
-      </div>
-      <div class="headerActions">
-        <ScreenshotActions
-          toolbar
-          :disabled="ui.loading || !comboSeries.length || !chartRef"
-          :save="handleSavePng"
-          :copy="handleCopyImage"
-        />
-        <a v-if="thalexUrl" :href="thalexUrl" class="tradeThalexButton" target="_blank" rel="noopener">
-          Trade on Thalex
-        </a>
-      </div>
-    </header>
-    <p v-if="hedgeError" class="error" role="alert">{{ hedgeError }}</p>
-    <p v-if="!ui.loading && ui.error" class="error" role="alert">{{ ui.error }}</p>
-
-    <IndexMarkComboChart
-      ref="chartRef"
-      :index-data="indexSeries"
-      :observation-data="sourceIndexSeries"
-      :time-range-ts="chartRangeTs"
-      :combo-data="comboSeries"
-      :hedge-trades="hedgeTrades"
-      :hedge-enabled="hedgePolicy.enabled"
-      :hedge-ready="hedgeReady"
-      :option-instrument-name="activeIndexName"
-      :loading="ui.loading"
-      v-model:lower-mode="chartLowerMode"
-      :show-higher-order-greeks="ui.showHigherOrderGreeks"
-      @update:time-anchor-ts="chartAnchorTs = $event"
-      @update:time-range-ts="chartRangeTs = $event"
-    >
-      <template #index-controls>
-        <div class="indexControls" role="group" aria-label="Index chart controls">
-          <div ref="historySettings" class="settingsWrap" @keydown.esc.stop="dismissHistorySettings">
-            <button
-              class="toolbarTrigger"
-              type="button"
-              :aria-expanded="historySettingsOpen"
-              :aria-controls="historySettingsOpen ? 'combo-history-settings' : undefined"
-              @click="historySettingsOpen = !historySettingsOpen"
-            >
-              <span class="pillLabel">History</span>
-              <span>{{ historyLabel }}</span>
-            </button>
-            <div v-if="historySettingsOpen" id="combo-history-settings" class="toolbarChoices settingsDropdown">
-              <div class="inst-choices historyPresets" role="group" aria-label="History presets">
-                <button
-                  v-for="preset in HISTORY_PRESETS"
-                  :key="preset.label"
-                  type="button"
-                  class="inst-choice"
-                  :class="{ active: maxPointsPerFetch === preset.points }"
-                  :aria-pressed="maxPointsPerFetch === preset.points"
-                  @click="selectHistoryPoints(preset.points)"
-                >{{ preset.label }}</button>
-              </div>
-              <label class="settingsHint" for="combo-history-window">
-                <span>Custom window</span>
-                <output for="combo-history-window">{{ Number(historyDays.toFixed(1)) }} days</output>
-              </label>
-              <input
-                id="combo-history-window"
-                :value="maxPointsPerFetch"
-                class="settingsSlider"
-                type="range"
-                :min="MIN_POINTS_PER_FETCH"
-                :max="MAX_POINTS_PER_FETCH"
-                :aria-valuetext="`${Number(historyDays.toFixed(1))} days`"
-                @input="selectHistoryPoints(Number($event.target.value))"
-              />
-            </div>
+              <DeltaHedgeControls v-model="hedgePolicy" :asset="underlying.slice(0, 3)" :observation-seconds="HEDGE_OBSERVATION_SECONDS" :show-toggle="false">
+                <section v-if="hedgePolicy.enabled && hedgeSummary" class="hedge-run-summary" aria-label="Selected trade hedge results">
+                  <dl class="hedge-pnl-breakdown">
+                    <div><dt>Option P&amp;L</dt><dd>{{ pnlMoney(hedgeSummary.optionPnl) }}</dd></div>
+                    <div><dt>Hedge P&amp;L · after execution costs</dt><dd>{{ pnlMoney(hedgeSummary.hedgePnl) }}</dd></div>
+                    <div class="hedge-pnl-total"><dt>Total P&amp;L</dt><dd>{{ pnlMoney(hedgeSummary.totalPnl) }}</dd></div>
+                  </dl>
+                  <p>{{ hedgeSummary.triggers.period }} hedges triggered by period · {{ hedgeSummary.triggers.tolerance }} by tolerance.</p>
+                  <p>Modeled execution costs: {{ costMoney(hedgeSummary.executionCosts) }}.</p>
+                </section>
+                <template #explanation>
+                  <div v-if="hedgePolicy.enabled && hedgeSummary" class="hedge-run-explanation">
+                    <p>Hedge trading P&amp;L before costs: {{ pnlMoney(hedgeSummary.grossHedgePnl) }}.
+                      Modeled execution costs: {{ costMoney(hedgeSummary.executionCosts) }}. Exchange trading fees are not separately itemized.</p>
+                    <p>Entry: {{ hedgeSummary.triggers.entry }} · Exit: {{ hedgeSummary.triggers.exit }}<template v-if="hedgeSummary.triggers.other"> · Other: {{ hedgeSummary.triggers.other }}</template> · {{ hedgeSummary.fills }} fills in total.</p>
+                    <p>For the selected trade window. Total P&amp;L = option P&amp;L + hedge P&amp;L after execution costs.
+                      Option P&amp;L is mark-to-mark; option execution costs, funding and basis are excluded.
+                      Chart {{ activeResolutionLabel }}; hedging stays on the one-minute replay.</p>
+                  </div>
+                </template>
+                <p v-if="hedgePolicy.enabled && hedgeHistoryGaps" class="hedge-run-summary" role="status">
+                  {{ hedgeHistoryGaps }} gaps or missing risk observations. The threshold timer restarts after each gap; missing prices or risk are not interpolated.
+                </p>
+              </DeltaHedgeControls>
+            </SettingsSidePanel>
           </div>
-          <StyledSelectMenu
-            id="combo-resolution"
-            v-model="ui.resolutionKey"
-            label="Resolution"
-            :options="resolutionOptions"
-            toolbar
-          />
         </div>
-      </template>
-      <template #lower-controls>
-        <button
-          v-if="chartLowerMode === 'greeks'"
-          class="toolbarTrigger higherGreeks"
-          type="button"
-          aria-label="Show higher-order Greeks"
-          :aria-pressed="ui.showHigherOrderGreeks"
-          @click="ui.showHigherOrderGreeks = !ui.showHigherOrderGreeks"
-        >Higher order</button>
-      </template>
-    </IndexMarkComboChart>
-  </div>
-  <div id="combo-settings-dock" class="settings-dock"></div>
+        <div class="headerActions">
+          <ScreenshotActions
+              toolbar
+              :disabled="ui.loading || !comboSeries.length || !chartRef"
+              :save="handleSavePng"
+              :copy="handleCopyImage"
+          />
+          <button
+              v-if="thalexUrl && isEmbedded"
+              type="button"
+              class="tradeThalexButton"
+              @click="handleThalexClick"
+          >
+            Trade on Thalex
+          </button>
+          <a
+              v-else-if="thalexUrl"
+              :href="thalexUrl"
+              class="tradeThalexButton"
+              target="_blank"
+              rel="noopener"
+          >
+            Trade on Thalex
+          </a>
+        </div>
+      </header>
+      <p v-if="hedgeError" class="error" role="alert">{{ hedgeError }}</p>
+      <p v-if="!ui.loading && ui.error" class="error" role="alert">{{ ui.error }}</p>
+
+      <IndexMarkComboChart
+          ref="chartRef"
+          :index-data="indexSeries"
+          :observation-data="sourceIndexSeries"
+          :time-range-ts="chartRangeTs"
+          :combo-data="comboSeries"
+          :hedge-trades="hedgeTrades"
+          :hedge-enabled="hedgePolicy.enabled"
+          :hedge-ready="hedgeReady"
+          :option-instrument-name="activeIndexName"
+          :loading="ui.loading"
+          v-model:lower-mode="chartLowerMode"
+          :show-higher-order-greeks="ui.showHigherOrderGreeks"
+          @update:time-anchor-ts="chartAnchorTs = $event"
+          @update:time-range-ts="chartRangeTs = $event"
+      >
+        <template #index-controls>
+          <div class="indexControls" role="group" aria-label="Index chart controls">
+            <div ref="historySettings" class="settingsWrap" @keydown.esc.stop="dismissHistorySettings">
+              <button
+                  class="toolbarTrigger"
+                  type="button"
+                  :aria-expanded="historySettingsOpen"
+                  :aria-controls="historySettingsOpen ? 'combo-history-settings' : undefined"
+                  @click="historySettingsOpen = !historySettingsOpen"
+              >
+                <span class="pillLabel">History</span>
+                <span>{{ historyLabel }}</span>
+              </button>
+              <div v-if="historySettingsOpen" id="combo-history-settings" class="toolbarChoices settingsDropdown">
+                <div class="inst-choices historyPresets" role="group" aria-label="History presets">
+                  <button
+                      v-for="preset in HISTORY_PRESETS"
+                      :key="preset.label"
+                      type="button"
+                      class="inst-choice"
+                      :class="{ active: maxPointsPerFetch === preset.points }"
+                      :aria-pressed="maxPointsPerFetch === preset.points"
+                      @click="selectHistoryPoints(preset.points)"
+                  >{{ preset.label }}</button>
+                </div>
+                <label class="settingsHint" for="combo-history-window">
+                  <span>Custom window</span>
+                  <output for="combo-history-window">{{ Number(historyDays.toFixed(1)) }} days</output>
+                </label>
+                <input
+                    id="combo-history-window"
+                    :value="maxPointsPerFetch"
+                    class="settingsSlider"
+                    type="range"
+                    :min="MIN_POINTS_PER_FETCH"
+                    :max="MAX_POINTS_PER_FETCH"
+                    :aria-valuetext="`${Number(historyDays.toFixed(1))} days`"
+                    @input="selectHistoryPoints(Number($event.target.value))"
+                />
+              </div>
+            </div>
+            <StyledSelectMenu
+                id="combo-resolution"
+                v-model="ui.resolutionKey"
+                label="Resolution"
+                :options="resolutionOptions"
+                toolbar
+            />
+          </div>
+        </template>
+        <template #lower-controls>
+          <button
+              v-if="chartLowerMode === 'greeks'"
+              class="toolbarTrigger higherGreeks"
+              type="button"
+              aria-label="Show higher-order Greeks"
+              :aria-pressed="ui.showHigherOrderGreeks"
+              @click="ui.showHigherOrderGreeks = !ui.showHigherOrderGreeks"
+          >Higher order</button>
+        </template>
+      </IndexMarkComboChart>
+    </div>
+    <div id="combo-settings-dock" class="settings-dock"></div>
   </div>
 </template>
 
