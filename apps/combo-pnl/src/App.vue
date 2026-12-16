@@ -407,10 +407,20 @@ const applyPositionFromQuery = () => {
 let applyingUrlPosition = false;
 
 const handleThalexClick = () => {
-  if (!isEmbedded) return;
+  if (!isEmbedded || selectedLegInstruments.value.length <= 0) return;
 
-  const query = buildPositionQuery();
-  window.parent.postMessage({ query, }, "*" );
+  const firstLeg = selectedLegInstruments.value[0]
+  const legs = [];
+
+  for (let i = 0; i < selectedLegInstruments.value.length; i++) {
+    const leg = selectedLegInstruments.value[i];
+    legs.push({ instrument_name: leg.instrument_name, quantity: leg.signedQty });
+  }
+
+  window.parent.postMessage(
+      { underlying: firstLeg.underlying, expiration: firstLeg.expiryDate, legs },
+      "*"
+  );
 };
 
 const thalexUrl = computed(() => {
