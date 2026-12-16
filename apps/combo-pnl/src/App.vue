@@ -407,14 +407,14 @@ const applyPositionFromQuery = () => {
 let applyingUrlPosition = false;
 
 const handleThalexClick = () => {
-  if (!isEmbedded || selectedLegInstruments.value.length <= 0) return;
+  if (!isEmbedded || !selectedLegInstruments.value.length) return;
 
   const firstLeg = selectedLegInstruments.value[0]
   const legs = [];
 
   for (let i = 0; i < selectedLegInstruments.value.length; i++) {
     const leg = selectedLegInstruments.value[i];
-    legs.push({ instrument_name: leg.instrument_name, quantity: leg.signedQty });
+    legs.push({ instrument_name: leg.instrumentName, quantity: leg.signedQty });
   }
 
   window.parent.postMessage(
