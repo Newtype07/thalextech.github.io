@@ -409,10 +409,8 @@ let applyingUrlPosition = false;
 const handleThalexClick = () => {
   if (!isEmbedded) return;
 
-  window.parent.postMessage(
-      { selectedLegInstruments: selectedLegInstruments.value },
-      "*",
-  );
+  const query = buildPositionQuery();
+  window.parent.postMessage({ query, }, "*" );
 };
 
 const thalexUrl = computed(() => {
