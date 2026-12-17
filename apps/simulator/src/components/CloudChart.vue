@@ -2088,8 +2088,8 @@ const updateDynamicScene = (
   const coneHitSlop = 12;
   const driftHitSlop = 10;
 
-  let activeMu = clamp(props.params.mu, minMu, maxMu);
-  let activeVol = clamp(props.params.vol, minVol, maxVol);
+  let activeMu = props.params.mu;
+  let activeVol = props.params.vol;
 
   const muConeArea = d3
     .area<{ t: number; lower: number; upper: number }>()
@@ -2283,8 +2283,6 @@ const updateDynamicScene = (
   };
 
   if (Number.isFinite(props.params.mu)) {
-    activeMu = clamp(props.params.mu, minMu, maxMu);
-    activeVol = clamp(props.params.vol, minVol, maxVol);
     drawMuGuide(activeMu, activeVol);
   }
 

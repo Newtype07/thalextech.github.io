@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Simulator · BTC daily replay</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div id="contract"></div>
+      <div class="date">
+        <button id="prev" aria-label="Previous session" title="Previous session (←)">‹</button>
+        <button id="choose" aria-label="Choose session"></button>
+        <input type="date" id="day" aria-label="Session date">
+        <button id="next" aria-label="Next session" title="Next session (→)">›</button>
+      </div>
+      <div class="links"><button id="record">Track record</button><button id="method">Method</button></div>
+    </header>
+    <section id="answer" aria-live="polite"></section>
+    <div id="stage">
+      <canvas tabindex="0" aria-label="Historical replay"></canvas>
+      <div id="tip" hidden></div>
+    </div>
+    <footer><span id="note"></span><div id="actions"></div></footer>
+  </main>
+  <dialog><div class="dialogHead">Daily straddle replay<button id="close" aria-label="Close">×</button></div>
+    <p>These are paper decisions on archived Thalex marks. The rule lost money in this sample. Its purpose here is to test how a simulator can narrow a decision.</p>
+    <h3>One contract</h3>
+    <p>At 08:00 UTC take the nearest listed BTC strike with a call and a put expiring in 24 hours. Both legs are one BTC. Use the last completed hourly close and hedge delta hourly, including the opening hedge and final unwind.</p>
+    <h3>Two samples</h3>
+    <p>What if the last 30 complete sessions repeat? What happened in the 30 closest starts from the 335 complete sessions before them? Each group has equal weights within it. They must agree. Neither can overrule the other.</p>
+    <p>Match on 24h and 7d realized volatility, position within the 7d range, and 24h log return divided by the root sum of squared hourly returns. Use Euclidean distance after dividing by each variable’s historical standard deviation. Range and volatility use hourly closes.</p>
+    <h3>One path at a time</h3>
+    <p>Rebase each intact session onto the new spot. Replay its returns and relative changes in the original strike’s IV together. Estimate deltas with zero-rate Black–Scholes at the new strike. A path’s gross value is the straddle payout plus the long position’s hedge P&amp;L. The traces show 5-minute BTC prices. P10, P50 and P90 mark percentiles of the 60 ending prices before stress testing.</p>
+    <p>Assume 10 bp of entry spot for option costs including slippage and settlement, plus 1 bp per hedge notional traded. Use index fills without funding or basis. Settlement uses the final 30 one-minute closes as a <a href="https://thalex.com/trading-information/contract-specifications/options" target="_blank" rel="noopener">delivery price proxy</a>. Recorded marks are not executable quotes.</p>
+    <h3>When to pass</h3>
+    <p>Pass if either realized volatility falls outside the older pool’s range. Otherwise drop the single most favorable outcome for each side in each group. Require positive average net P&amp;L in both remaining groups for the same side. The displayed price boundaries freeze hedge deltas at the observed IV.</p>
+    <p>A second filter requires at least 20 earlier scored proposals on that side and positive average net P&amp;L on $100k of entry notional. This filter was added after examining the initial losses. Its retrospective results are exploratory.</p>
+    <h3>Historical test</h3>
+    <p id="audit"></p>
+    <p>Each forecast uses only information available at its date. The track record shows the entire retrospective sample, including dates after the selected session. The last 30 complete sessions and the older pool exclude missing paths. No inference of statistical independence or live profitability is intended.</p>
+  </dialog>
+  <script type="module" src="./app.js"></script>
+</body></html>

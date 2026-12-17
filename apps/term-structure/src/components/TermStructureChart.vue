@@ -178,14 +178,13 @@ function draw() {
   const trailWidth = Math.min(120, x.step() * 0.8);
   const age = point => (props.asOf - point.ts) / (TRAIL_DAYS * DAY);
   const observationX = point => x(point.expiry) - (linesMode ? 0 : trailWidth * age(point));
-  const volTickCount = Math.max(linesMode ? 3 : 4, Math.min(6, Math.floor(plotHeight / 140)));
   const styleAxis = axis => {
     axis.select(".domain").remove();
     axis.selectAll("text").attr("fill", "#898e97").attr("font-size", 11);
   };
   const volAxis = svg.append("g").attr("class", "vol-ticks")
     .attr("transform", `translate(${margin.left},0)`)
-    .call(d3.axisLeft(y).ticks(volTickCount, "%")
+    .call(d3.axisLeft(y).tickValues([minIv, maxIv]).tickFormat(d3.format(".1%"))
       .tickSizeInner(linesMode ? -(W - margin.left - margin.right) : 0).tickSizeOuter(0).tickPadding(12))
     .call(styleAxis);
   volAxis.selectAll("line").attr("stroke", "#1c1c20");

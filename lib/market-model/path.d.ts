@@ -1,5 +1,5 @@
 export type CalibrationProfile = { version: number; asset: string; lookbackDays: number; asOf: number; sourceHash: string;
-  status: "ready" | "rv-only" | "unavailable"; rv: number | null; message: string; daysPerYear: number;
+  status: "ready" | "rv-only" | "unavailable"; rv: number | null; annualDrift?: number | null; message: string; daysPerYear: number;
   correlationSource: string; training: { start: number; end: number; observations: number; expected: number; coverage: number };
   variance: { kappa: number; theta: number; sigma: number; rho: number; initialVariance: number } | null;
   jumps: { intensity: number; logMean: number; logStdDev: number; logSecondMoment: number; compensatorMean: number } | null };

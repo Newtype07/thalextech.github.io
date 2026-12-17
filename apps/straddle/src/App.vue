@@ -15,7 +15,13 @@ import StyledSelectMenu from "./components/StyledSelectMenu.vue";
 import HistoryPeriodPicker from "../../../lib/components/HistoryPeriodPicker.vue";
 import CopyChartButton from "../../../lib/components/CopyChartButton.vue";
 import { indexStrokeForDensity } from "../../../lib/components/indexStrokeForDensity.js";
-import { automaticResolutionFor, fetchStraddleIndexHistory, fetchStraddleMarkHistory } from "./straddle-history.js";
+import {
+  automaticPnlLookbackFor,
+  automaticResolutionFor,
+  fetchStraddleIndexHistory,
+  fetchStraddleMarkHistory,
+  MAX_STRADDLE_LOOKBACK_SECONDS,
+} from "./straddle-history.js";
 import OptionPnlChart from "./components/OptionPnlChart.vue";
 import PnlAttribution from "./components/PnlAttribution.vue";
 import { buildStraddlePnlHistory } from "./pnl-history.js";
@@ -39,8 +45,6 @@ const RESOLUTION_CONFIG = {
   86400: { label: "1d", resolution: "1d", interval_seconds: 24 * 60 * 60 },
 };
 const MAX_HISTORY_POINT_LIMIT = 10000;
-const DEFAULT_PNL_LOOKBACK_SECONDS = (1500 - 1) * 3600;
-const MAX_PERIOD_PICKER_SECONDS = 730 * 24 * 60 * 60;
 const MIN_AUTO_SPOT_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 const pnlSubplotGap = `${PNL_SUBPLOT_GAP}px`;
 const ALL_MATURITIES_FORWARD_SECONDS = 30 * 24 * 60 * 60;
@@ -131,10 +135,22 @@ const formatChartPrice = value => Math.abs(value) >= 1000
   : strikeFormatter.format(value);
 
 
-const pnlLookback = ref(DEFAULT_PNL_LOOKBACK_SECONDS);
+const pnlManualLookback = ref(null);
 const breakEvenManualLookback = ref(null);
+const activeManualLookback = () => ui.mode === "straddle" ? pnlManualLookback : breakEvenManualLookback;
+const isAutomaticPeriod = computed(() => activeManualLookback().value === null);
+const pnlNow = ref(Date.now() / 1000);
+watch(() => ui.mode === "straddle" && isAutomaticPeriod.value, (automatic, _, onCleanup) => {
+  if (!automatic) return;
+  const updateNow = () => { pnlNow.value = Date.now() / 1000; };
+  updateNow();
+  const timer = setInterval(updateNow, 60_000);
+  onCleanup(() => clearInterval(timer));
+});
 const requestedLookback = computed(() => {
-  if (ui.mode === "straddle") return pnlLookback.value;
+  if (ui.mode === "straddle") {
+    return pnlManualLookback.value ?? automaticPnlLookbackFor(selectedMaturityTs.value - pnlNow.value);
+  }
   const forwardSpan = isAllMaturities.value
     ? ALL_MATURITIES_FORWARD_SECONDS
     : selectedMaturityTs.value - Date.now() / 1000;
@@ -162,23 +178,18 @@ const resolutionOptions = computed(() => [
 const historyInterval = computed(() => RESOLUTION_CONFIG[resolutionKey.value].interval_seconds);
 const periodPointCount = computed(() => Math.max(2, Math.round(requestedLookback.value / historyInterval.value) + 1));
 const periodPointLimit = computed(() =>
-  Math.max(periodPointCount.value + 1, Math.ceil(MAX_PERIOD_PICKER_SECONDS / historyInterval.value) + 1),
+  Math.max(periodPointCount.value + 1, Math.ceil(MAX_STRADDLE_LOOKBACK_SECONDS / historyInterval.value) + 1),
 );
 const maxPointsToFetch = computed(() => breakEvenTimeWindow.value?.pointCount
   ?? Math.min(MAX_HISTORY_POINT_LIMIT, periodPointCount.value));
 
 function updatePeriod(pointCount) {
-  const span = (pointCount - 1) * historyInterval.value;
-  if (ui.mode === "breakeven") {
-    breakEvenManualLookback.value = span;
-  } else {
-    pnlLookback.value = span;
-  }
+  activeManualLookback().value = (pointCount - 1) * historyInterval.value;
   ui.resolutionChoice = "auto";
 }
 
 function useAutoPeriod() {
-  breakEvenManualLookback.value = null;
+  activeManualLookback().value = null;
   ui.resolutionChoice = "auto";
 }
 
@@ -1177,7 +1188,7 @@ watch(
           <HistoryPeriodPicker
             v-if="!isConeMode"
             :model-value="periodPointCount"
-            :automatic="ui.mode === 'breakeven' ? breakEvenManualLookback === null : null"
+            :automatic="isAutomaticPeriod"
             :min-points="2"
             :max-points="periodPointLimit"
             :interval-seconds="historyInterval"

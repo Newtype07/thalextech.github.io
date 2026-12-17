@@ -61,7 +61,8 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
           strike_price: leg.strike, expiration_timestamp: leg.expiry, option_type: leg.type,
           create_time: history.observations[0].ts - 86400 }));
       } else if (url.pathname.endsWith("/index_price_historical_data")) {
-        const index = url.searchParams.get("resolution") === "1m"
+        const isSpotSnapshot = !url.searchParams.has("count") || url.searchParams.get("count") === "30";
+        const index = url.searchParams.get("resolution") === "1m" && isSpotSnapshot
           ? [[history.observations.at(-1).ts, 80950, 80950, 80950, 80950]]
           : history.observations.map(point => [point.ts, point.spot, point.spot, point.spot, point.spot]);
         result = { index };
@@ -102,7 +103,7 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.equal(window.document.querySelector("#option-strike .pillValue").textContent.trim(), "81,000",
       "the default skips the exact spot strike and selects the first complete pair strictly above it");
     const period = window.document.querySelector(".periodPicker .toolbarTrigger");
-    const periodValue = () => period.querySelector(".pillValue").textContent;
+    const periodValue = () => window.document.querySelector(".periodPicker .pillValue").textContent;
     const resolutionValue = () => window.document.querySelector("#resolution .pillValue").textContent.trim();
     assert.equal(periodValue(), "Auto · 30d", "short maturities use the 30-day automatic floor");
     assert.equal(resolutionValue(), "Auto · 15m");
@@ -207,8 +208,30 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.deepEqual(singlePrices.map(node => node.getAttribute("fill")), ["#e3e4e7", "#e3e4e7"]);
     const button = [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Straddle P&L");
     assert.ok(button);
+    window.localStorage.clear();
+    const callsBeforePnl = globalThis.fetch.mock.callCount();
     button.click();
     await settle();
+    assert.equal(periodValue(), "Auto · 2d", "the P&L period starts in Auto for a straddle expiring today");
+    assert.equal(resolutionValue(), "Auto · 1m");
+    const pnlRequests = globalThis.fetch.mock.calls.slice(callsBeforePnl).map(call => new URL(call.arguments[0]));
+    for (const [endpoint, count] of [["index_price_historical_data", 1], ["mark_price_historical_data", 2]]) {
+      const requests = pnlRequests.filter(url => url.pathname.endsWith(endpoint) &&
+        url.searchParams.get("resolution") === "1m" &&
+        Number(url.searchParams.get("to")) - Number(url.searchParams.get("from")) === 2 * 86400);
+      assert.equal(requests.length, count, "the two-day window is used for spot and both legs");
+    }
+    period.click();
+    await settle();
+    preset("7d").click();
+    await settle();
+    assert.equal(periodValue(), "7d");
+    preset("Auto").click();
+    await settle();
+    assert.equal(periodValue(), "Auto · 2d");
+    period.click();
+    // The attribution fixture contains hourly candles.
+    await selectResolution("1h");
     const savePng = window.document.querySelector('button[aria-label="Download PNG"]');
     const exportSvg = async () => {
       const count = exportBlobs.length;
@@ -373,11 +396,13 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     const chartError = () => window.document.querySelector(".topBar .error")?.textContent;
 
     await selectMaturity("last");
+    assert.equal(periodValue(), "Auto · 181d", "the automatic P&L period grows with time remaining");
     assert.equal(chartError(), undefined, "malformed and empty mark histories recover during a maturity switch");
     assert.equal(selectedStrike(), "82,000", "the nearest higher strike with history is selected");
     assert.ok(window.document.querySelector("circle.main-point"), "the replacement strike has plotted history");
 
     await selectMaturity("first");
+    assert.equal(periodValue(), "Auto · 2d", "the automatic P&L period shrinks when switching back");
     assert.equal(chartError(), undefined, "switching from an unlisted strike succeeds");
     assert.equal(selectedStrike(), "85,800", "unlisted 82,000 advances to 85,800 even though 81,000 is closer");
 
@@ -392,6 +417,12 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
     assert.equal(chartError(), undefined, "a manual strike selection recovers when all strikes are lower");
     assert.equal(selectedStrike(), "84,000");
 
+    period.click();
+    await settle();
+    preset("7d").click();
+    await settle();
+    assert.equal(periodValue(), "7d");
+    period.click();
     [...window.document.querySelectorAll("button")].find(node => node.textContent.trim() === "Break-even").click();
     await settle();
     assert.match(window.document.querySelector(".periodPicker .pillValue").textContent, /^Auto · 18\d(?:\.\d)?d$/,
@@ -435,6 +466,9 @@ test("connecting two dots opens the P&L pane, switches position side, preserves 
       .map(node => Number(node.getAttribute("d").split("H").at(-1)));
     assert.equal(levelEnds.length, 4, "both maturities retain both break-even levels");
     assert.equal(levelEnds.filter(x => x === rightEdge).length, 2, "later break-even levels stop at the right edge");
+    button.click();
+    await settle();
+    assert.equal(periodValue(), "7d", "the manual P&L period survives switching modes and expirations");
   } finally {
     app?.unmount();
     await window.happyDOM.close();

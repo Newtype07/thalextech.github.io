@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import CopyChartButton from "../../../lib/components/CopyChartButton.vue";
 import { downloadPng } from "../../../lib/export-png.js";
 import MarketAssumptions from "../../../lib/components/MarketAssumptions.vue";
 import { fetchForwardSnapshot } from "../../../lib/market-model/live-curve.js";
-import type { MarketModel } from "../../../lib/market-model/path.js";
+import type { CalibrationProfile, MarketModel } from "../../../lib/market-model/path.js";
+import { requestCalibrationEstimate, type CalibrationEstimate } from "../../../lib/market-model/calibration-estimate.js";
 import SettingsSidePanel from "../../../lib/components/SettingsSidePanel.vue";
 import CloudChart from "./components/CloudChart.vue";
 import PositionEditorDropdown from "../../../lib/components/PositionEditorDropdown.vue";
@@ -88,7 +89,10 @@ const EXPORT_HTML_FONT_SCALE = 1.05;
 const generateSeed = (): number => Math.floor(Math.random() * 1_000_000_000);
 const seed = ref(generateSeed());
 const strategyRunning = ref(false), strategyError = ref("");
-const marketSettings = ref<MarketModel>({ shape: "flat", dynamics: "stochastic", rv: .4, rvMultiplier: 1, lookbackDays: 90, profile: null });
+const marketSettings = ref<MarketModel>({
+  shape: "flat", dynamics: "stochastic", rv: defaultParams.vol, rvMultiplier: 1, lookbackDays: 30, profile: null,
+});
+const useHistoricalEstimates = ref(true);
 const forwardSnapshot = ref<Awaited<ReturnType<typeof fetchForwardSnapshot>> | null>(null);
 const forwardLoading = ref(false), forwardError = ref("");
 let forwardController: AbortController | null = null;
@@ -117,7 +121,6 @@ const effectiveMarketModel = computed<MarketModel>(() => ({ ...marketSettings.va
 watch(() => marketSettings.value.rv, value => {
   if (Number.isFinite(value) && value >= 0) { appliedParams.vol = value; pendingParams.vol = value; }
 });
-watch(() => appliedParams.vol, value => { marketSettings.value.rv = value; });
 const workspaceRef = ref<HTMLElement | null>(null);
 const guideMu = ref<number | null>(null);
 const guideVol = ref<number | null>(null);
@@ -585,6 +588,7 @@ const handleSavePng = async ({
 
 const setMuFromChart = (mu: number): void => {
   if (!Number.isFinite(mu)) return;
+  useManualFlatRv();
   const clamped = clamp(mu, driftBounds.min, driftBounds.max);
   pendingParams.mu = roundTo(clamped, 2);
   applyParams();
@@ -594,6 +598,7 @@ const setVolFromChart = (vol: number): void => {
   if (!Number.isFinite(vol)) return;
   // Preserve quote precision so setting VRP to zero gives RV = IV.
   const next = clamp(vol, volBounds.min, volBounds.max);
+  useManualFlatRv();
   if (
     Math.abs(pendingParams.vol - next) < 1e-9 &&
     Math.abs(appliedParams.vol - next) < 1e-9
@@ -601,8 +606,16 @@ const setVolFromChart = (vol: number): void => {
     return;
   }
   pendingParams.vol = next;
+  marketSettings.value.rv = next;
   applyParams();
 };
+
+function useManualFlatRv() {
+  useHistoricalEstimates.value = false;
+  if (marketSettings.value.shape !== "flat" || marketSettings.value.profile || marketSettings.value.rv !== appliedParams.vol) {
+    marketSettings.value = { ...marketSettings.value, shape: "flat", profile: null, rv: appliedParams.vol };
+  }
+}
 
 const setMuPercentFromInput = (percent: number): void => {
   if (!Number.isFinite(percent)) return;
@@ -722,6 +735,7 @@ const handleSettingsKeydown = (event: KeyboardEvent): void => {
 };
 
 const resetPathModel = (): void => {
+  useHistoricalEstimates.value = false;
   Object.assign(pathModel, defaultPathModelForUnderlying(underlying.value, appliedParams.T));
   marketSettings.value = { ...marketSettings.value, manual: undefined, profile: null };
 };
@@ -1081,6 +1095,46 @@ const UNDERLYING_OPTIONS = [
 type UnderlyingValue = (typeof UNDERLYING_OPTIONS)[number]["value"];
 
 const underlying = ref<UnderlyingValue>("BTCUSD");
+const asset = computed(() => underlying.value.slice(0, 3));
+const calibration = shallowRef<CalibrationEstimate>({ loading: true, estimate: null, message: "" });
+watch([asset, () => marketSettings.value.lookbackDays ?? 30], ([asset, lookbackDays], _, onCleanup) => {
+  onCleanup(requestCalibrationEstimate({ asset, lookbackDays }, value => { calibration.value = value; }));
+}, { immediate: true });
+
+function applyHistoricalEstimate(profile: CalibrationProfile) {
+  if (profile.status === "unavailable" || profile.rv == null) return;
+  const dynamics = profile.status === "rv-only" ? "constant" : marketSettings.value.dynamics;
+  marketSettings.value = { ...marketSettings.value, profile, rv: profile.rv, dynamics };
+  if (profile.annualDrift != null) {
+    pendingParams.mu = profile.annualDrift;
+    appliedParams.mu = profile.annualDrift;
+  }
+}
+
+function updateMarketSettings(next: MarketModel) {
+  const previous = marketSettings.value;
+  marketSettings.value = next;
+  if (next.profile && next.profile !== previous.profile) {
+    useHistoricalEstimates.value = true;
+    applyHistoricalEstimate(next.profile);
+  } else if (next.lookbackDays !== previous.lookbackDays) {
+    marketSettings.value.profile = null;
+  } else if (next.rv !== previous.rv || (!next.profile && previous.profile)) {
+    useHistoricalEstimates.value = false;
+    marketSettings.value.profile = null;
+  }
+}
+
+watch(calibration, ({ loading, estimate }) => {
+  if (!useHistoricalEstimates.value || loading) return;
+  if (estimate && estimate.status !== "unavailable") {
+    applyHistoricalEstimate(estimate);
+  } else {
+    marketSettings.value = { ...marketSettings.value, profile: null, rv: defaultParams.vol };
+    pendingParams.mu = defaultParams.mu;
+    appliedParams.mu = defaultParams.mu;
+  }
+});
 
 // Keep the default displayed move at 5/10 points when quotes set the horizon.
 // A user-selected vol-of-vol continues to use its own model parameter.
@@ -1291,6 +1345,7 @@ watch(() => [marketSettings.value.shape, instruments.value.length, underlying.va
 onUnmounted(() => forwardController?.abort());
 
 const strategySimulationReady = computed(() => {
+  if (useHistoricalEstimates.value && calibration.value.loading) return false;
   if (marketSettings.value.shape === "forward" && !forwardSnapshot.value) return false;
   if (!defaultTradeInitialized.value) return false;
   if (optionLegs.value.length > 0 && instruments.value.length === 0) {
@@ -1544,7 +1599,7 @@ watch(
         <div class="strategy-configure">
           <SettingsSidePanel target="#simulator-settings-dock" title="Simulation settings">
             <div class="simulator-settings">
-              <MarketAssumptions v-model="marketSettings" :asset="underlying.slice(0, 3)" :forward-available="true" :show-heading="false" :manual-defaults="effectiveMarketModel.manual" compact>
+              <MarketAssumptions :model-value="marketSettings" @update:model-value="updateMarketSettings" :asset="asset" :calibration="calibration" :forward-available="true" :show-heading="false" :manual-defaults="effectiveMarketModel.manual" compact>
                 <template v-if="marketSettings.shape === 'forward'">
                   <div class="forward-curve-settings">
                     <span v-if="forwardSnapshot" :title="new Date(forwardSnapshot.asOf * 1000).toISOString()">{{ forwardSnapshot.nodes.length }} live expiries</span>
@@ -1776,6 +1831,9 @@ watch(
               @simulation-error="strategyError = $event; strategyRunning = false"
               @stats-update="strategyStats = $event; strategyRunning = false"
             />
+            <div v-else-if="useHistoricalEstimates && calibration.loading" class="strategy-chart-loading" role="status">
+              Loading historical estimates…
+            </div>
             <div v-else class="strategy-chart-loading">
               Loading selected option quotes…
             </div>

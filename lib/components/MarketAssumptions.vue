@@ -1,15 +1,19 @@
 <script setup>
-import { computed, getCurrentInstance, ref, watch, onBeforeUnmount } from "vue";
-import { loadCalibrationProfile } from "../market-model/profiles.js";
+import { computed, getCurrentInstance, shallowRef, watch } from "vue";
+import { requestCalibrationEstimate } from "../market-model/calibration-estimate.js";
 import StyledSelectMenu from "./StyledSelectMenu.vue";
 const props = defineProps({ modelValue: { type: Object, required: true }, asset: { type: String, required: true },
   forwardAvailable: { type: Boolean, default: false }, showManual: { type: Boolean, default: true },
   showForwardRatio: { type: Boolean, default: true }, showHeading: { type: Boolean, default: true },
   compact: { type: Boolean, default: false },
+  calibration: { type: Object, default: null },
   manualDefaults: { type: Object, default: () => ({ volOfVol: .5, correlation: 0, jumpIntensity: 0, jumpMean: 0, jumpVol: 0 }) } });
 const emit = defineEmits(["update:modelValue"]);
-const loading = ref(false), message = ref(""), estimate = ref(null);
 const settings = computed(() => props.modelValue);
+const lookback = computed(() => settings.value.lookbackDays ?? 90);
+const localCalibration = shallowRef({ loading: false, estimate: null, message: "" });
+const calibration = computed(() => props.calibration ?? localCalibration.value);
+const estimate = computed(() => calibration.value.estimate);
 const manual = computed(() => ({ ...props.manualDefaults, ...settings.value.manual }));
 const fieldId = `market-assumptions-${getCurrentInstance().uid}`;
 const shapeOptions = computed(() => [
@@ -22,30 +26,17 @@ const dynamicsOptions = [
   { value: "jumps", label: "Stochastic variance + jumps" },
 ];
 const lookbackOptions = [30, 90, 180, 365].map(days => ({ value: days, label: `${days} days` }));
-let controller;
 function update(key, value) { emit("update:modelValue", { ...settings.value, [key]: value }); }
-async function load() {
-  controller?.abort(); controller = new AbortController(); const current = controller;
-  loading.value = true; message.value = ""; estimate.value = null;
-  try {
-    const profile = await loadCalibrationProfile({ asset: props.asset, lookbackDays: settings.value.lookbackDays ?? 90, signal: current.signal });
-    if (current.signal.aborted) return;
-    estimate.value = profile;
-    if (profile.status !== "ready") message.value = profile.message;
-    // Estimates are applied explicitly, so a background response cannot overwrite an override.
-  } catch (error) { if (!current.signal.aborted) message.value = error.message; }
-  finally { if (current === controller) loading.value = false; }
-}
 function applyEstimate() {
   if (!estimate.value || estimate.value.status === "unavailable") return;
   emit("update:modelValue", { ...settings.value, profile: estimate.value,
     rv: estimate.value.rv, dynamics: estimate.value.status === "ready" ? settings.value.dynamics : "constant" });
 }
-watch([() => props.asset, () => settings.value.lookbackDays ?? 90], () => {
+watch([() => props.asset, lookback], ([asset, lookbackDays], _, onCleanup) => {
+  if (props.calibration) return;
   if (settings.value.profile) update("profile", null);
-  load();
+  onCleanup(requestCalibrationEstimate({ asset, lookbackDays }, value => { localCalibration.value = value; }));
 }, { immediate: true });
-onBeforeUnmount(() => controller?.abort());
 const date = ts => new Date(ts * 1000).toISOString().slice(0, 10);
 </script>
 
@@ -69,11 +60,11 @@ const date = ts => new Date(ts * 1000).toISOString().slice(0, 10);
         @input="update('rvMultiplier', $event.target.value === '' ? NaN : Number($event.target.value))" /></label>
       <div class="market-field">
         <label :for="`${fieldId}-lookback`">Historical lookback</label>
-        <StyledSelectMenu :id="`${fieldId}-lookback`" label="Historical lookback" :model-value="settings.lookbackDays ?? 90"
+        <StyledSelectMenu :id="`${fieldId}-lookback`" label="Historical lookback" :model-value="lookback"
           :options="lookbackOptions" @update:model-value="update('lookbackDays', $event)" />
       </div>
     </div>
-    <p v-if="loading" role="status">Loading historical estimates…</p>
+    <p v-if="calibration.loading" role="status">Loading historical estimates…</p>
     <template v-if="compact">
       <div v-if="settings.profile" class="calibration-summary">
         <span>{{ settings.profile.lookbackDays }}-day estimates active</span>
@@ -81,7 +72,8 @@ const date = ts => new Date(ts * 1000).toISOString().slice(0, 10);
       </div>
       <div v-else-if="estimate && estimate.status !== 'unavailable'" class="calibration-summary">
         <span :title="`Through ${date(estimate.asOf)} · ${(estimate.training.coverage * 100).toFixed(2)}% coverage`">
-          Estimated RV {{ (estimate.rv * 100).toFixed(1) }}%
+          Estimated RV {{ (estimate.rv * 100).toFixed(1) }}%<template v-if="Number.isFinite(estimate.annualDrift)">
+            · Drift {{ (estimate.annualDrift * 100).toFixed(1) }}%</template>
         </span>
         <button type="button" @click="applyEstimate">Use historical estimates</button>
       </div>
@@ -111,7 +103,7 @@ const date = ts => new Date(ts * 1000).toISOString().slice(0, 10);
           @input="update('manual', { ...manual, jumpVol: Number($event.target.value) })" /></label>
       </template>
     </div>
-    <p v-if="message" class="market-message">{{ message }}</p>
+    <p v-if="calibration.message" class="market-message">{{ calibration.message }}</p>
     <p v-if="!compact && settings.dynamics === 'jumps'">Jump variance shares the RV budget with diffusion. Jump intensity is capped when it would use more than 35% of an interval's variance.</p>
     <p v-if="!compact">Correlation uses realized return and variance shocks. The volatility shape sets when variance occurs; option IV follows the app's marking assumptions.</p>
     <slot />

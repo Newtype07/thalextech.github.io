@@ -118,9 +118,8 @@ test("term structure renders historical snapshot stages and time-scaled expiry t
     ];
     await nextTick();
     const largeAxis = [...root.querySelectorAll(".vol-ticks .tick")];
-    const largeTicks = largeAxis.map(tick => Number.parseFloat(tick.textContent));
-    assert.ok(largeTicks.length >= 4, `large snapshot charts show enough ticks, got ${largeTicks.join(", ")}`);
-    assert.ok(largeTicks.at(-1) > 100, "historical IV above 100% extends the axis");
+    assert.deepEqual(largeAxis.map(tick => tick.textContent), ["38.5%", "116.0%"],
+      "Lines labels only the lower and upper scale bounds, including above 100%");
     const latestDots = [...curves().at(-1).querySelectorAll("circle")];
     const spikePath = curves()[0].querySelector("path").getAttribute("d");
     assert.ok(Number(spikePath.match(/^M[^,]+,([\d.]+)/)[1]) > 48, "the 112.5% point is inside the plot");
@@ -184,6 +183,8 @@ test("term structure renders historical snapshot stages and time-scaled expiry t
     assert.equal(lastRv.textContent, "RV 48.0%");
     assert.equal(lastIv.getAttribute("x"), lastRv.getAttribute("x"), "both values are centered on their expiry");
     assert.equal(root.querySelector(".curve-endpoints"), null, "direct labels replace the callouts");
+    assert.deepEqual([...root.querySelectorAll(".vol-ticks text")].map(label => label.textContent), ["44.1%", "64.5%"],
+      "Scatter labels only the lower and upper scale bounds");
     assert.equal(root.querySelectorAll(".vol-ticks .domain, .expiry-ticks .domain").length, 0,
       "sparse context ticks have no axis spines");
     state.chartStyle = "lines";

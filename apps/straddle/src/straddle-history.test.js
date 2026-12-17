@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aggregateFourHourHistory, automaticResolutionFor } from "./straddle-history.js";
+import { aggregateFourHourHistory, automaticPnlLookbackFor, automaticResolutionFor } from "./straddle-history.js";
+
+test("the automatic P&L period doubles time remaining, rounded up to whole days", () => {
+  const day = 86400;
+  const remaining = [NaN, -day, 0, day - 1, day, day + 1, 7 * day, 90.375 * day, 400 * day];
+  assert.deepEqual(remaining.map(seconds => automaticPnlLookbackFor(seconds) / day),
+    [2, 2, 2, 2, 2, 3, 14, 181, 730]);
+});
 
 test("automatic straddle resolution follows the requested lookback", () => {
   const day = 86400;

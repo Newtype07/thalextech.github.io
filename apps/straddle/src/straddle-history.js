@@ -4,6 +4,12 @@ import { fetchIndexHistory, fetchMarkHistory } from "../../../lib/thalex.js";
 const HOUR = 3600;
 const DAY = 24 * HOUR;
 const FOUR_HOURS = 4 * HOUR;
+export const MAX_STRADDLE_LOOKBACK_SECONDS = 730 * DAY;
+
+export function automaticPnlLookbackFor(secondsToExpiry) {
+  const days = Number.isFinite(secondsToExpiry) ? Math.ceil(2 * secondsToExpiry / DAY) : 2;
+  return Math.min(MAX_STRADDLE_LOOKBACK_SECONDS, Math.max(2, days) * DAY);
+}
 
 export function automaticResolutionFor(span) {
   if (span <= 2 * DAY) return "60";
